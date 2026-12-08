@@ -1,0 +1,377 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with RBAC role and optional scoped branch/division/student assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "teacher", "parent"] },
+        "assignedBranchId": { "type": "string", "maxLength": 64 },
+        "assignedClass": { "type": "string", "maxLength": 40 },
+        "assignedDivision": { "type": "string", "maxLength": 40 },
+        "assignedStudentId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Preschool branch campus with receipt prefix and operational status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "address": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "receiptPrefix": { "type": "string", "minLength": 2, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "code", "address", "receiptPrefix", "status", "createdAt", "updatedAt"]
+    },
+    "ClassDivision": {
+      "title": "ClassDivision",
+      "description": "Class and Division configuration per branch with shift timing, capacity, and assigned Class Teacher.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "divisionName": { "type": "string", "enum": ["Division A", "Division B"] },
+        "shift": { "type": "string", "enum": ["Morning (9:00 AM - 12:30 PM)", "Afternoon (1:00 PM - 4:30 PM)", "Full-Day Daycare (8:30 AM - 6:30 PM)"] },
+        "capacity": { "type": "number" },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "roomNumber": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "className", "divisionName", "shift", "capacity", "teacherName", "createdAt", "updatedAt"]
+    },
+    "Enquiry": {
+      "title": "Enquiry",
+      "description": "Admission lead captured in the enquiry CRM pipeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "dob": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "targetClass": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "parentPhone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "source": { "type": "string", "enum": ["Walk-in", "Website", "Referral", "Instagram", "Google Maps"] },
+        "status": { "type": "string", "enum": ["New", "Tour Scheduled", "Follow-Up", "Converted", "Lost"] },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "childName", "dob", "targetClass", "branchId", "parentName", "parentPhone", "source", "status", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Enrolled student record with parent contact, medical notes, and authorized pickup persons.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "admissionNo": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "dob": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["Female", "Male", "Other"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "divisionName": { "type": "string", "enum": ["Division A", "Division B"] },
+        "parentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "parentPhone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "parentEmail": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "bloodGroup": { "type": "string", "maxLength": 8 },
+        "medicalNotes": { "type": "string", "maxLength": 400 },
+        "authorizedPickups": { "type": "array", "description": "Max 5 authorized pickup contacts" },
+        "annualFee": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Active", "Withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "admissionNo", "name", "dob", "branchId", "className", "divisionName", "parentName", "parentPhone", "annualFee", "paidAmount", "status", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily attendance status and Daycare check-in/check-out timestamps for a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "divisionName": { "type": "string", "enum": ["Division A", "Division B"] },
+        "date": { "type": "string", "minLength": 8, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["Present", "Absent", "Half-Day"] },
+        "checkInTime": { "type": "string", "maxLength": 16 },
+        "checkOutTime": { "type": "string", "maxLength": 16 },
+        "markedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "studentId", "branchId", "className", "divisionName", "date", "status", "createdAt", "updatedAt"]
+    },
+    "FeeStructure": {
+      "title": "FeeStructure",
+      "description": "Class-Wise Fee Structure per branch across fee heads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "admissionFee": { "type": "number" },
+        "tuitionFee": { "type": "number" },
+        "termFee": { "type": "number" },
+        "daycareFee": { "type": "number" },
+        "kitActivityFee": { "type": "number" },
+        "transportFee": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "className", "admissionFee", "tuitionFee", "termFee", "daycareFee", "kitActivityFee", "transportFee", "createdAt", "updatedAt"]
+    },
+    "FeeTransaction": {
+      "title": "FeeTransaction",
+      "description": "Fee payment transaction and receipt record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNo": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "discount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["Cash", "UPI", "Bank Transfer", "Cheque"] },
+        "feeHead": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Completed", "Pending Cancellation", "Cancelled"] },
+        "remarks": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "receiptNo", "studentId", "branchId", "amount", "paymentMode", "feeHead", "date", "status", "createdAt", "updatedAt"]
+    },
+    "DiaryEntry": {
+      "title": "DiaryEntry",
+      "description": "Daily care diary post from a Class Teacher covering meals, nap, mood, and activities.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "divisionName": { "type": "string", "enum": ["Division A", "Division B"] },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 20 },
+        "meals": { "type": "string", "maxLength": 200 },
+        "napTime": { "type": "string", "maxLength": 80 },
+        "mood": { "type": "string", "enum": ["Cheerful", "Calm", "Curious", "Sleepy", "Needs Comfort"] },
+        "activityNote": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 300 },
+        "teacherName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "className", "divisionName", "date", "meals", "napTime", "mood", "activityNote", "teacherName", "createdAt", "updatedAt"]
+    },
+    "SyllabusItem": {
+      "title": "SyllabusItem",
+      "description": "Class-Wise monthly syllabus milestone checklist item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Playgroup", "Nursery", "Jr. KG", "Sr. KG", "Daycare"] },
+        "month": { "type": "string", "maxLength": 32 },
+        "domain": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "className", "month", "domain", "topic", "completed", "createdAt", "updatedAt"]
+    },
+    "Circular": {
+      "title": "Circular",
+      "description": "School notice targeted to All Branches or a specific Branch, Class, or Division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "targetBranchId": { "type": "string", "maxLength": 64 },
+        "targetClass": { "type": "string", "maxLength": 40 },
+        "targetDivision": { "type": "string", "maxLength": 40 },
+        "publishedBy": { "type": "string", "maxLength": 80 },
+        "publishedDate": { "type": "string", "maxLength": 20 },
+        "priority": { "type": "string", "enum": ["Standard", "Important"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "body", "targetBranchId", "publishedBy", "publishedDate", "priority", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Branch staff member with attendance, leave, and monthly salary details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeCode": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "designation": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phone": { "type": "string", "maxLength": 24 },
+        "todayStatus": { "type": "string", "enum": ["Present", "Absent", "Half-Day", "On Leave"] },
+        "basicSalary": { "type": "number" },
+        "allowances": { "type": "number" },
+        "deductions": { "type": "number" },
+        "leaveStatus": { "type": "string", "enum": ["None", "Pending", "Approved", "Rejected"] },
+        "leaveReason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "employeeCode", "name", "designation", "branchId", "todayStatus", "basicSalary", "allowances", "deductions", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Branch petty cash or operational expense with threshold-based Super Admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Rent", "Snacks", "Stationery", "Utilities", "Maintenance"] },
+        "description": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 },
+        "paymentMode": { "type": "string", "enum": ["Petty Cash", "UPI", "Bank Transfer"] },
+        "approvalStatus": { "type": "string", "enum": ["Approved", "Pending Super Admin Approval", "Rejected"] },
+        "loggedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "category", "description", "amount", "date", "approvalStatus", "loggedBy", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "School store stock item tracked per branch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["Uniforms", "Books", "Bags", "Stationery Kits"] },
+        "stockQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "itemName", "category", "stockQty", "reorderLevel", "unitPrice", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable governance audit log recording sensitive system actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "module": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "actorRole": { "type": "string", "enum": ["Super Admin", "Admin", "Class Teacher", "Parent"] },
+        "branchName": { "type": "string", "maxLength": 80 },
+        "details": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "action", "module", "actorName", "actorRole", "details", "timestamp", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile and assigned RBAC role."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Preschool branch directory."
+    },
+    "/divisions/{divisionId}": {
+      "schema": { "$ref": "#/entities/ClassDivision" },
+      "description": "Class and Division assignments per branch."
+    },
+    "/enquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/Enquiry" },
+      "description": "Admissions lead and enquiry CRM pipeline."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Enrolled student directory with medical notes and authorized pickups."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily attendance and Daycare check-in/out timestamps."
+    },
+    "/feeStructures/{structureId}": {
+      "schema": { "$ref": "#/entities/FeeStructure" },
+      "description": "Class-Wise Fee Structures per branch."
+    },
+    "/feeTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/FeeTransaction" },
+      "description": "Fee payments, discounts, and receipt records."
+    },
+    "/diaryEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/DiaryEntry" },
+      "description": "Teacher daily care diary entries and activity photos."
+    },
+    "/syllabusItems/{itemId}": {
+      "schema": { "$ref": "#/entities/SyllabusItem" },
+      "description": "Class-Wise monthly syllabus checklists."
+    },
+    "/circulars/{circularId}": {
+      "schema": { "$ref": "#/entities/Circular" },
+      "description": "Branch, Class, and Division targeted circulars."
+    },
+    "/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff directory, attendance, leave requests, and payroll."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Branch expenses with Super Admin approval workflow."
+    },
+    "/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "School store stock items per branch."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable Super Admin audit trail."
+    }
+  }
+}

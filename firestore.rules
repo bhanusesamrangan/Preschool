@@ -1,0 +1,634 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'samranganbhanuse@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(data) {
+      return isSignedIn() && data.ownerId == request.auth.uid;
+    }
+
+    function isOwnerOrAdmin(data) {
+      return isAdmin() || isOwner(data);
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidClassName(val) {
+      return val in ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG', 'Daycare'];
+    }
+
+    function isValidDivisionName(val) {
+      return val in ['Division A', 'Division B'];
+    }
+
+    function isImmutableBase(data) {
+      return data.ownerId == existing().ownerId && data.createdAt == existing().createdAt;
+    }
+
+    // --- Validation Blueprints (Matching firebase-blueprint.json) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'assignedBranchId', 'assignedClass', 'assignedDivision', 'assignedStudentId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidStr(data.displayName, 1, 100)
+        && isValidStr(data.email, 3, 160)
+        && data.role in ['super_admin', 'admin', 'teacher', 'parent']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'code', 'address', 'receiptPrefix', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'code', 'address', 'phone', 'receiptPrefix', 'academicYear', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.name, 2, 100)
+        && isValidStr(data.code, 2, 16) && data.code.matches('^[A-Z0-9\\-]+$')
+        && isValidStr(data.address, 4, 240)
+        && (!('phone' in data) || isValidStr(data.phone, 0, 24))
+        && isValidStr(data.receiptPrefix, 2, 16) && data.receiptPrefix.matches('^[A-Z0-9\\-]+$')
+        && (!('academicYear' in data) || isValidStr(data.academicYear, 4, 20))
+        && data.status in ['Active', 'Inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDivision(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'branchId', 'className', 'divisionName', 'shift', 'capacity', 'teacherName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'branchId', 'className', 'divisionName', 'shift', 'capacity', 'teacherName', 'roomNumber', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.branchId)
+        && isValidClassName(data.className)
+        && isValidDivisionName(data.divisionName)
+        && data.shift in ['Morning (9:00 AM - 12:30 PM)', 'Afternoon (1:00 PM - 4:30 PM)', 'Full-Day Daycare (8:30 AM - 6:30 PM)']
+        && data.capacity is number && data.capacity >= 5 && data.capacity <= 40
+        && isValidStr(data.teacherName, 2, 80)
+        && (!('roomNumber' in data) || isValidStr(data.roomNumber, 0, 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEnquiry(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'childName', 'dob', 'targetClass', 'branchId', 'parentName', 'parentPhone', 'source', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'childName', 'dob', 'targetClass', 'branchId', 'parentName', 'parentPhone', 'source', 'status', 'followUpDate', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.childName, 2, 80)
+        && isValidStr(data.dob, 8, 20)
+        && isValidClassName(data.targetClass)
+        && isValidId(data.branchId)
+        && isValidStr(data.parentName, 2, 80)
+        && isValidStr(data.parentPhone, 7, 24)
+        && data.source in ['Walk-in', 'Website', 'Referral', 'Instagram', 'Google Maps']
+        && data.status in ['New', 'Tour Scheduled', 'Follow-Up', 'Converted', 'Lost']
+        && (!('followUpDate' in data) || isValidStr(data.followUpDate, 0, 20))
+        && (!('notes' in data) || isValidStr(data.notes, 0, 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'admissionNo', 'name', 'dob', 'branchId', 'className', 'divisionName', 'parentName', 'parentPhone', 'annualFee', 'paidAmount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'admissionNo', 'name', 'dob', 'gender', 'branchId', 'className', 'divisionName', 'parentName', 'parentPhone', 'parentEmail', 'address', 'bloodGroup', 'medicalNotes', 'authorizedPickups', 'annualFee', 'discountAmount', 'paidAmount', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.admissionNo, 3, 32)
+        && isValidStr(data.name, 2, 80)
+        && isValidStr(data.dob, 8, 20)
+        && (!('gender' in data) || data.gender in ['Female', 'Male', 'Other'])
+        && isValidId(data.branchId)
+        && isValidClassName(data.className)
+        && isValidDivisionName(data.divisionName)
+        && isValidStr(data.parentName, 2, 80)
+        && isValidStr(data.parentPhone, 7, 24)
+        && (!('parentEmail' in data) || isValidStr(data.parentEmail, 0, 160))
+        && (!('address' in data) || isValidStr(data.address, 0, 240))
+        && (!('bloodGroup' in data) || isValidStr(data.bloodGroup, 0, 8))
+        && (!('medicalNotes' in data) || isValidStr(data.medicalNotes, 0, 400))
+        && (!('authorizedPickups' in data) || (data.authorizedPickups is list && data.authorizedPickups.size() <= 5 && (data.authorizedPickups.size() == 0 || data.authorizedPickups[0] is map)))
+        && data.annualFee is number && data.annualFee >= 0
+        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0))
+        && data.paidAmount is number && data.paidAmount >= 0
+        && (!('dueDate' in data) || isValidStr(data.dueDate, 0, 20))
+        && data.status in ['Active', 'Withdrawn']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'studentId', 'branchId', 'className', 'divisionName', 'date', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'studentId', 'branchId', 'className', 'divisionName', 'date', 'status', 'checkInTime', 'checkOutTime', 'markedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.studentId)
+        && isValidId(data.branchId)
+        && isValidClassName(data.className)
+        && isValidDivisionName(data.divisionName)
+        && isValidStr(data.date, 8, 16)
+        && data.status in ['Present', 'Absent', 'Half-Day']
+        && (!('checkInTime' in data) || isValidStr(data.checkInTime, 0, 16))
+        && (!('checkOutTime' in data) || isValidStr(data.checkOutTime, 0, 16))
+        && (!('markedBy' in data) || isValidStr(data.markedBy, 0, 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeeStructure(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'branchId', 'className', 'admissionFee', 'tuitionFee', 'termFee', 'daycareFee', 'kitActivityFee', 'transportFee', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'branchId', 'className', 'admissionFee', 'tuitionFee', 'termFee', 'daycareFee', 'kitActivityFee', 'transportFee', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.branchId)
+        && isValidClassName(data.className)
+        && data.admissionFee is number && data.admissionFee >= 0
+        && data.tuitionFee is number && data.tuitionFee >= 0
+        && data.termFee is number && data.termFee >= 0
+        && data.daycareFee is number && data.daycareFee >= 0
+        && data.kitActivityFee is number && data.kitActivityFee >= 0
+        && data.transportFee is number && data.transportFee >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeeTransaction(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'receiptNo', 'studentId', 'branchId', 'amount', 'paymentMode', 'feeHead', 'date', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'receiptNo', 'studentId', 'branchId', 'amount', 'discount', 'paymentMode', 'feeHead', 'date', 'status', 'remarks', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.receiptNo, 3, 32)
+        && isValidId(data.studentId)
+        && isValidId(data.branchId)
+        && data.amount is number && data.amount >= 0
+        && (!('discount' in data) || (data.discount is number && data.discount >= 0))
+        && data.paymentMode in ['Cash', 'UPI', 'Bank Transfer', 'Cheque']
+        && isValidStr(data.feeHead, 2, 64)
+        && isValidStr(data.date, 8, 20)
+        && data.status in ['Completed', 'Pending Cancellation', 'Cancelled']
+        && (!('remarks' in data) || isValidStr(data.remarks, 0, 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiaryEntry(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'branchId', 'className', 'divisionName', 'date', 'meals', 'napTime', 'mood', 'activityNote', 'teacherName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'branchId', 'className', 'divisionName', 'studentId', 'date', 'meals', 'napTime', 'mood', 'activityNote', 'photoUrl', 'teacherName', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.branchId)
+        && isValidClassName(data.className)
+        && isValidDivisionName(data.divisionName)
+        && (!('studentId' in data) || isValidStr(data.studentId, 0, 64))
+        && isValidStr(data.date, 8, 20)
+        && isValidStr(data.meals, 1, 200)
+        && isValidStr(data.napTime, 1, 80)
+        && data.mood in ['Cheerful', 'Calm', 'Curious', 'Sleepy', 'Needs Comfort']
+        && isValidStr(data.activityNote, 4, 500)
+        && (!('photoUrl' in data) || isValidStr(data.photoUrl, 0, 300))
+        && isValidStr(data.teacherName, 1, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyllabusItem(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'className', 'month', 'domain', 'topic', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'className', 'month', 'domain', 'topic', 'completed', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidClassName(data.className)
+        && isValidStr(data.month, 2, 32)
+        && isValidStr(data.domain, 2, 64)
+        && isValidStr(data.topic, 2, 160)
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCircular(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'body', 'targetBranchId', 'publishedBy', 'publishedDate', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'body', 'targetBranchId', 'targetClass', 'targetDivision', 'publishedBy', 'publishedDate', 'priority', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.title, 3, 140)
+        && isValidStr(data.body, 5, 1200)
+        && isValidStr(data.targetBranchId, 1, 64)
+        && (!('targetClass' in data) || isValidStr(data.targetClass, 1, 40))
+        && (!('targetDivision' in data) || isValidStr(data.targetDivision, 1, 40))
+        && isValidStr(data.publishedBy, 1, 80)
+        && isValidStr(data.publishedDate, 8, 20)
+        && data.priority in ['Standard', 'Important']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'employeeCode', 'name', 'designation', 'branchId', 'todayStatus', 'basicSalary', 'allowances', 'deductions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'employeeCode', 'name', 'designation', 'branchId', 'phone', 'todayStatus', 'basicSalary', 'allowances', 'deductions', 'leaveStatus', 'leaveReason', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.employeeCode, 2, 24)
+        && isValidStr(data.name, 2, 80)
+        && isValidStr(data.designation, 2, 64)
+        && isValidId(data.branchId)
+        && (!('phone' in data) || isValidStr(data.phone, 0, 24))
+        && data.todayStatus in ['Present', 'Absent', 'Half-Day', 'On Leave']
+        && data.basicSalary is number && data.basicSalary >= 0
+        && data.allowances is number && data.allowances >= 0
+        && data.deductions is number && data.deductions >= 0
+        && (!('leaveStatus' in data) || data.leaveStatus in ['None', 'Pending', 'Approved', 'Rejected'])
+        && (!('leaveReason' in data) || isValidStr(data.leaveReason, 0, 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'branchId', 'category', 'description', 'amount', 'date', 'approvalStatus', 'loggedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'branchId', 'category', 'description', 'amount', 'date', 'paymentMode', 'approvalStatus', 'loggedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.branchId)
+        && data.category in ['Rent', 'Snacks', 'Stationery', 'Utilities', 'Maintenance']
+        && isValidStr(data.description, 3, 240)
+        && data.amount is number && data.amount >= 0
+        && isValidStr(data.date, 8, 20)
+        && (!('paymentMode' in data) || data.paymentMode in ['Petty Cash', 'UPI', 'Bank Transfer'])
+        && data.approvalStatus in ['Approved', 'Pending Super Admin Approval', 'Rejected']
+        && isValidStr(data.loggedBy, 1, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'branchId', 'itemName', 'category', 'stockQty', 'reorderLevel', 'unitPrice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'branchId', 'itemName', 'category', 'stockQty', 'reorderLevel', 'unitPrice', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.branchId)
+        && isValidStr(data.itemName, 2, 100)
+        && data.category in ['Uniforms', 'Books', 'Bags', 'Stationery Kits']
+        && data.stockQty is number && data.stockQty >= 0
+        && data.reorderLevel is number && data.reorderLevel >= 0
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'action', 'module', 'actorName', 'actorRole', 'details', 'timestamp', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'action', 'module', 'actorName', 'actorRole', 'branchName', 'details', 'timestamp', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidStr(data.action, 2, 80)
+        && isValidStr(data.module, 2, 48)
+        && isValidStr(data.actorName, 2, 80)
+        && data.actorRole in ['Super Admin', 'Admin', 'Class Teacher', 'Parent']
+        && (!('branchName' in data) || isValidStr(data.branchName, 0, 80))
+        && isValidStr(data.details, 3, 400)
+        && isValidStr(data.timestamp, 8, 40)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules (All 15 ERP Collections) ---
+
+    // 1. User Profiles (PII isolated; prevent non-admin role self-escalation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().role == 'parent');
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isAdmin() || (
+          request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // 2. Branches
+    match /branches/{branchId} {
+      allow get: if isSignedIn() && isValidId(branchId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(branchId) && isValidBranch(incoming())
+        && incoming().id == branchId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(branchId) && isValidBranch(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'name', 'address', 'phone', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(branchId);
+    }
+
+    // 3. Classes & Divisions
+    match /divisions/{divisionId} {
+      allow get: if isSignedIn() && isValidId(divisionId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(divisionId) && isValidDivision(incoming())
+        && incoming().id == divisionId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(divisionId) && isValidDivision(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['shift', 'capacity', 'teacherName', 'roomNumber', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(divisionId);
+    }
+
+    // 4. Enquiries CRM (PII isolated to owner or admin)
+    match /enquiries/{enquiryId} {
+      allow get: if isSignedIn() && isValidId(enquiryId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(enquiryId) && isValidEnquiry(incoming())
+        && incoming().id == enquiryId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(enquiryId) && isValidEnquiry(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && existing().status != 'Converted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'followUpDate', 'notes', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(enquiryId);
+    }
+
+    // 5. Students (Parent & medical PII strictly isolated to owner or admin)
+    match /students/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(studentId) && isValidStudent(incoming())
+        && incoming().id == studentId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(studentId) && isValidStudent(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'discountAmount', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['medicalNotes', 'authorizedPickups', 'divisionName', 'status', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    // 6. Daily Attendance & Daycare Check-In/Out
+    match /attendance/{attendanceId} {
+      allow get: if isSignedIn() && isValidId(attendanceId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming())
+        && incoming().id == attendanceId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime', 'checkOutTime', 'markedBy', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(attendanceId);
+    }
+
+    // 7. Class-Wise Fee Structures
+    match /feeStructures/{structureId} {
+      allow get: if isSignedIn() && isValidId(structureId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(structureId) && isValidFeeStructure(incoming())
+        && incoming().id == structureId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(structureId) && isValidFeeStructure(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['admissionFee', 'tuitionFee', 'termFee', 'daycareFee', 'kitActivityFee', 'transportFee', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(structureId);
+    }
+
+    // 8. Fee Transactions & Receipts (Terminal Cancelled state locked for non-admins)
+    match /feeTransactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(txId) && isValidFeeTransaction(incoming())
+        && incoming().id == txId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(txId) && isValidFeeTransaction(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && existing().status != 'Cancelled'
+            && incoming().status == 'Pending Cancellation'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 9. Daily Diary Entries
+    match /diaryEntries/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(entryId) && isValidDiaryEntry(incoming())
+        && incoming().id == entryId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(entryId) && isValidDiaryEntry(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['meals', 'napTime', 'mood', 'activityNote', 'photoUrl', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // 10. Class-Wise Syllabus Items
+    match /syllabusItems/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(itemId) && isValidSyllabusItem(incoming())
+        && incoming().id == itemId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(itemId) && isValidSyllabusItem(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 11. Circulars
+    match /circulars/{circularId} {
+      allow get: if isSignedIn() && isValidId(circularId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(circularId) && isValidCircular(incoming())
+        && incoming().id == circularId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(circularId) && isValidCircular(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'priority', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(circularId);
+    }
+
+    // 12. Staff & Payroll (PII isolated to owner or admin)
+    match /staff/{staffId} {
+      allow get: if isSignedIn() && isValidId(staffId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(staffId) && isValidStaffMember(incoming())
+        && incoming().id == staffId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(staffId) && isValidStaffMember(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['todayStatus', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['leaveStatus', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // 13. Branch Expenses (Super Admin approval gate enforced; non-admins cannot self-approve)
+    match /expenses/{expenseId} {
+      allow get: if isSignedIn() && isValidId(expenseId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(expenseId) && isValidExpense(incoming())
+        && incoming().id == expenseId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().amount <= 10000 || incoming().approvalStatus == 'Pending Super Admin Approval');
+      allow update: if isVerified() && isValidId(expenseId) && isValidExpense(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && existing().approvalStatus == 'Pending Super Admin Approval'
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'category', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(expenseId) && isOwnerOrAdmin(existing());
+    }
+
+    // 14. School Store Inventory
+    match /inventory/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(itemId) && isValidInventoryItem(incoming())
+        && incoming().id == itemId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(itemId) && isValidInventoryItem(incoming())
+        && isImmutableBase(incoming())
+        && incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'reorderLevel', 'unitPrice', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 15. Immutable Audit Logs (Append-only: NO update, NO delete)
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isOwnerOrAdmin(existing());
+      allow list: if isSignedIn() && isOwnerOrAdmin(existing());
+      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
