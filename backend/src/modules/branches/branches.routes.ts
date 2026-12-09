@@ -1,0 +1,81 @@
+import {NextFunction, Request, Response, Router} from 'express';
+import {
+  branchesRepository,
+  branchesService,
+  createBranchSchema,
+  createDivisionSchema,
+} from './branches.service.js';
+import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
+
+export const branchesRouter = Router();
+
+branchesRouter.get('/', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await branchesRepository.listBranches());
+  } catch (err) {
+    next(err);
+  }
+});
+
+branchesRouter.post(
+  '/',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createBranchSchema.parse(req.body);
+      res.status(201).json(await branchesService.createBranch(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/:id/toggle-status',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.toggleBranchStatus(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/:id/toggle-daycare',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.toggleBranchDaycare(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.get('/divisions', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const branchId =
+      req.actor.role === 'branch_head'
+        ? req.actor.assignedBranchId
+        : (req.query.branchId as string | undefined);
+    res.json(await branchesRepository.listDivisions(branchId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+branchesRouter.post(
+  '/divisions',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createDivisionSchema.parse(req.body);
+      enforceBranchAccess(req, parsed.branchId);
+      res.status(201).json(await branchesService.createDivision(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);

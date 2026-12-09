@@ -1,0 +1,168 @@
+@import "@fontsource/poppins/400.css";
+@import "@fontsource/poppins/500.css";
+@import "@fontsource/poppins/600.css";
+@import "@fontsource/poppins/700.css";
+@import "@fontsource/poppins/800.css";
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Poppins", system-ui, -apple-system, sans-serif;
+  --font-sans: "Poppins", system-ui, -apple-system, sans-serif;
+  --font-mono: "Poppins", system-ui, -apple-system, sans-serif;
+
+  /* Primary Brand Pastel Rose-Coral */
+  --color-brand-50: #FFF1F3;
+  --color-brand-100: #FFE4E8;
+  --color-brand-200: #FECDD6;
+  --color-brand-500: #FB7185;
+  --color-brand-600: #E11D48;
+  --color-brand-700: #BE123C;
+  --color-brand-800: #9F1239;
+
+  /* Pastel Peach / Marigold */
+  --color-peach-50: #FFF5EE;
+  --color-peach-100: #FFE8D9;
+  --color-peach-200: #FED3B8;
+  --color-peach-600: #C2410C;
+
+  /* Pastel Butter */
+  --color-butter-50: #FEF9E7;
+  --color-butter-100: #FEF0C7;
+  --color-butter-200: #FDE68A;
+  --color-butter-700: #B45309;
+
+  /* Pastel Mint / Sage */
+  --color-mint-50: #ECFDF5;
+  --color-mint-100: #D1FAE5;
+  --color-mint-200: #A7F3D0;
+  --color-mint-700: #047857;
+
+  /* Pastel Sky */
+  --color-sky-50: #EFF6FF;
+  --color-sky-100: #DBEAFE;
+  --color-sky-200: #BFDBFE;
+  --color-sky-700: #1D4ED8;
+
+  /* Pastel Lavender */
+  --color-lavender-50: #F5F3FF;
+  --color-lavender-100: #EDE9FE;
+  --color-lavender-200: #DDD6FE;
+  --color-lavender-700: #6D28D9;
+
+  --color-canvas: #FAF9FC;
+  --color-stone-border: #EAE6F0;
+}
+
+@layer base {
+  html, body, input, select, textarea, button, code, pre, .font-mono {
+    font-family: "Poppins", system-ui, -apple-system, sans-serif !important;
+  }
+
+  body {
+    background-color: #FAF9FC;
+    color: #1E293B;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: "Poppins", system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature Delicate Pastel Multicolor Ribbon */
+.pastel-ribbon {
+  background: linear-gradient(
+    90deg,
+    #FDA4AF 0%,
+    #FDBA74 20%,
+    #FDE047 40%,
+    #86EFAC 60%,
+    #93C5FD 80%,
+    #C4B5FD 100%
+  );
+}
+
+/* Airy Luminous Luxury Card */
+.luxury-card {
+  background: #FFFFFF;
+  border: 1px solid #EAE6F0;
+  box-shadow:
+    0 2px 6px -1px rgba(30, 41, 59, 0.03),
+    0 12px 32px -12px rgba(109, 40, 217, 0.05);
+}
+
+.luxury-card-hover {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease,
+    border-color 200ms ease;
+}
+
+.luxury-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: #DDD6FE;
+  box-shadow:
+    0 6px 14px -3px rgba(30, 41, 59, 0.05),
+    0 18px 36px -14px rgba(225, 29, 72, 0.09);
+}
+
+/* Frosted Pastel Glass Bar */
+.luxury-glass {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* Luminous Pastel Silk Hero Surface */
+.pastel-hero-surface {
+  background: linear-gradient(
+    130deg,
+    #FFF3F5 0%,
+    #FFF7EE 36%,
+    #F4FBF7 70%,
+    #F5F3FF 100%
+  );
+  border: 1px solid #EDE8F2;
+  box-shadow:
+    0 4px 20px -6px rgba(225, 29, 72, 0.07),
+    0 14px 36px -14px rgba(124, 58, 237, 0.07);
+}
+
+/* Pastel Table Header */
+.pastel-table-head {
+  background: linear-gradient(90deg, #FFF5F7 0%, #FAF8FF 50%, #F2FBF6 100%);
+}
+
+/* Safe area padding for standalone PWA bottom navigation */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Print styling for Luxury Academy Fee Receipts & Salary Slips */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .printable-document,
+  .printable-document * {
+    visibility: visible;
+  }
+  .printable-document {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    background: #ffffff !important;
+    padding: 24px !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

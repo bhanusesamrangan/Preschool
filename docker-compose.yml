@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sanskar-erp-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sanskar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sanskar_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-sanskar_erp}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - sanskar_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sanskar} -d ${POSTGRES_DB:-sanskar_erp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sanskar_pgdata:

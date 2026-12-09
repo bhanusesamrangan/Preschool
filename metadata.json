@@ -1,8 +1,0 @@
-{
-  "name": "KinderNest ERP",
-  "description": "Multi-branch preschool ERP platform for managing branches, classes, divisions, admissions, daily attendance, class-wise fees, daily diary, syllabus, staff payroll, expenses, inventory, and audit governance.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

@@ -1,0 +1,100 @@
+import {z} from 'zod';
+import {pool, withTransaction} from '../../config/db.js';
+import {clampStr, sanitizeId} from '../../shared/utils.js';
+import {ActorContext} from '../../shared/types.js';
+import {auditRepository} from '../audit/audit.repository.js';
+import {HttpError} from '../../middleware/requireRole.js';
+
+export const createSessionSchema = z.object({
+  name: z.string().min(4).max(32),
+  startDate: z.string().min(4).max(24),
+  endDate: z.string().min(4).max(24),
+  isActive: z.boolean().default(true),
+});
+
+export const sessionsRepository = {
+  async list() {
+    const res = await pool.query(
+      `SELECT id, owner_id AS "ownerId", name, start_date AS "startDate", end_date AS "endDate", is_active AS "isActive"
+       FROM academic_sessions
+       ORDER BY start_date DESC, created_at DESC`,
+    );
+    return res.rows;
+  },
+};
+
+export const sessionsService = {
+  async create(input: z.infer<typeof createSessionSchema>, actor: ActorContext) {
+    const id = sanitizeId(`ses-${Date.now()}`);
+    const cleanName = clampStr(input.name, 32);
+
+    return withTransaction(async (client) => {
+      const dup = await client.query('SELECT id FROM academic_sessions WHERE LOWER(name) = LOWER($1)', [
+        cleanName,
+      ]);
+      if (dup.rows[0]) {
+        throw new HttpError(409, `Academic session "${cleanName}" already exists.`);
+      }
+
+      if (input.isActive) {
+        await client.query('UPDATE academic_sessions SET is_active = FALSE');
+      }
+
+      const res = await client.query(
+        `INSERT INTO academic_sessions (id, owner_id, name, start_date, end_date, is_active)
+         VALUES ($1, 'demo-owner', $2, $3, $4, $5)
+         RETURNING id, owner_id AS "ownerId", name, start_date AS "startDate", end_date AS "endDate", is_active AS "isActive"`,
+        [id, cleanName, clampStr(input.startDate, 24), clampStr(input.endDate, 24), input.isActive],
+      );
+      const session = res.rows[0];
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Academic Session Created',
+          module: 'Academic Sessions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Created academic session ${session.name} (${session.startDate} to ${session.endDate})${session.isActive ? ' as active session' : ''}.`,
+        },
+        client,
+      );
+
+      return {session, auditLog};
+    });
+  },
+
+  async activate(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; name: string}>(
+        'SELECT id, name FROM academic_sessions WHERE id = $1',
+        [id],
+      );
+      if (!existing.rows[0]) {
+        throw new HttpError(404, 'Academic session not found.');
+      }
+
+      await client.query('UPDATE academic_sessions SET is_active = FALSE');
+      const res = await client.query(
+        `UPDATE academic_sessions SET is_active = TRUE WHERE id = $1
+         RETURNING id, owner_id AS "ownerId", name, start_date AS "startDate", end_date AS "endDate", is_active AS "isActive"`,
+        [id],
+      );
+      const session = res.rows[0];
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Active Academic Session Changed',
+          module: 'Academic Sessions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Set ${session.name} as the active school academic session.`,
+        },
+        client,
+      );
+
+      return {session, auditLog};
+    });
+  },
+};

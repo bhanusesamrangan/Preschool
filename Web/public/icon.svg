@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#ffffff" />
+  <rect x="12" y="12" width="488" height="488" rx="100" fill="none" stroke="#f1f5f9" stroke-width="12" />
+  <path
+    d="M84 196 C84 114, 150 64, 244 64 L360 64"
+    fill="none"
+    stroke="#e11d1d"
+    stroke-width="18"
+    stroke-linecap="round"
+  />
+  <path
+    d="M116 334 C146 396, 206 420, 278 408"
+    fill="none"
+    stroke="#f97316"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+  <path
+    d="M138 308 C176 290, 178 214, 198 176 C222 132, 294 116, 336 164 L364 134 C372 126, 384 138, 372 152 L354 176 L390 174 C402 174, 404 192, 388 198 L352 212 C346 298, 292 362, 198 362 C164 362, 134 344, 138 308 Z"
+    fill="#e11d1d"
+  />
+  <circle cx="292" cy="186" r="14" fill="#ffffff" />
+  <text
+    x="228"
+    y="346"
+    font-family="system-ui, -apple-system, sans-serif"
+    font-size="178"
+    font-weight="900"
+    fill="#ffffff"
+  >S</text>
+</svg>
