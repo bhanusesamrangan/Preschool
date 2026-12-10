@@ -51,6 +51,18 @@ daycareRouter.patch(
   },
 );
 
+daycareRouter.delete(
+  '/children/:id',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req, res, next) => {
+    try {
+      res.json(await daycareService.removeChild(req.params.id, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 daycareRouter.post(
   '/payments',
   requireRoles('super_admin', 'admin', 'branch_head'),

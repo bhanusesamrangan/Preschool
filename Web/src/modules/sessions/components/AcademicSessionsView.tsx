@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Building2, CalendarDays, CheckCircle2, Plus } from 'lucide-react';
+import { ArrowRight, Building2, CalendarDays, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { useERP } from '../../../shared/context/ERPContext';
 import { NavSection } from '../../../shared/types/erp';
 import {
@@ -29,6 +29,7 @@ export const AcademicSessionsView: React.FC<{
     hasRole,
     addAcademicSession,
     activateAcademicSession,
+    deleteAcademicSession,
   } = useERP();
 
   const canManage = hasRole('super_admin') || hasRole('admin');
@@ -193,21 +194,38 @@ export const AcademicSessionsView: React.FC<{
                 </div>
 
                 <div className="pt-3 border-t border-[#EFEBF5] flex items-center justify-between gap-2">
-                  {session.isActive ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857]">
-                      <CheckCircle2 className="w-4 h-4" />
-                      Active for school setup
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={activatingId === session.id}
-                      onClick={() => handleActivate(session.id)}
-                      className={secondaryButtonClassName}
-                    >
-                      {activatingId === session.id ? 'Switching...' : 'Set Active'}
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {session.isActive ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857]">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Active for school setup
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={activatingId === session.id}
+                        onClick={() => handleActivate(session.id)}
+                        className={secondaryButtonClassName}
+                      >
+                        {activatingId === session.id ? 'Switching...' : 'Set Active'}
+                      </button>
+                    )}
+
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Delete academic session "${session.name}"?`)) {
+                            deleteAcademicSession(session.id);
+                          }
+                        }}
+                        aria-label={`Delete ${session.name}`}
+                        className="min-h-[38px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
 
                   {onNavigate && (
                     <button

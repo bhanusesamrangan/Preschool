@@ -4,13 +4,14 @@ import {pool, withTransaction} from '../../config/db.js';
 import {clampStr, sanitizeId} from '../../shared/utils.js';
 import {ActorContext} from '../../shared/types.js';
 import {auditRepository} from '../audit/audit.repository.js';
+import {HttpError} from '../../middleware/requireRole.js';
 
 export const createStudentSchema = z.object({
   name: z.string().min(2).max(80),
   dob: z.string().min(4).max(20),
   gender: z.enum(['Female', 'Male', 'Other']),
   branchId: z.string().min(1),
-  className: z.enum(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG']),
+  className: z.string().min(1).max(32),
   divisionName: z.string().max(32).optional().default(''),
   parentName: z.string().min(2).max(80),
   parentPhone: z.string().min(5).max(24),
@@ -117,10 +118,44 @@ export const studentsRepository = {
       ],
     );
     const student = res.rows[0];
+    let convertedEnquiry = null;
     if (input.sourceEnquiryId) {
-      await client.query(`UPDATE enquiries SET status = 'Converted' WHERE id = $1`, [
-        input.sourceEnquiryId,
-      ]);
+      const enqRes = await client.query<{follow_ups: unknown[]}>(
+        `SELECT COALESCE(follow_ups, '[]'::jsonb) AS follow_ups FROM enquiries WHERE id = $1`,
+        [input.sourceEnquiryId],
+      );
+      if (enqRes.rows[0]) {
+        const prevTimeline = Array.isArray(enqRes.rows[0].follow_ups)
+          ? enqRes.rows[0].follow_ups
+          : [];
+        const today = new Date().toISOString().slice(0, 10);
+        const conversionEntry = {
+          id: sanitizeId(`fu-conv-${Date.now()}`),
+          date: today,
+          nextFollowUpDate: null,
+          callDone: true,
+          parentDecision: 'Admission Confirmed',
+          statusAfter: 'Converted',
+          reason: 'Ready to pay admission fee',
+          notes: `Converted to admission: ${student.name} enrolled (${admissionNo}) in ${student.className} — ${student.divisionName}.`,
+          loggedBy: actor.name,
+          createdAt: new Date().toISOString(),
+        };
+        const updatedEnq = await client.query(
+          `UPDATE enquiries
+           SET status = 'Converted',
+               notes = $1,
+               follow_ups = $2::jsonb
+           WHERE id = $3
+           RETURNING id, owner_id AS "ownerId", child_name AS "childName", dob, target_class AS "targetClass", branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", source, status, follow_up_date AS "followUpDate", notes, COALESCE(follow_ups, '[]'::jsonb) AS "followUps"`,
+          [
+            `Admitted to ${student.className} ${student.divisionName} (${admissionNo}).`,
+            JSON.stringify([...prevTimeline, conversionEntry]),
+            input.sourceEnquiryId,
+          ],
+        );
+        convertedEnquiry = updatedEnq.rows[0] || null;
+      }
     }
     const auditLog = await auditRepository.append(
       {
@@ -133,12 +168,39 @@ export const studentsRepository = {
       },
       client,
     );
-    return {student, auditLog};
+    return {student, convertedEnquiry, auditLog};
   },
 };
 
 export const studentsService = {
   async create(input: z.infer<typeof createStudentSchema>, actor: ActorContext) {
     return withTransaction((client) => studentsRepository.createInTx(client, input, actor));
+  },
+
+  async remove(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{branch_id: string; name: string; admission_no: string}>(
+        'SELECT branch_id, name, admission_no FROM students WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Student not found');
+      if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
+        throw new HttpError(403, 'Branch Head can only delete students in their branch.');
+      }
+      await client.query('DELETE FROM students WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Student Deleted',
+          module: 'Admissions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `Removed student ${target.name} (${target.admission_no}).`,
+        },
+        client,
+      );
+      return {id, auditLog};
+    });
   },
 };

@@ -1,14 +1,12 @@
 export type UserRole = 'super_admin' | 'admin' | 'branch_head' | 'teacher' | 'parent';
 
 export const CLASS_NAMES = ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG'] as const;
-export type ClassName = (typeof CLASS_NAMES)[number];
+export type ClassName = string;
 
 export const DIVISION_NAMES = ['Division A', 'Division B'] as const;
 export type DivisionName = string;
 
-export type ShiftTiming =
-  | 'Morning (9:00 AM - 12:30 PM)'
-  | 'Afternoon (1:00 PM - 4:30 PM)';
+export type ShiftTiming = string;
 
 export type BranchStatus = 'Active' | 'Inactive';
 
@@ -49,6 +47,28 @@ export interface ClassDivision {
 export type EnquiryStatus = 'New' | 'Tour Scheduled' | 'Follow-Up' | 'Converted' | 'Lost';
 export type EnquirySource = 'Walk-in' | 'Website' | 'Referral' | 'Instagram' | 'Google Maps';
 
+export type EnquiryParentDecision =
+  | 'Interested'
+  | 'Tour Scheduled'
+  | 'Needs Time'
+  | 'Fee / Budget Concern'
+  | 'Joined Elsewhere'
+  | 'Not Interested'
+  | 'Admission Confirmed';
+
+export interface EnquiryFollowUp {
+  id: string;
+  date: string;
+  nextFollowUpDate?: string | null;
+  callDone: boolean;
+  parentDecision: EnquiryParentDecision;
+  statusAfter: EnquiryStatus;
+  reason: string;
+  notes: string;
+  loggedBy: string;
+  createdAt: string;
+}
+
 export interface Enquiry {
   id: string;
   ownerId: string;
@@ -62,6 +82,7 @@ export interface Enquiry {
   status: EnquiryStatus;
   followUpDate: string;
   notes: string;
+  followUps?: EnquiryFollowUp[];
 }
 
 export interface AuthorizedPickup {
@@ -111,6 +132,19 @@ export interface AttendanceRecord {
   markedBy: string;
 }
 
+export type FeeHeadFrequency = 'One-Time' | 'Annual' | 'Term' | 'Monthly';
+
+export interface FeeHead {
+  id: string;
+  ownerId: string;
+  name: string;
+  frequency: FeeHeadFrequency;
+  isOptional: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  description: string;
+}
+
 export interface FeeStructure {
   id: string;
   ownerId: string;
@@ -122,6 +156,7 @@ export interface FeeStructure {
   daycareFee: number;
   kitActivityFee: number;
   transportFee: number;
+  headAmounts?: Record<string, number>;
 }
 
 export type PaymentMode = 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque';
@@ -322,6 +357,7 @@ export type NavSection =
   | 'sessions'
   | 'branches'
   | 'classes'
+  | 'fee-setup'
   | 'staff'
   | 'daycare'
   | 'admissions'

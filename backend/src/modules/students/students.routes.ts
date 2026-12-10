@@ -25,3 +25,15 @@ studentsRouter.post(
     }
   },
 );
+
+studentsRouter.delete(
+  '/:id',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await studentsService.remove(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);

@@ -76,7 +76,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Branches',
     shortLabel: 'Branches',
     icon: Building2,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
@@ -87,10 +87,21 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Classes & Divisions',
     shortLabel: 'Classes',
     icon: GraduationCap,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin'],
     pastelActive: 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]',
     pastelIconBg: 'bg-[#DBEAFE]',
     pastelIconText: 'text-[#1D4ED8]',
+  },
+  {
+    id: 'fee-setup',
+    group: 'setup',
+    label: 'Fee Management',
+    shortLabel: 'Fee Setup',
+    icon: ReceiptIndianRupee,
+    roles: ['super_admin', 'admin'],
+    pastelActive: 'bg-[#FEF9E7] text-[#92400E] border-[#FDE68A]',
+    pastelIconBg: 'bg-[#FEF0C7]',
+    pastelIconText: 'text-[#B45309]',
   },
   {
     id: 'staff',
@@ -98,7 +109,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Staff & Roles',
     shortLabel: 'Staff',
     icon: UserCog,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin'],
     pastelActive: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
     pastelIconBg: 'bg-[#D1FAE5]',
     pastelIconText: 'text-[#047857]',
@@ -213,11 +224,11 @@ export const AppShell: React.FC<{
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(() =>
-    ['sessions', 'branches', 'classes', 'staff'].includes(activeSection),
+    ['sessions', 'branches', 'classes', 'fee-setup', 'staff'].includes(activeSection),
   );
 
   useEffect(() => {
-    if (['sessions', 'branches', 'classes', 'staff'].includes(activeSection)) {
+    if (['sessions', 'branches', 'classes', 'fee-setup', 'staff'].includes(activeSection)) {
       setSetupOpen(true);
     }
   }, [activeSection]);
@@ -225,7 +236,7 @@ export const AppShell: React.FC<{
   const branchHeadDaycareAllowed = useMemo(() => {
     if (role !== 'branch_head') return true;
     const branch = branches.find((b) => b.id === branchHeadBranchId);
-    return branch ? branch.daycareAvailable : true;
+    return Boolean(branch?.daycareAvailable);
   }, [role, branches, branchHeadBranchId]);
 
   const allowedNav = useMemo(
@@ -239,14 +250,15 @@ export const AppShell: React.FC<{
   );
 
   useEffect(() => {
+    if (loading) return;
     if (!allowedNav.some((item) => item.id === activeSection)) {
       onSelectSection('dashboard');
     }
-  }, [allowedNav, activeSection, onSelectSection]);
+  }, [loading, allowedNav, activeSection, onSelectSection]);
 
   const mobileQuickTabs = useMemo(() => {
     if (role === 'branch_head') {
-      const priority: NavSection[] = ['dashboard', 'attendance', 'fees', 'staff'];
+      const priority: NavSection[] = ['dashboard', 'students', 'attendance', 'fees'];
       return priority
         .map((id) => allowedNav.find((n) => n.id === id))
         .filter((x): x is NavItem => Boolean(x));

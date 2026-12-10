@@ -24,6 +24,7 @@ import {
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
+  getDivisionTone,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -231,11 +232,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
           </p>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('staff')}
-          className="luxury-card luxury-card-hover rounded-3xl p-4 text-left border-t-[3px] border-t-[#C4B5FD]"
-        >
+        <div className="luxury-card rounded-3xl p-4 text-left border-t-[3px] border-t-[#C4B5FD]">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-bold uppercase tracking-wider">Branch Staff</span>
             <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
@@ -248,7 +245,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
           <p className="mt-1 text-xs text-[#BE123C] font-semibold">
             {pendingLeaves.length} leave requests
           </p>
-        </button>
+        </div>
       </section>
 
       {/* Multi-Role Class Teacher Section when Branch Head is also a Class Teacher */}
@@ -418,10 +415,15 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                 <div key={div.id} className="p-4 sm:px-5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">
-                        {div.className}
-                        {div.divisionName ? ` · ${div.divisionName}` : ''}
-                      </p>
+                      <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                        <span>{div.className}</span>
+                        {div.divisionName && (
+                          <StatusLabel
+                            label={div.divisionName}
+                            tone={getDivisionTone(div.divisionName)}
+                          />
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 truncate">
                         {div.teacherName || div.shift}
                         {div.roomNumber ? ` · Room ${div.roomNumber}` : ''}

@@ -2,6 +2,7 @@ import React from 'react';
 import {Check, Plus} from 'lucide-react';
 import {useERP} from '../context/ERPContext';
 import {PastelSelect} from '../components/SharedUI';
+import {getDistinctClasses} from '../utils/formatters';
 import {
   CLASS_NAMES,
   ClassName,
@@ -30,6 +31,7 @@ export const TempRoleSwitcher: React.FC<{compact?: boolean}> = ({compact = false
     parentStudentId,
     setParentStudentId,
     branches,
+    divisions,
     students,
   } = useERP();
 
@@ -117,7 +119,9 @@ export const TempRoleSwitcher: React.FC<{compact?: boolean}> = ({compact = false
                 size={compact ? 'md' : 'sm'}
                 align={compact ? 'left' : 'right'}
                 className={compact ? '' : 'w-auto min-w-[110px]'}
-                options={CLASS_NAMES.map((cls) => ({value: cls, label: cls}))}
+                options={getDistinctClasses(divisions, branchHeadBranchId, CLASS_NAMES).map(
+                  (cls) => ({value: cls, label: cls}),
+                )}
               />
               <PastelSelect
                 ariaLabel="Assigned Teacher Division"

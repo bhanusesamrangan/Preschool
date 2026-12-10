@@ -18,7 +18,7 @@ export const createBranchSchema = z.object({
 
 export const createDivisionSchema = z.object({
   branchId: z.string().min(1),
-  className: z.enum(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG']),
+  className: z.string().min(1, 'Class name is required').max(32),
   divisionName: z.string().max(32).optional().default(''),
   shift: z.string().min(3).max(80),
   capacity: z.number().int().min(1).max(200).optional().default(20),
@@ -151,6 +151,7 @@ export const branchesService = {
   async createDivision(input: z.infer<typeof createDivisionSchema>, actor: ActorContext) {
     const id = sanitizeId(`div-${Date.now()}`);
     return withTransaction(async (client) => {
+      const className = clampStr(input.className, 32);
       const divisionName = clampStr(input.divisionName || '', 32);
       const teacherName = clampStr(input.teacherName || '', 80);
       const roomNumber = clampStr(input.roomNumber || '', 32);
@@ -161,7 +162,7 @@ export const branchesService = {
         [
           id,
           input.branchId,
-          input.className,
+          className,
           divisionName,
           clampStr(input.shift, 80),
           input.capacity,
@@ -182,6 +183,100 @@ export const branchesService = {
         client,
       );
       return {division, auditLog};
+    });
+  },
+
+  async updateDivision(
+    id: string,
+    input: z.infer<typeof createDivisionSchema>,
+    actor: ActorContext,
+  ) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string}>(
+        'SELECT id FROM class_divisions WHERE id = $1',
+        [id],
+      );
+      if (!existing.rows[0]) {
+        throw new HttpError(404, 'Class not found');
+      }
+
+      const className = clampStr(input.className, 32);
+      const divisionName = clampStr(input.divisionName || '', 32);
+      const res = await client.query(
+        `UPDATE class_divisions
+         SET branch_id = $1,
+             class_name = $2,
+             division_name = $3,
+             shift = $4
+         WHERE id = $5
+         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", shift, capacity, teacher_name AS "teacherName", room_number AS "roomNumber"`,
+        [input.branchId, className, divisionName, clampStr(input.shift, 80), id],
+      );
+      const division = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Class Updated',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: division.branchId,
+          details: `Updated ${division.className}${division.divisionName ? ` — ${division.divisionName}` : ''} (${division.shift}).`,
+        },
+        client,
+      );
+      return {division, auditLog};
+    });
+  },
+
+  async deleteBranch(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const cntRes = await client.query<{cnt: string}>('SELECT COUNT(*)::text AS cnt FROM branches');
+      if (Number(cntRes.rows[0]?.cnt || 0) <= 1) {
+        throw new HttpError(400, 'At least one school branch must remain.');
+      }
+      const existing = await client.query<{id: string; name: string; code: string}>(
+        'SELECT id, name, code FROM branches WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Branch not found');
+      await client.query('DELETE FROM branches WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Branch Deleted',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Deleted branch ${target.name} (${target.code}).`,
+        },
+        client,
+      );
+      return {id: target.id, auditLog};
+    });
+  },
+
+  async deleteDivision(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; branch_id: string; class_name: string; division_name: string}>(
+        'SELECT id, branch_id, class_name, division_name FROM class_divisions WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Class not found');
+      await client.query('DELETE FROM class_divisions WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Class Deleted',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `Deleted class ${target.class_name}${target.division_name ? ` — ${target.division_name}` : ''}.`,
+        },
+        client,
+      );
+      return {id: target.id, auditLog};
     });
   },
 };

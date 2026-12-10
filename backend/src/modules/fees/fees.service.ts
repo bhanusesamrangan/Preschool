@@ -5,16 +5,33 @@ import {ActorContext} from '../../shared/types.js';
 import {auditRepository} from '../audit/audit.repository.js';
 import {HttpError} from '../../middleware/requireRole.js';
 
+export const createFeeHeadSchema = z.object({
+  name: z.string().min(2).max(80),
+  frequency: z.enum(['One-Time', 'Annual', 'Term', 'Monthly']).default('Annual'),
+  isOptional: z.boolean().default(false),
+  isActive: z.boolean().default(true),
+  description: z.string().max(240).default(''),
+});
+
+export const updateFeeHeadSchema = z.object({
+  name: z.string().min(2).max(80),
+  frequency: z.enum(['One-Time', 'Annual', 'Term', 'Monthly']),
+  isOptional: z.boolean(),
+  isActive: z.boolean(),
+  description: z.string().max(240).default(''),
+});
+
 export const updateFeeStructureSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().optional(),
   branchId: z.string().min(1),
-  className: z.enum(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG']),
-  admissionFee: z.number().min(0),
-  tuitionFee: z.number().min(0),
-  termFee: z.number().min(0),
-  daycareFee: z.number().min(0),
-  kitActivityFee: z.number().min(0),
-  transportFee: z.number().min(0),
+  className: z.string().min(1, 'Class name is required').max(32),
+  headAmounts: z.record(z.string(), z.number().min(0)).optional(),
+  admissionFee: z.number().min(0).default(0),
+  tuitionFee: z.number().min(0).default(0),
+  termFee: z.number().min(0).default(0),
+  daycareFee: z.number().min(0).default(0),
+  kitActivityFee: z.number().min(0).default(0),
+  transportFee: z.number().min(0).default(0),
 });
 
 export const collectPaymentSchema = z.object({
@@ -26,15 +43,167 @@ export const collectPaymentSchema = z.object({
   remarks: z.string().max(240).default('Fee payment recorded'),
 });
 
+const STRUCTURE_SELECT = `id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", admission_fee AS "admissionFee", tuition_fee AS "tuitionFee", term_fee AS "termFee", daycare_fee AS "daycareFee", kit_activity_fee AS "kitActivityFee", transport_fee AS "transportFee", COALESCE(head_amounts, '{}'::jsonb) AS "headAmounts"`;
+
+function normalizeHeadAmounts<
+  T extends {
+    admissionFee: number;
+    tuitionFee: number;
+    termFee: number;
+    kitActivityFee: number;
+    transportFee: number;
+    headAmounts?: Record<string, number> | null;
+  },
+>(row: T): T & {headAmounts: Record<string, number>} {
+  const existing = row.headAmounts && typeof row.headAmounts === 'object' ? row.headAmounts : {};
+  if (Object.keys(existing).length > 0) {
+    return {
+      ...row,
+      headAmounts: existing,
+    };
+  }
+  return {
+    ...row,
+    headAmounts: {
+      'fh-admission': row.admissionFee || 0,
+      'fh-tuition': row.tuitionFee || 0,
+      'fh-term': row.termFee || 0,
+      'fh-kit': row.kitActivityFee || 0,
+      'fh-transport': row.transportFee || 0,
+    },
+  };
+}
+
 export const feesService = {
+  async listHeads() {
+    const res = await pool.query(
+      `SELECT id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description
+       FROM fee_heads
+       ORDER BY sort_order ASC, created_at ASC, name ASC`,
+    );
+    return res.rows;
+  },
+
+  async createHead(input: z.infer<typeof createFeeHeadSchema>, actor: ActorContext) {
+    const cleanName = clampStr(input.name, 80);
+    return withTransaction(async (client) => {
+      const dup = await client.query<{id: string}>(
+        'SELECT id FROM fee_heads WHERE LOWER(name) = LOWER($1)',
+        [cleanName],
+      );
+      if (dup.rows[0]) {
+        throw new HttpError(400, `Fee head "${cleanName}" already exists.`);
+      }
+      const orderRes = await client.query<{next_order: number}>(
+        'SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM fee_heads',
+      );
+      const id = sanitizeId(`fh-${Date.now()}`);
+      const res = await client.query(
+        `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7)
+         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description`,
+        [
+          id,
+          cleanName,
+          input.frequency,
+          input.isOptional,
+          input.isActive,
+          orderRes.rows[0]?.next_order ?? 10,
+          clampStr(input.description, 240),
+        ],
+      );
+      const feeHead = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Fee Head Created',
+          module: 'School Setup',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Added fee head "${feeHead.name}" (${feeHead.frequency}${feeHead.isOptional ? ', Optional' : ''}).`,
+        },
+        client,
+      );
+      return {feeHead, auditLog};
+    });
+  },
+
+  async updateHead(id: string, input: z.infer<typeof updateFeeHeadSchema>, actor: ActorContext) {
+    const cleanName = clampStr(input.name, 80);
+    return withTransaction(async (client) => {
+      const dup = await client.query<{id: string}>(
+        'SELECT id FROM fee_heads WHERE LOWER(name) = LOWER($1) AND id <> $2',
+        [cleanName, id],
+      );
+      if (dup.rows[0]) {
+        throw new HttpError(400, `Fee head "${cleanName}" already exists.`);
+      }
+      const res = await client.query(
+        `UPDATE fee_heads
+         SET name = $1, frequency = $2, is_optional = $3, is_active = $4, description = $5
+         WHERE id = $6
+         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description`,
+        [
+          cleanName,
+          input.frequency,
+          input.isOptional,
+          input.isActive,
+          clampStr(input.description, 240),
+          id,
+        ],
+      );
+      if (!res.rows[0]) throw new HttpError(404, 'Fee head not found');
+      const feeHead = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Fee Head Updated',
+          module: 'School Setup',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Updated fee head "${feeHead.name}" (${feeHead.isActive ? 'Active' : 'Inactive'}).`,
+        },
+        client,
+      );
+      return {feeHead, auditLog};
+    });
+  },
+
+  async deleteHead(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const cntRes = await client.query<{cnt: string}>('SELECT COUNT(*)::text AS cnt FROM fee_heads');
+      if (Number(cntRes.rows[0]?.cnt || 0) <= 1) {
+        throw new HttpError(400, 'At least one fee head must remain.');
+      }
+      const res = await client.query<{id: string; name: string}>(
+        'DELETE FROM fee_heads WHERE id = $1 RETURNING id, name',
+        [id],
+      );
+      if (!res.rows[0]) throw new HttpError(404, 'Fee head not found');
+      await client.query(`UPDATE fee_structures SET head_amounts = head_amounts - $1`, [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Fee Head Deleted',
+          module: 'School Setup',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Deleted fee head "${res.rows[0].name}".`,
+        },
+        client,
+      );
+      return {id: res.rows[0].id, auditLog};
+    });
+  },
+
   async listStructures(actor: ActorContext) {
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", admission_fee AS "admissionFee", tuition_fee AS "tuitionFee", term_fee AS "termFee", daycare_fee AS "daycareFee", kit_activity_fee AS "kitActivityFee", transport_fee AS "transportFee"
+      `SELECT ${STRUCTURE_SELECT}
        FROM fee_structures ${isBranchScoped ? 'WHERE branch_id = $1' : ''}`,
       isBranchScoped ? [actor.assignedBranchId] : [],
     );
-    return res.rows;
+    return res.rows.map(normalizeHeadAmounts);
   },
 
   async listTransactions(actor: ActorContext) {
@@ -63,42 +232,101 @@ export const feesService = {
 
   async upsertStructure(input: z.infer<typeof updateFeeStructureSchema>, actor: ActorContext) {
     return withTransaction(async (client) => {
+      const classCheck = await client.query<{cnt: string}>(
+        'SELECT COUNT(*)::text AS cnt FROM class_divisions WHERE branch_id = $1 AND class_name = $2',
+        [input.branchId, input.className],
+      );
+      if (Number(classCheck.rows[0]?.cnt || 0) === 0) {
+        throw new HttpError(
+          400,
+          `Please create "${input.className}" under Classes & Divisions for this branch before saving a fee structure.`,
+        );
+      }
+
+      const rawHeads = input.headAmounts && Object.keys(input.headAmounts).length > 0
+        ? Object.fromEntries(
+            Object.entries(input.headAmounts).map(([k, v]) => [k, Math.max(0, Math.round(v))]),
+          )
+        : {
+            'fh-admission': Math.round(input.admissionFee),
+            'fh-tuition': Math.round(input.tuitionFee),
+            'fh-term': Math.round(input.termFee),
+            'fh-kit': Math.round(input.kitActivityFee),
+            'fh-transport': Math.round(input.transportFee),
+          };
+
+      const admissionFee = rawHeads['fh-admission'] ?? Math.round(input.admissionFee);
+      const tuitionFee = rawHeads['fh-tuition'] ?? Math.round(input.tuitionFee);
+      const termFee = rawHeads['fh-term'] ?? Math.round(input.termFee);
+      const kitActivityFee = rawHeads['fh-kit'] ?? Math.round(input.kitActivityFee);
+      const transportFee = rawHeads['fh-transport'] ?? Math.round(input.transportFee);
+      const id = input.id?.trim() || sanitizeId(`fs-${input.branchId}-${input.className}`);
+
       const res = await client.query(
-        `INSERT INTO fee_structures (id, owner_id, branch_id, class_name, admission_fee, tuition_fee, term_fee, daycare_fee, kit_activity_fee, transport_fee)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
+        `INSERT INTO fee_structures (id, owner_id, branch_id, class_name, admission_fee, tuition_fee, term_fee, daycare_fee, kit_activity_fee, transport_fee, head_amounts)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
          ON CONFLICT (branch_id, class_name) DO UPDATE
          SET admission_fee = EXCLUDED.admission_fee,
              tuition_fee = EXCLUDED.tuition_fee,
              term_fee = EXCLUDED.term_fee,
              daycare_fee = EXCLUDED.daycare_fee,
              kit_activity_fee = EXCLUDED.kit_activity_fee,
-             transport_fee = EXCLUDED.transport_fee
-         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", admission_fee AS "admissionFee", tuition_fee AS "tuitionFee", term_fee AS "termFee", daycare_fee AS "daycareFee", kit_activity_fee AS "kitActivityFee", transport_fee AS "transportFee"`,
+             transport_fee = EXCLUDED.transport_fee,
+             head_amounts = EXCLUDED.head_amounts
+         RETURNING ${STRUCTURE_SELECT}`,
         [
-          input.id,
+          id,
           input.branchId,
           input.className,
-          input.admissionFee,
-          input.tuitionFee,
-          input.termFee,
-          input.daycareFee,
-          input.kitActivityFee,
-          input.transportFee,
+          admissionFee,
+          tuitionFee,
+          termFee,
+          Math.round(input.daycareFee),
+          kitActivityFee,
+          transportFee,
+          JSON.stringify(rawHeads),
         ],
       );
-      const structure = res.rows[0];
+      const structure = normalizeHeadAmounts(res.rows[0]);
+      const totalAmt = Object.values(structure.headAmounts as Record<string, number>).reduce(
+        (sum, v) => sum + (Number(v) || 0),
+        0,
+      );
       const auditLog = await auditRepository.append(
         {
-          action: 'Class-Wise Fee Structure Updated',
-          module: 'Fees',
+          action: 'Class-Wise Fee Structure Saved',
+          module: 'School Setup',
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: structure.branchId,
-          details: `Updated Class-Wise Fee Structure for ${structure.className} (Tuition ₹${Number(structure.tuitionFee).toLocaleString('en-IN')}).`,
+          details: `Saved Fee Structure for ${structure.className} (Total ₹${totalAmt.toLocaleString('en-IN')}).`,
         },
         client,
       );
       return {structure, auditLog};
+    });
+  },
+
+  async deleteStructure(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const res = await client.query<{id: string; branch_id: string; class_name: string}>(
+        'DELETE FROM fee_structures WHERE id = $1 RETURNING id, branch_id, class_name',
+        [id],
+      );
+      if (!res.rows[0]) throw new HttpError(404, 'Fee structure not found');
+      const deleted = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Fee Structure Removed',
+          module: 'School Setup',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: deleted.branch_id,
+          details: `Removed fee structure for ${deleted.class_name}.`,
+        },
+        client,
+      );
+      return {id: deleted.id, auditLog};
     });
   },
 

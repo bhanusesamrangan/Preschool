@@ -3,10 +3,12 @@ import {ERPProvider, useERP} from './shared/context/ERPContext';
 import {ErrorBoundary} from './shared/components/ErrorBoundary';
 import {AppShell} from './shared/layout/AppShell';
 import {NavSection} from './shared/types/erp';
+import {toTitleCaseInput} from './shared/utils/formatters';
 import {DashboardPage} from './pages/DashboardPage';
 import {SessionsPage} from './pages/SessionsPage';
 import {BranchesPage} from './pages/BranchesPage';
 import {ClassesPage} from './pages/ClassesPage';
+import {FeeSetupPage} from './pages/FeeSetupPage';
 import {StaffPage} from './pages/StaffPage';
 import {DaycarePage} from './pages/DaycarePage';
 import {AdmissionsPage} from './pages/AdmissionsPage';
@@ -22,6 +24,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'sessions',
   'branches',
   'classes',
+  'fee-setup',
   'staff',
   'daycare',
   'admissions',
@@ -51,7 +54,8 @@ function parseHashRoute(): RouteState {
   const section: NavSection = VALID_SECTIONS.has(candidate) ? candidate : 'dashboard';
   const isDetail =
     ((section === 'daycare' && parts[1] === 'edit') ||
-      (section === 'staff' && parts[1] === 'view')) &&
+      (section === 'staff' && parts[1] === 'view') ||
+      (section === 'admissions' && parts[1] === 'view')) &&
     Boolean(parts[2]);
   const detailId = isDetail ? decodeURIComponent(parts[2]) : null;
   return {section, detailId};
@@ -64,11 +68,14 @@ function formatHash(route: RouteState): string {
   if (route.section === 'staff' && route.detailId) {
     return `#/staff/view/${encodeURIComponent(route.detailId)}`;
   }
+  if (route.section === 'admissions' && route.detailId) {
+    return `#/admissions/view/${encodeURIComponent(route.detailId)}`;
+  }
   return `#/${route.section}`;
 }
 
 const PageRouter: React.FC = () => {
-  const {role} = useERP();
+  const {role, branches, branchHeadBranchId} = useERP();
   const [route, setRoute] = useState<RouteState>(() => parseHashRoute());
   const routeRef = useRef<RouteState>(route);
   const historyDepthRef = useRef(0);
@@ -155,6 +162,13 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const handleOpenEnquiryDetail = useCallback(
+    (enquiryId: string) => {
+      navigateTo({section: 'admissions', detailId: enquiryId});
+    },
+    [navigateTo],
+  );
+
   const handleCloseDetail = useCallback(
     (fallbackSection: NavSection) => {
       if (historyDepthRef.current > 0) {
@@ -167,38 +181,69 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const canAccessSetup = role === 'super_admin' || role === 'admin';
+  const branchHeadDaycareAllowed =
+    role === 'branch_head' &&
+    (branches.length === 0 ||
+      Boolean(branches.find((b) => b.id === branchHeadBranchId)?.daycareAvailable));
+  const canAccessDaycare = canAccessSetup || branchHeadDaycareAllowed;
+
   const renderPage = () => {
     switch (route.section) {
       case 'dashboard':
         return <DashboardPage onNavigate={handleSelectSection} />;
       case 'sessions':
-        return role === 'super_admin' || role === 'admin' ? (
+        return canAccessSetup ? (
           <SessionsPage onNavigate={handleSelectSection} />
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );
       case 'branches':
-        return <BranchesPage onNavigate={handleSelectSection} />;
+        return canAccessSetup ? (
+          <BranchesPage onNavigate={handleSelectSection} />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'classes':
-        return <ClassesPage onNavigate={handleSelectSection} />;
+        return canAccessSetup ? (
+          <ClassesPage onNavigate={handleSelectSection} />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
+      case 'fee-setup':
+        return canAccessSetup ? (
+          <FeeSetupPage onNavigate={handleSelectSection} />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'staff':
-        return (
+        return canAccessSetup ? (
           <StaffPage
             selectedStaffId={route.detailId}
             onSelectStaff={handleOpenStaffDetail}
             onCloseStaff={() => handleCloseDetail('staff')}
           />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
         );
       case 'daycare':
-        return (
+        return canAccessDaycare ? (
           <DaycarePage
             selectedChildId={route.detailId}
             onEditChild={handleOpenDaycareChild}
             onCloseEdit={() => handleCloseDetail('daycare')}
           />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
         );
       case 'admissions':
-        return <AdmissionsPage />;
+        return (
+          <AdmissionsPage
+            selectedEnquiryId={route.detailId}
+            onSelectEnquiry={handleOpenEnquiryDetail}
+            onCloseEnquiry={() => handleCloseDetail('admissions')}
+          />
+        );
       case 'students':
         return <StudentsPage />;
       case 'attendance':
@@ -226,6 +271,40 @@ const PageRouter: React.FC = () => {
 };
 
 export default function App() {
+  useEffect(() => {
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+
+    const handleInputCapture = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      const inputType = (target.type || 'text').toLowerCase();
+      if (inputType !== 'text') return;
+      if (target.readOnly || target.disabled || target.dataset.noAutocase === 'true') return;
+      const raw = target.value;
+      if (!raw || raw.includes('@') || /^https?:\/\//i.test(raw)) return;
+
+      const formatted = toTitleCaseInput(raw);
+      if (formatted === raw || !valueSetter) return;
+
+      const selStart = target.selectionStart;
+      const selEnd = target.selectionEnd;
+      valueSetter.call(target, formatted);
+      if (selStart !== null && selEnd !== null) {
+        try {
+          target.setSelectionRange(selStart, selEnd);
+        } catch {
+          // Ignore selection errors on unsupported input states
+        }
+      }
+    };
+
+    document.addEventListener('input', handleInputCapture, true);
+    return () => document.removeEventListener('input', handleInputCapture, true);
+  }, []);
+
   return (
     <ErrorBoundary>
       <ERPProvider>

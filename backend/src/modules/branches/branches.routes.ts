@@ -54,6 +54,18 @@ branchesRouter.patch(
   },
 );
 
+branchesRouter.delete(
+  '/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.deleteBranch(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 branchesRouter.get('/divisions', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const branchId =
@@ -74,6 +86,34 @@ branchesRouter.post(
       const parsed = createDivisionSchema.parse(req.body);
       enforceBranchAccess(req, parsed.branchId);
       res.status(201).json(await branchesService.createDivision(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/divisions/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createDivisionSchema.parse(req.body);
+      enforceBranchAccess(req, parsed.branchId);
+      res.json(
+        await branchesService.updateDivision(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.delete(
+  '/divisions/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.deleteDivision(String(req.params.id), req.actor));
     } catch (err) {
       next(err);
     }

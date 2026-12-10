@@ -13,6 +13,7 @@ import {
   SEED_DIVISIONS,
   SEED_ENQUIRIES,
   SEED_EXPENSES,
+  SEED_FEE_HEADS,
   SEED_FEE_STRUCTURES,
   SEED_INVENTORY,
   SEED_STAFF,
@@ -39,6 +40,7 @@ export async function seedDatabase(forceReset = false): Promise<void> {
           diary_entries,
           fee_transactions,
           fee_structures,
+          fee_heads,
           attendance_records,
           students,
           enquiries,
@@ -79,10 +81,10 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const e of SEED_ENQUIRIES) {
       await client.query(
-        `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, source, status, follow_up_date, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, source, status, follow_up_date, notes, follow_ups)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
          ON CONFLICT (id) DO NOTHING`,
-        [e.id, e.ownerId, e.childName, e.dob, e.targetClass, e.branchId, e.parentName, e.parentPhone, e.source, e.status, e.followUpDate, e.notes],
+        [e.id, e.ownerId, e.childName, e.dob, e.targetClass, e.branchId, e.parentName, e.parentPhone, e.source, e.status, e.followUpDate, e.notes, JSON.stringify(e.followUps || [])],
       );
     }
 
@@ -138,12 +140,28 @@ export async function seedDatabase(forceReset = false): Promise<void> {
       );
     }
 
-    for (const f of SEED_FEE_STRUCTURES) {
+    for (const fh of SEED_FEE_HEADS) {
       await client.query(
-        `INSERT INTO fee_structures (id, owner_id, branch_id, class_name, admission_fee, tuition_fee, term_fee, daycare_fee, kit_activity_fee, transport_fee)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (id) DO NOTHING`,
-        [f.id, f.ownerId, f.branchId, f.className, f.admissionFee, f.tuitionFee, f.termFee, f.daycareFee, f.kitActivityFee, f.transportFee],
+        [fh.id, fh.ownerId, fh.name, fh.frequency, fh.isOptional, fh.isActive, fh.sortOrder, fh.description],
+      );
+    }
+
+    for (const f of SEED_FEE_STRUCTURES) {
+      const headAmounts = {
+        'fh-admission': f.admissionFee,
+        'fh-tuition': f.tuitionFee,
+        'fh-term': f.termFee,
+        'fh-kit': f.kitActivityFee,
+        'fh-transport': f.transportFee,
+      };
+      await client.query(
+        `INSERT INTO fee_structures (id, owner_id, branch_id, class_name, admission_fee, tuition_fee, term_fee, daycare_fee, kit_activity_fee, transport_fee, head_amounts)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [f.id, f.ownerId, f.branchId, f.className, f.admissionFee, f.tuitionFee, f.termFee, f.daycareFee, f.kitActivityFee, f.transportFee, JSON.stringify(headAmounts)],
       );
     }
 
@@ -312,7 +330,16 @@ export async function seedIfEmpty(): Promise<void> {
     return;
   }
 
-  // Ensure academic_sessions and staff email/role metadata are populated on upgraded databases
+  // Ensure academic_sessions and fee_heads are populated on upgraded databases
+  for (const fh of SEED_FEE_HEADS) {
+    await pool.query(
+      `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (id) DO NOTHING`,
+      [fh.id, fh.ownerId, fh.name, fh.frequency, fh.isOptional, fh.isActive, fh.sortOrder, fh.description],
+    );
+  }
+
   for (const ses of SEED_ACADEMIC_SESSIONS) {
     await pool.query(
       `INSERT INTO academic_sessions (id, owner_id, name, start_date, end_date, is_active)

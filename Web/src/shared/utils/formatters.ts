@@ -53,3 +53,101 @@ export function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
+
+/**
+ * Formats free-text input into Title Case (each word capitalized) while
+ * preserving whitespace and punctuation.
+ */
+export function toTitleCaseInput(value: string): string {
+  return value.replace(
+    /(^|[\s,(/-])([A-Za-z])([A-Za-z']*)/g,
+    (_m, sep: string, first: string, rest: string) =>
+      `${sep}${first.toUpperCase()}${rest.toLowerCase()}`,
+  );
+}
+
+/**
+ * Returns distinct class names created in class divisions (or fallback defaults),
+ * keeping standard preschool classes ordered first followed by custom classes.
+ */
+export function getDistinctClasses(
+  divisions: Array<{branchId: string; className: string}>,
+  branchId?: string,
+  fallbackDefaults: readonly string[] = [],
+): string[] {
+  const DEFAULT_ORDER = ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG'];
+  const filtered =
+    branchId && branchId !== 'ALL'
+      ? divisions.filter((d) => d.branchId === branchId)
+      : divisions;
+  const set = new Set<string>(
+    filtered.map((d) => d.className.trim()).filter(Boolean),
+  );
+  if (set.size === 0) {
+    for (const def of fallbackDefaults) set.add(def);
+  }
+  return Array.from(set).sort((a, b) => {
+    const ia = DEFAULT_ORDER.indexOf(a);
+    const ib = DEFAULT_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export function getStructureHeadAmount(
+  fs: {
+    admissionFee: number;
+    tuitionFee: number;
+    termFee: number;
+    kitActivityFee: number;
+    transportFee: number;
+    headAmounts?: Record<string, number>;
+  },
+  headId: string,
+): number {
+  if (fs.headAmounts && fs.headAmounts[headId] !== undefined) {
+    return Number(fs.headAmounts[headId]) || 0;
+  }
+  switch (headId) {
+    case 'fh-admission':
+      return fs.admissionFee || 0;
+    case 'fh-tuition':
+      return fs.tuitionFee || 0;
+    case 'fh-term':
+      return fs.termFee || 0;
+    case 'fh-kit':
+      return fs.kitActivityFee || 0;
+    case 'fh-transport':
+      return fs.transportFee || 0;
+    default:
+      return 0;
+  }
+}
+
+export function getStructureTotal(
+  fs: {
+    admissionFee: number;
+    tuitionFee: number;
+    termFee: number;
+    kitActivityFee: number;
+    transportFee: number;
+    headAmounts?: Record<string, number>;
+  },
+  activeHeads?: Array<{id: string}>,
+): number {
+  if (activeHeads && activeHeads.length > 0) {
+    return activeHeads.reduce((sum, h) => sum + getStructureHeadAmount(fs, h.id), 0);
+  }
+  if (fs.headAmounts && Object.keys(fs.headAmounts).length > 0) {
+    return Object.values(fs.headAmounts).reduce((sum, v) => sum + (Number(v) || 0), 0);
+  }
+  return (
+    (fs.admissionFee || 0) +
+    (fs.tuitionFee || 0) +
+    (fs.termFee || 0) +
+    (fs.kitActivityFee || 0) +
+    (fs.transportFee || 0)
+  );
+}

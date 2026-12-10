@@ -19,7 +19,10 @@ import {
   daysOverdue,
   formatINR,
   formatShortDate,
+  getDistinctClasses,
   getFeeStatus,
+  getStructureHeadAmount,
+  getStructureTotal,
 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
@@ -43,6 +46,8 @@ export const FeesView: React.FC = () => {
     branchHeadBranchId,
     parentStudentId,
     students,
+    divisions,
+    feeHeads,
     feeStructures,
     transactions,
     getBranchName,
@@ -66,7 +71,9 @@ export const FeesView: React.FC = () => {
   const [payAmount, setPayAmount] = useState('');
   const [payDiscount, setPayDiscount] = useState('0');
   const [payMode, setPayMode] = useState<PaymentMode>('UPI');
-  const [payFeeHead, setPayFeeHead] = useState('Term 2 Tuition Fee');
+  const [payFeeHead, setPayFeeHead] = useState(
+    feeHeads.find((h) => h.isActive)?.name || 'Tuition Fee',
+  );
   const [payRemarks, setPayRemarks] = useState('');
 
   if (role === 'parent') {
@@ -183,6 +190,11 @@ export const FeesView: React.FC = () => {
         (t) => effectiveBranch === 'ALL' || t.branchId === effectiveBranch,
       ),
     [transactions, effectiveBranch],
+  );
+
+  const activeFeeHeads = useMemo(
+    () => feeHeads.filter((h) => h.isActive),
+    [feeHeads],
   );
 
   const scopedStructures = useMemo(
@@ -451,7 +463,10 @@ export const FeesView: React.FC = () => {
               onChange={setDefClass}
               options={[
                 {value: 'ALL', label: 'All Classes'},
-                ...CLASS_NAMES.map((cls) => ({value: cls, label: cls})),
+                ...getDistinctClasses(divisions, effectiveBranch, CLASS_NAMES).map((cls) => ({
+                  value: cls,
+                  label: cls,
+                })),
               ]}
             />
 
@@ -575,52 +590,49 @@ export const FeesView: React.FC = () => {
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
                   <th className="py-3.5 px-5">Branch &amp; Class</th>
-                  <th className="py-3.5 px-3 text-right">Admission</th>
-                  <th className="py-3.5 px-3 text-right">Tuition</th>
-                  <th className="py-3.5 px-3 text-right">Term</th>
-                  <th className="py-3.5 px-3 text-right">Kit/Activity</th>
-                  <th className="py-3.5 px-3 text-right">Transport</th>
+                  {activeFeeHeads.map((head) => (
+                    <th key={head.id} className="py-3.5 px-3 text-right whitespace-nowrap">
+                      {head.name}
+                    </th>
+                  ))}
                   <th className="py-3.5 px-4 text-right">Annual Total</th>
-                  {role === 'super_admin' && <th className="py-3.5 px-5 text-right">Edit</th>}
+                  {(role === 'super_admin' || role === 'admin') && (
+                    <th className="py-3.5 px-5 text-right">Edit</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2EEF7] text-sm">
                 {scopedStructures.map((fs) => {
-                  const total =
-                    fs.admissionFee +
-                    fs.tuitionFee +
-                    fs.termFee +
-                    fs.kitActivityFee +
-                    fs.transportFee;
+                  const total = getStructureTotal(fs, activeFeeHeads);
                   return (
                     <tr key={fs.id} className="hover:bg-[#FAF8FF]">
                       <td className="py-3.5 px-5">
                         <p className="font-bold text-slate-900">{fs.className}</p>
                         <p className="text-xs text-slate-500">{getBranchName(fs.branchId)}</p>
                       </td>
-                      <td className="py-3.5 px-3 text-right tabular-nums text-slate-700">
-                        {formatINR(fs.admissionFee)}
-                      </td>
-                      <td className="py-3.5 px-3 text-right tabular-nums text-slate-700">
-                        {formatINR(fs.tuitionFee)}
-                      </td>
-                      <td className="py-3.5 px-3 text-right tabular-nums text-slate-700">
-                        {formatINR(fs.termFee)}
-                      </td>
-                      <td className="py-3.5 px-3 text-right tabular-nums text-slate-700">
-                        {formatINR(fs.kitActivityFee)}
-                      </td>
-                      <td className="py-3.5 px-3 text-right tabular-nums text-slate-700">
-                        {formatINR(fs.transportFee)}
-                      </td>
+                      {activeFeeHeads.map((head) => (
+                        <td key={head.id} className="py-3.5 px-3 text-right tabular-nums text-slate-700">
+                          {formatINR(getStructureHeadAmount(fs, head.id))}
+                        </td>
+                      ))}
                       <td className="py-3.5 px-4 text-right tabular-nums font-bold text-[#6D28D9]">
                         {formatINR(total)}
                       </td>
-                      {role === 'super_admin' && (
+                      {(role === 'super_admin' || role === 'admin') && (
                         <td className="py-3.5 px-5 text-right">
                           <button
                             type="button"
-                            onClick={() => setEditingStructure({...fs})}
+                            onClick={() =>
+                              setEditingStructure({
+                                ...fs,
+                                headAmounts: Object.fromEntries(
+                                  activeFeeHeads.map((h) => [
+                                    h.id,
+                                    getStructureHeadAmount(fs, h.id),
+                                  ]),
+                                ),
+                              })
+                            }
                             className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
                           >
                             Edit
@@ -636,12 +648,7 @@ export const FeesView: React.FC = () => {
 
           <div className="lg:hidden divide-y divide-[#F2EEF7]">
             {scopedStructures.map((fs) => {
-              const total =
-                fs.admissionFee +
-                fs.tuitionFee +
-                fs.termFee +
-                fs.kitActivityFee +
-                fs.transportFee;
+              const total = getStructureTotal(fs, activeFeeHeads);
               return (
                 <div key={fs.id} className="p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -654,25 +661,29 @@ export const FeesView: React.FC = () => {
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                    {[
-                      ['Admission', fs.admissionFee, 'bg-[#FFF1F3]'],
-                      ['Tuition', fs.tuitionFee, 'bg-[#EFF6FF]'],
-                      ['Term', fs.termFee, 'bg-[#FEF9E7]'],
-                      ['Kit/Activity', fs.kitActivityFee, 'bg-[#F5F3FF]'],
-                      ['Transport', fs.transportFee, 'bg-[#FFF5EE]'],
-                    ].map(([lbl, amt, bg]) => (
-                      <div key={String(lbl)} className={`${bg} rounded-2xl p-2.5`}>
-                        <span className="text-slate-600 block">{lbl}</span>
+                    {activeFeeHeads.map((head) => (
+                      <div key={head.id} className="bg-[#FAF8FF] border border-[#EFEBF5] rounded-2xl p-2.5">
+                        <span className="text-slate-600 block truncate">{head.name}</span>
                         <span className="tabular-nums font-bold text-slate-900">
-                          {formatINR(Number(amt))}
+                          {formatINR(getStructureHeadAmount(fs, head.id))}
                         </span>
                       </div>
                     ))}
                   </div>
-                  {role === 'super_admin' && (
+                  {(role === 'super_admin' || role === 'admin') && (
                     <button
                       type="button"
-                      onClick={() => setEditingStructure({...fs})}
+                      onClick={() =>
+                        setEditingStructure({
+                          ...fs,
+                          headAmounts: Object.fromEntries(
+                            activeFeeHeads.map((h) => [
+                              h.id,
+                              getStructureHeadAmount(fs, h.id),
+                            ]),
+                          ),
+                        })
+                      }
                       className={`w-full ${secondaryButtonClassName}`}
                     >
                       Edit Fee Rates
@@ -746,16 +757,14 @@ export const FeesView: React.FC = () => {
               />
             </div>
             <div>
-              <FieldLabel label="Fee Type" required />
+              <FieldLabel label="Fee Head" required />
               <PastelSelect
-                ariaLabel="Fee Type"
+                ariaLabel="Fee Head"
                 value={payFeeHead}
                 onChange={setPayFeeHead}
                 options={[
-                  {value: 'Admission + Term 1', label: 'Admission + Term 1'},
-                  {value: 'Term 2 Tuition Fee', label: 'Term 2 Tuition Fee'},
-                  {value: 'Kit & Activity Fee', label: 'Kit & Activity Fee'},
-                  {value: 'Transport Fee', label: 'Transport Fee'},
+                  ...activeFeeHeads.map((h) => ({value: h.name, label: h.name})),
+                  {value: 'Full Annual Fee', label: 'Full Annual Fee'},
                 ]}
               />
             </div>
@@ -800,27 +809,26 @@ export const FeesView: React.FC = () => {
         {editingStructure && (
           <form onSubmit={handleSaveStructure} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
-              {(
-                [
-                  ['admissionFee', 'Admission Fee (₹)'],
-                  ['tuitionFee', 'Tuition Fee (₹)'],
-                  ['termFee', 'Term Fee (₹)'],
-                  ['kitActivityFee', 'Kit / Activity Fee (₹)'],
-                  ['transportFee', 'Transport Fee (₹)'],
-                ] as const
-              ).map(([field, label]) => (
-                <div key={field}>
-                  <FieldLabel label={label} />
+              {activeFeeHeads.map((head) => (
+                <div key={head.id}>
+                  <FieldLabel label={`${head.name} (₹)`} />
                   <input
                     type="number"
                     min={0}
-                    value={editingStructure[field]}
-                    onChange={(e) =>
+                    value={
+                      editingStructure.headAmounts?.[head.id] ??
+                      getStructureHeadAmount(editingStructure, head.id)
+                    }
+                    onChange={(e) => {
+                      const amt = Math.max(0, Number(e.target.value) || 0);
                       setEditingStructure({
                         ...editingStructure,
-                        [field]: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
+                        headAmounts: {
+                          ...(editingStructure.headAmounts || {}),
+                          [head.id]: amt,
+                        },
+                      });
+                    }}
                     className={inputClassName}
                   />
                 </div>

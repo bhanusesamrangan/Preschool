@@ -1,15 +1,17 @@
 import React, {useMemo, useState} from 'react';
-import {AlertCircle, Phone, Search, Shield, User} from 'lucide-react';
+import {AlertCircle, Phone, Search, Shield, Trash2, User} from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {CLASS_NAMES, DIVISION_NAMES, Student} from '../../../shared/types/erp';
 import {
   formatINR,
   formatShortDate,
+  getDistinctClasses,
   getFeeStatus,
   getInitials,
 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
+  getDivisionTone,
   getPastelAvatarClass,
   getToneForStatus,
   inputClassName,
@@ -27,9 +29,12 @@ export const StudentsView: React.FC = () => {
     branchHeadBranchId,
     teacherScope,
     branches,
+    divisions,
     students,
     getBranchName,
+    deleteStudent,
   } = useERP();
+  const canDeleteStudent = role === 'super_admin' || role === 'admin' || role === 'branch_head';
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<string>('ALL');
   const [divFilter, setDivFilter] = useState<string>('ALL');
@@ -113,7 +118,10 @@ export const StudentsView: React.FC = () => {
               onChange={setClassFilter}
               options={[
                 {value: 'ALL', label: 'All Classes'},
-                ...CLASS_NAMES.map((cls) => ({value: cls, label: cls})),
+                ...getDistinctClasses(divisions, effectiveBranch, CLASS_NAMES).map((cls) => ({
+                  value: cls,
+                  label: cls,
+                })),
               ]}
             />
 
@@ -194,9 +202,15 @@ export const StudentsView: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-4 text-slate-700">{getBranchName(stu.branchId)}</td>
                       <td className="py-3.5 px-4">
-                        <span className="font-semibold text-slate-900">{stu.className}</span>
-                        <span className="text-slate-400 mx-1.5">·</span>
-                        <span className="text-slate-600">{stu.divisionName}</span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-slate-900">{stu.className}</span>
+                          {stu.divisionName && (
+                            <StatusLabel
+                              label={stu.divisionName}
+                              tone={getDivisionTone(stu.divisionName)}
+                            />
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="text-slate-800">{stu.parentName}</p>
@@ -211,16 +225,33 @@ export const StudentsView: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3.5 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedStudent(stu);
-                          }}
-                          className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
-                        >
-                          View Details
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedStudent(stu);
+                            }}
+                            className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
+                          >
+                            View Details
+                          </button>
+                          {canDeleteStudent && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (window.confirm(`Remove student "${stu.name}" (${stu.admissionNo})?`)) {
+                                  deleteStudent(stu.id);
+                                }
+                              }}
+                              aria-label={`Delete ${stu.name}`}
+                              className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -254,8 +285,15 @@ export const StudentsView: React.FC = () => {
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-slate-900 truncate">{stu.name}</p>
-                        <p className="text-xs text-slate-500 truncate">
-                          {stu.className} · {stu.divisionName} · {getBranchName(stu.branchId)}
+                        <p className="text-xs text-slate-500 truncate flex items-center gap-1.5 flex-wrap">
+                          <span>{stu.className}</span>
+                          {stu.divisionName && (
+                            <StatusLabel
+                              label={stu.divisionName}
+                              tone={getDivisionTone(stu.divisionName)}
+                            />
+                          )}
+                          <span>· {getBranchName(stu.branchId)}</span>
                         </p>
                       </div>
                     </div>
@@ -372,6 +410,28 @@ export const StudentsView: React.FC = () => {
                 ))}
               </div>
             </div>
+
+            {canDeleteStudent && (
+              <div className="pt-3 border-t border-[#EFEBF5] flex justify-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        `Remove student "${selectedStudent.name}" (${selectedStudent.admissionNo})?`,
+                      )
+                    ) {
+                      await deleteStudent(selectedStudent.id);
+                      setSelectedStudent(null);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Student</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </Modal>

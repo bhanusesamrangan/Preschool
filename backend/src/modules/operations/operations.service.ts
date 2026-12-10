@@ -507,8 +507,11 @@ export const operationsService = {
   },
 
   async buildStaffBulkTemplate(): Promise<Buffer> {
-    const [branchRes, divRes] = await Promise.all([
+    const [branchRes, classRes, divRes] = await Promise.all([
       pool.query<{name: string}>('SELECT name FROM branches ORDER BY name ASC'),
+      pool.query<{class_name: string}>(
+        "SELECT DISTINCT class_name FROM class_divisions WHERE class_name <> '' ORDER BY class_name ASC",
+      ),
       pool.query<{division_name: string}>(
         "SELECT DISTINCT division_name FROM class_divisions WHERE division_name <> '' ORDER BY division_name ASC",
       ),
@@ -523,7 +526,9 @@ export const operationsService = {
       'Branch Head + Class Teacher',
       'Assistant Teacher',
     ];
-    const classOptions = ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG'];
+    const classOptions = Array.from(
+      new Set(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG', ...classRes.rows.map((r) => r.class_name)]),
+    );
     const divisionOptions = Array.from(
       new Set(['No Division', 'Division A', 'Division B', ...divRes.rows.map((r) => r.division_name)]),
     );
@@ -711,6 +716,30 @@ export const operationsService = {
     });
   },
 
+  async deleteStaff(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; name: string; employee_code: string; branch_id: string}>(
+        'SELECT id, name, employee_code, branch_id FROM staff_members WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Staff member not found');
+      await client.query('DELETE FROM staff_members WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Staff Removed',
+          module: 'Staff',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `Removed staff ${target.name} (${target.employee_code}).`,
+        },
+        client,
+      );
+      return {id: target.id, auditLog};
+    });
+  },
+
   async listExpenses(actor: ActorContext) {
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
@@ -867,5 +896,19 @@ export const operationsService = {
       ],
     );
     return res.rows[0];
+  },
+
+  async deleteInventory(id: string, actor: ActorContext) {
+    const existing = await pool.query<{id: string; branch_id: string; item_name: string}>(
+      'SELECT id, branch_id, item_name FROM inventory_items WHERE id = $1',
+      [id],
+    );
+    const target = existing.rows[0];
+    if (!target) throw new HttpError(404, 'Inventory item not found');
+    if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
+      throw new HttpError(403, 'Branch Head cannot delete store items of another branch.');
+    }
+    await pool.query('DELETE FROM inventory_items WHERE id = $1', [id]);
+    return {id: target.id};
   },
 };

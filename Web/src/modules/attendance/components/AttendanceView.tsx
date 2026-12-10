@@ -8,7 +8,12 @@ import {
   DIVISION_NAMES,
   DivisionName,
 } from '../../../shared/types/erp';
-import {formatShortDate, getInitials, TODAY_ISO} from '../../../shared/utils/formatters';
+import {
+  formatShortDate,
+  getDistinctClasses,
+  getInitials,
+  TODAY_ISO,
+} from '../../../shared/utils/formatters';
 import {
   EmptyState,
   getPastelAvatarClass,
@@ -30,6 +35,7 @@ export const AttendanceView: React.FC = () => {
     teacherScope,
     parentStudentId,
     branches,
+    divisions,
     students,
     attendance,
     getBranchName,
@@ -143,7 +149,10 @@ export const AttendanceView: React.FC = () => {
             disabled={role === 'teacher'}
             value={activeClass}
             onChange={(v) => setClassName(v as ClassName)}
-            options={CLASS_NAMES.map((cls) => ({value: cls, label: cls}))}
+            options={getDistinctClasses(divisions, activeBranch, CLASS_NAMES).map((cls) => ({
+              value: cls,
+              label: cls,
+            }))}
           />
         </div>
 

@@ -36,3 +36,15 @@ sessionsRouter.patch(
     }
   },
 );
+
+sessionsRouter.delete(
+  '/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await sessionsService.remove(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);

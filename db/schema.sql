@@ -52,8 +52,11 @@ CREATE TABLE IF NOT EXISTS enquiries (
   status VARCHAR(32) NOT NULL,
   follow_up_date VARCHAR(24) NOT NULL,
   notes TEXT NOT NULL DEFAULT '',
+  follow_ups JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS follow_ups JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS students (
   id VARCHAR(64) PRIMARY KEY,
@@ -96,6 +99,18 @@ CREATE TABLE IF NOT EXISTS attendance_records (
   UNIQUE (student_id, date)
 );
 
+CREATE TABLE IF NOT EXISTS fee_heads (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  name VARCHAR(80) NOT NULL UNIQUE,
+  frequency VARCHAR(24) NOT NULL DEFAULT 'Annual' CHECK (frequency IN ('One-Time', 'Annual', 'Term', 'Monthly')),
+  is_optional BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  description VARCHAR(240) NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS fee_structures (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
@@ -107,8 +122,11 @@ CREATE TABLE IF NOT EXISTS fee_structures (
   daycare_fee INTEGER NOT NULL DEFAULT 0,
   kit_activity_fee INTEGER NOT NULL DEFAULT 0,
   transport_fee INTEGER NOT NULL DEFAULT 0,
+  head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb,
   UNIQUE (branch_id, class_name)
 );
+
+ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS fee_transactions (
   id VARCHAR(64) PRIMARY KEY,

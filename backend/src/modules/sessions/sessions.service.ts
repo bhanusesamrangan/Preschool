@@ -97,4 +97,42 @@ export const sessionsService = {
       return {session, auditLog};
     });
   },
+
+  async remove(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; name: string; is_active: boolean}>(
+        'SELECT id, name, is_active FROM academic_sessions WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Academic session not found.');
+      await client.query('DELETE FROM academic_sessions WHERE id = $1', [id]);
+
+      let promotedSessionId: string | null = null;
+      if (target.is_active) {
+        const nextRes = await client.query<{id: string}>(
+          'SELECT id FROM academic_sessions ORDER BY start_date DESC, created_at DESC LIMIT 1',
+        );
+        if (nextRes.rows[0]) {
+          promotedSessionId = nextRes.rows[0].id;
+          await client.query('UPDATE academic_sessions SET is_active = TRUE WHERE id = $1', [
+            promotedSessionId,
+          ]);
+        }
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Academic Session Deleted',
+          module: 'Academic Sessions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Deleted academic session ${target.name}.`,
+        },
+        client,
+      );
+      return {id: target.id, promotedSessionId, auditLog};
+    });
+  },
 };

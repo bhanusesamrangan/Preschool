@@ -281,6 +281,17 @@ export const daycareService = {
       if (!row) throw new HttpError(404, 'Daycare child not found');
       assertBranchAccess(actor, row.branch_id);
 
+      const brRes = await client.query<{name: string; daycare_available: boolean}>(
+        'SELECT name, daycare_available FROM branches WHERE id = $1',
+        [row.branch_id],
+      );
+      if (!brRes.rows[0]?.daycare_available) {
+        throw new HttpError(
+          400,
+          `Daycare is not enabled for ${brRes.rows[0]?.name || 'this branch'}. Enable Daycare in Branches first.`,
+        );
+      }
+
       const countRes = await client.query<{cnt: string}>(
         'SELECT COUNT(*)::text AS cnt FROM daycare_payments',
       );
@@ -332,6 +343,31 @@ export const daycareService = {
       );
 
       return {payment: payRes.rows[0], child: childRes.rows[0], auditLog};
+    });
+  },
+
+  async removeChild(id: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{child_name: string; enrollment_no: string; branch_id: string}>(
+        'SELECT child_name, enrollment_no, branch_id FROM daycare_children WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Daycare child not found');
+      assertBranchAccess(actor, target.branch_id);
+      await client.query('DELETE FROM daycare_children WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Daycare Child Deleted',
+          module: 'Daycare',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `Removed ${target.child_name} (${target.enrollment_no}) from Daycare.`,
+        },
+        client,
+      );
+      return {id, auditLog};
     });
   },
 };

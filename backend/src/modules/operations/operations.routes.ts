@@ -102,6 +102,18 @@ operationsRouter.post(
   },
 );
 
+operationsRouter.delete(
+  '/staff/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await operationsService.deleteStaff(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 operationsRouter.patch(
   '/staff/:id/attendance',
   requireRoles('super_admin', 'branch_head', 'admin'),
@@ -228,6 +240,18 @@ operationsRouter.patch(
       res.json(
         await operationsService.adjustInventory(String(req.params.id), parsed.delta, req.actor),
       );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.delete(
+  '/inventory/:id',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await operationsService.deleteInventory(String(req.params.id), req.actor));
     } catch (err) {
       next(err);
     }

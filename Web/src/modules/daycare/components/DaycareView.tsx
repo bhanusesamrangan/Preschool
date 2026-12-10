@@ -9,6 +9,7 @@ import {
   ReceiptIndianRupee,
   Save,
   Search,
+  Trash2,
 } from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {
@@ -91,6 +92,7 @@ export const DaycareView: React.FC<{
     getBranchName,
     admitDaycareChild,
     updateDaycareChild,
+    deleteDaycareChild,
     collectDaycarePayment,
   } = useERP();
 
@@ -108,7 +110,12 @@ export const DaycareView: React.FC<{
   );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | MonthlyFeeStatus | 'Inactive'>('ALL');
-  const activeBranchFilter = role === 'branch_head' ? branchHeadBranchId : branchFilter;
+  const activeBranchFilter =
+    role === 'branch_head'
+      ? branchHeadBranchId
+      : branchFilter === 'ALL' || daycareBranches.some((b) => b.id === branchFilter)
+        ? branchFilter
+        : 'ALL';
 
   // Next-page Edit Child state (prefers parent URL route prop when provided, falls back to local state)
   const [localEditingChildId, setLocalEditingChildId] = useState<string | null>(null);
@@ -388,6 +395,19 @@ export const DaycareView: React.FC<{
                   <span>Collect {monthlyStatus} Fee ({formatINR(balanceDue)})</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={async () => {
+                  if (window.confirm(`Delete "${editingChild.childName}" from Daycare?`)) {
+                    await deleteDaycareChild(editingChild.id);
+                    closeEditPage();
+                  }
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Delete</span>
+              </button>
             </div>
           }
         />
@@ -1010,6 +1030,18 @@ export const DaycareView: React.FC<{
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>Edit</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Delete "${child.childName}" from Daycare?`)) {
+                                deleteDaycareChild(child.id);
+                              }
+                            }}
+                            aria-label={`Delete ${child.childName}`}
+                            className="min-h-[34px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1090,6 +1122,18 @@ export const DaycareView: React.FC<{
                         className="min-h-[32px] px-3 py-1 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9]"
                       >
                         Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Delete "${child.childName}" from Daycare?`)) {
+                            deleteDaycareChild(child.id);
+                          }
+                        }}
+                        aria-label={`Delete ${child.childName}`}
+                        className="min-h-[32px] w-8 inline-flex items-center justify-center rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>

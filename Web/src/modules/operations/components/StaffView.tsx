@@ -18,6 +18,7 @@ import {
   Plus,
   Save,
   Search,
+  Trash2,
   Upload,
   UserCog,
 } from 'lucide-react';
@@ -34,11 +35,12 @@ import {
   StaffMember,
   StaffRoleAssignment,
 } from '../../../shared/types/erp';
-import { getInitials } from '../../../shared/utils/formatters';
+import { getDistinctClasses, getInitials } from '../../../shared/utils/formatters';
 import {
   BadgeTone,
   EmptyState,
   FieldLabel,
+  getDivisionTone,
   getPastelAvatarClass,
   getToneForStatus,
   inputClassName,
@@ -162,6 +164,7 @@ export const StaffView: React.FC<{
     addStaffMember,
     updateStaffRoles,
     resendStaffCredentials,
+    deleteStaffMember,
     bulkUploadStaff,
     updateStaffAttendance,
     updateStaffLeave,
@@ -475,12 +478,9 @@ export const StaffView: React.FC<{
 
           let assignedClass: ClassName | null = null;
           if (classRaw) {
-            const clsMatch = CLASS_NAMES.find((c) => c.toLowerCase() === classRaw.toLowerCase());
-            if (!clsMatch) {
-              errors.push(`Unknown class "${classRaw}"`);
-            } else {
-              assignedClass = clsMatch;
-            }
+            const knownClasses = getDistinctClasses(divisions, matchedBranch?.id || 'ALL', CLASS_NAMES);
+            const clsMatch = knownClasses.find((c) => c.toLowerCase() === classRaw.toLowerCase());
+            assignedClass = clsMatch || classRaw.slice(0, 32);
           }
 
           let assignedDivision: DivisionName | null = null;
@@ -667,17 +667,32 @@ export const StaffView: React.FC<{
                 <span>Back to Staff List</span>
               </button>
               {canManageStaff && (
-                <button
-                  type="button"
-                  disabled={resendingId === activeStaff.id}
-                  onClick={() => handleResendCredentials(activeStaff.id)}
-                  className={primaryButtonClassName}
-                >
-                  <MailCheck className="w-4 h-4" />
-                  <span>
-                    {resendingId === activeStaff.id ? 'Preparing...' : 'Login Email Invite'}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={resendingId === activeStaff.id}
+                    onClick={() => handleResendCredentials(activeStaff.id)}
+                    className={primaryButtonClassName}
+                  >
+                    <MailCheck className="w-4 h-4" />
+                    <span>
+                      {resendingId === activeStaff.id ? 'Preparing...' : 'Login Email Invite'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (window.confirm(`Remove staff member "${activeStaff.name}"?`)) {
+                        await deleteStaffMember(activeStaff.id);
+                        closeStaffDetail();
+                      }
+                    }}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete</span>
+                  </button>
+                </>
               )}
             </div>
           }
@@ -735,11 +750,21 @@ export const StaffView: React.FC<{
                   <span className="text-[11px] font-semibold text-slate-400 block">
                     Assigned Class
                   </span>
-                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5 flex-wrap">
                     <GraduationCap className="w-3.5 h-3.5 text-[#047857] shrink-0" />
-                    {activeStaff.assignedClass
-                      ? `${activeStaff.assignedClass}${activeStaff.assignedDivision ? ` · ${activeStaff.assignedDivision}` : ''}`
-                      : 'No class assigned'}
+                    {activeStaff.assignedClass ? (
+                      <>
+                        <span>{activeStaff.assignedClass}</span>
+                        {activeStaff.assignedDivision && (
+                          <StatusLabel
+                            label={activeStaff.assignedDivision}
+                            tone={getDivisionTone(activeStaff.assignedDivision)}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      'No class assigned'
+                    )}
                   </span>
                 </div>
               </div>
@@ -860,7 +885,10 @@ export const StaffView: React.FC<{
                         ariaLabel="Assigned Class"
                         value={eClass}
                         onChange={(v) => setEClass(v as ClassName)}
-                        options={CLASS_NAMES.map((c) => ({ value: c, label: c }))}
+                        options={getDistinctClasses(divisions, eBranchId, CLASS_NAMES).map((c) => ({
+                          value: c,
+                          label: c,
+                        }))}
                       />
                     </div>
                     <div>
@@ -1040,10 +1068,17 @@ export const StaffView: React.FC<{
                         <StatusLabel label="Multi-Role" tone="rose" />
                       )}
                     </div>
-                    <p className="text-xs text-slate-500 truncate">
-                      {getBranchName(stf.branchId)}
-                      {stf.assignedClass ? ` · ${stf.assignedClass}` : ''}
-                      {stf.assignedDivision ? ` (${stf.assignedDivision})` : ''}
+                    <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                      <span>
+                        {getBranchName(stf.branchId)}
+                        {stf.assignedClass ? ` · ${stf.assignedClass}` : ''}
+                      </span>
+                      {stf.assignedDivision && (
+                        <StatusLabel
+                          label={stf.assignedDivision}
+                          tone={getDivisionTone(stf.assignedDivision)}
+                        />
+                      )}
                     </p>
                     <p className="text-xs text-slate-500 truncate">
                       {stf.email || stf.phone}
@@ -1057,9 +1092,36 @@ export const StaffView: React.FC<{
                   ) : (
                     <span className="text-slate-400">{stf.phone}</span>
                   )}
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#6D28D9]">
-                    <span>View &amp; Actions</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                  <span className="inline-flex items-center gap-2">
+                    {canManageStaff && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Delete ${stf.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(`Remove staff member "${stf.name}"?`)) {
+                            deleteStaffMember(stf.id);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (window.confirm(`Remove staff member "${stf.name}"?`)) {
+                              deleteStaffMember(stf.id);
+                            }
+                          }
+                        }}
+                        className="h-7 w-7 rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center justify-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#6D28D9]">
+                      <span>View &amp; Actions</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
                   </span>
                 </div>
               </button>
@@ -1141,7 +1203,10 @@ export const StaffView: React.FC<{
                   ariaLabel="Assigned Class"
                   value={fClass}
                   onChange={(v) => setFClass(v as ClassName)}
-                  options={CLASS_NAMES.map((c) => ({ value: c, label: c }))}
+                  options={getDistinctClasses(divisions, fBranchId, CLASS_NAMES).map((c) => ({
+                    value: c,
+                    label: c,
+                  }))}
                 />
               </div>
               <div>

@@ -65,6 +65,7 @@ export const OperationsView: React.FC = () => {
     deleteExpense,
     adjustInventoryStock,
     addInventoryItem,
+    deleteInventoryItem,
   } = useERP();
 
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
@@ -460,6 +461,18 @@ export const OperationsView: React.FC = () => {
                       className="h-9 w-9 flex items-center justify-center rounded-2xl bg-[#D1FAE5] border border-[#86EFAC] text-[#065F46] hover:bg-[#A7F3D0]"
                     >
                       <Plus className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${item.itemName}`}
+                      onClick={() => {
+                        if (window.confirm(`Delete "${item.itemName}" from School Store?`)) {
+                          deleteInventoryItem(item.id);
+                        }
+                      }}
+                      className="h-9 w-9 flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>

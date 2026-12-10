@@ -26,6 +26,7 @@ import {CLASS_NAMES, NavSection} from '../../../shared/types/erp';
 import {
   formatINR,
   formatShortDate,
+  getDistinctClasses,
   getFeeStatus,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
@@ -49,6 +50,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     teacherScope,
     parentStudentId,
     branches,
+    divisions,
     students,
     attendance,
     transactions,
@@ -451,11 +453,11 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 
   const classWiseData = useMemo(
     () =>
-      CLASS_NAMES.map((cls) => ({
+      getDistinctClasses(divisions, selectedBranchId, CLASS_NAMES).map((cls) => ({
         className: cls,
         students: scopedStudents.filter((s) => s.className === cls).length,
       })),
-    [scopedStudents],
+    [divisions, selectedBranchId, scopedStudents],
   );
 
   const branchFinanceData = useMemo(

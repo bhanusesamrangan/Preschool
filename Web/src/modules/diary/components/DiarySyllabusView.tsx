@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {BookOpenCheck, CheckSquare, Megaphone, Plus, Square} from 'lucide-react';
+import {BookOpenCheck, CheckSquare, Megaphone, Plus, Square, Trash2} from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {
   CLASS_NAMES,
@@ -8,7 +8,12 @@ import {
   DivisionName,
   MoodOption,
 } from '../../../shared/types/erp';
-import {ACTIVITY_IMAGES, formatShortDate, TODAY_ISO} from '../../../shared/utils/formatters';
+import {
+  ACTIVITY_IMAGES,
+  formatShortDate,
+  getDistinctClasses,
+  TODAY_ISO,
+} from '../../../shared/utils/formatters';
 import {
   EmptyState,
   FieldLabel,
@@ -40,15 +45,19 @@ export const DiarySyllabusView: React.FC = () => {
     teacherScope,
     parentStudentId,
     branches,
+    divisions,
     students,
     diaryEntries,
     syllabusItems,
     circulars,
     getBranchName,
     addDiaryEntry,
+    deleteDiaryEntry,
     toggleSyllabusItem,
     addSyllabusItem,
+    deleteSyllabusItem,
     addCircular,
+    deleteCircular,
   } = useERP();
 
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
@@ -340,7 +349,23 @@ export const DiarySyllabusView: React.FC = () => {
                       <span className="font-semibold text-[#6D28D9] bg-[#F5F3FF] px-2.5 py-0.5 rounded-full">
                         {entry.className} · {entry.divisionName} · {getBranchName(entry.branchId)}
                       </span>
-                      <span className="font-medium">{formatShortDate(entry.date)}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{formatShortDate(entry.date)}</span>
+                        {role !== 'parent' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm('Delete this diary entry?')) {
+                                deleteDiaryEntry(entry.id);
+                              }
+                            }}
+                            aria-label="Delete diary entry"
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <p className="mt-3 text-[13px] text-slate-700 leading-relaxed">
                       {entry.activityNote}
@@ -378,7 +403,7 @@ export const DiarySyllabusView: React.FC = () => {
         <div className="space-y-4">
           {role !== 'teacher' && role !== 'parent' && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {CLASS_NAMES.map((cls) => (
+              {getDistinctClasses(divisions, effectiveBranch, CLASS_NAMES).map((cls) => (
                 <button
                   key={cls}
                   type="button"
@@ -415,14 +440,16 @@ export const DiarySyllabusView: React.FC = () => {
 
             <div className="divide-y divide-[#F2EEF7]">
               {visibleSyllabus.map((item) => (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  disabled={role === 'parent'}
-                  onClick={() => toggleSyllabusItem(item.id)}
-                  className="w-full min-h-[52px] py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF8FF] px-2.5 rounded-2xl transition-colors disabled:cursor-default"
+                  className="w-full min-h-[52px] py-3 flex items-center justify-between gap-3 px-2.5 rounded-2xl hover:bg-[#FAF8FF] transition-colors"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    disabled={role === 'parent'}
+                    onClick={() => toggleSyllabusItem(item.id)}
+                    className="flex-1 flex items-center gap-3 min-w-0 text-left disabled:cursor-default"
+                  >
                     {item.completed ? (
                       <CheckSquare className="w-5 h-5 text-[#047857] shrink-0" />
                     ) : (
@@ -440,12 +467,28 @@ export const DiarySyllabusView: React.FC = () => {
                         {item.domain} · {item.month}
                       </p>
                     </div>
+                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <StatusLabel
+                      label={item.completed ? 'Completed' : 'In Progress'}
+                      tone={item.completed ? 'emerald' : 'lavender'}
+                    />
+                    {role !== 'parent' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Delete syllabus topic "${item.topic}"?`)) {
+                            deleteSyllabusItem(item.id);
+                          }
+                        }}
+                        aria-label={`Delete ${item.topic}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <StatusLabel
-                    label={item.completed ? 'Completed' : 'In Progress'}
-                    tone={item.completed ? 'emerald' : 'lavender'}
-                  />
-                </button>
+                </div>
               ))}
             </div>
           </div>
@@ -484,6 +527,20 @@ export const DiarySyllabusView: React.FC = () => {
                       {formatShortDate(cir.publishedDate)}
                     </span>
                     <StatusLabel label={cir.priority} tone={getToneForStatus(cir.priority)} />
+                    {(role === 'super_admin' || role === 'admin' || role === 'branch_head') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Delete notice "${cir.title}"?`)) {
+                            deleteCircular(cir.id);
+                          }
+                        }}
+                        aria-label={`Delete ${cir.title}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
                 <p className="mt-3 text-sm text-slate-700 leading-relaxed">{cir.body}</p>
@@ -520,7 +577,11 @@ export const DiarySyllabusView: React.FC = () => {
                   ariaLabel="Class"
                   value={dClass}
                   onChange={(v) => setDClass(v as ClassName)}
-                  options={CLASS_NAMES.map((c) => ({value: c, label: c}))}
+                  options={getDistinctClasses(
+                    divisions,
+                    role === 'branch_head' ? branchHeadBranchId : dBranch,
+                    CLASS_NAMES,
+                  ).map((c) => ({value: c, label: c}))}
                 />
               </div>
               <div>
@@ -644,7 +705,11 @@ export const DiarySyllabusView: React.FC = () => {
                 onChange={setCClass}
                 options={[
                   {value: 'ALL', label: 'All Classes'},
-                  ...CLASS_NAMES.map((c) => ({value: c, label: c})),
+                  ...getDistinctClasses(
+                    divisions,
+                    role === 'branch_head' ? branchHeadBranchId : cBranch,
+                    CLASS_NAMES,
+                  ).map((c) => ({value: c, label: c})),
                 ]}
               />
             </div>

@@ -1,5 +1,6 @@
 import {NextFunction, Request, Response, Router} from 'express';
 import {
+  addEnquiryFollowUpSchema,
   admissionsService,
   createEnquirySchema,
   updateEnquiryStatusSchema,
@@ -27,7 +28,7 @@ admissionsRouter.post(
     try {
       const parsed = createEnquirySchema.parse(req.body);
       enforceBranchAccess(req, parsed.branchId);
-      res.status(201).json(await admissionsService.create(parsed));
+      res.status(201).json(await admissionsService.create(parsed, req.actor));
     } catch (err) {
       next(err);
     }
@@ -43,6 +44,33 @@ admissionsRouter.patch(
       res.json(
         await admissionsService.updateStatus(String(req.params.id), parsed.status, req.actor),
       );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+admissionsRouter.post(
+  '/enquiries/:id/follow-ups',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = addEnquiryFollowUpSchema.parse(req.body);
+      res.status(201).json(
+        await admissionsService.addFollowUp(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+admissionsRouter.delete(
+  '/enquiries/:id',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await admissionsService.remove(String(req.params.id), req.actor));
     } catch (err) {
       next(err);
     }

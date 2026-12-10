@@ -6,7 +6,7 @@ import {HttpError} from '../../middleware/requireRole.js';
 
 export const createDiarySchema = z.object({
   branchId: z.string().min(1),
-  className: z.enum(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG']),
+  className: z.string().min(1).max(32),
   divisionName: z.string().max(32).optional().default(''),
   studentId: z.string().optional(),
   date: z.string().min(4).max(24),
@@ -19,7 +19,7 @@ export const createDiarySchema = z.object({
 });
 
 export const createSyllabusSchema = z.object({
-  className: z.enum(['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG']),
+  className: z.string().min(1).max(32),
   month: z.string().min(2).max(32),
   domain: z.string().min(2).max(64),
   topic: z.string().min(2).max(160),
@@ -129,5 +129,44 @@ export const diaryService = {
       ],
     );
     return res.rows[0];
+  },
+
+  async deleteEntry(id: string, actor: ActorContext) {
+    const existing = await pool.query<{branch_id: string}>(
+      'SELECT branch_id FROM diary_entries WHERE id = $1',
+      [id],
+    );
+    if (!existing.rows[0]) throw new HttpError(404, 'Diary entry not found');
+    if (
+      (actor.role === 'branch_head' || actor.role === 'teacher') &&
+      existing.rows[0].branch_id !== actor.assignedBranchId
+    ) {
+      throw new HttpError(403, 'Cannot delete diary entry from another branch.');
+    }
+    await pool.query('DELETE FROM diary_entries WHERE id = $1', [id]);
+    return {id};
+  },
+
+  async deleteSyllabus(id: string) {
+    const res = await pool.query('DELETE FROM syllabus_items WHERE id = $1 RETURNING id', [id]);
+    if (!res.rows[0]) throw new HttpError(404, 'Syllabus item not found');
+    return {id};
+  },
+
+  async deleteCircular(id: string, actor: ActorContext) {
+    const existing = await pool.query<{target_branch_id: string}>(
+      'SELECT target_branch_id FROM circulars WHERE id = $1',
+      [id],
+    );
+    if (!existing.rows[0]) throw new HttpError(404, 'Circular not found');
+    if (
+      actor.role === 'branch_head' &&
+      existing.rows[0].target_branch_id !== 'ALL' &&
+      existing.rows[0].target_branch_id !== actor.assignedBranchId
+    ) {
+      throw new HttpError(403, 'Branch Head cannot delete circulars of another branch.');
+    }
+    await pool.query('DELETE FROM circulars WHERE id = $1', [id]);
+    return {id};
   },
 };

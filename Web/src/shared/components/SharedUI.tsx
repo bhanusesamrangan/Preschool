@@ -79,6 +79,26 @@ const AVATAR_PASTELS = [
   'bg-[#FEF0C7] text-[#B45309] border-[#FDE68A]',
 ];
 
+const DIVISION_PALETTE: BadgeTone[] = [
+  'sky',
+  'peach',
+  'emerald',
+  'lavender',
+  'amber',
+  'rose',
+];
+
+export function getDivisionTone(divisionName?: string | null): BadgeTone {
+  const norm = (divisionName || '').trim().toLowerCase();
+  if (!norm || norm === 'no division') return 'slate';
+  if (norm === 'division a' || norm === 'a') return 'sky';
+  if (norm === 'division b' || norm === 'b') return 'peach';
+  if (norm === 'division c' || norm === 'c') return 'emerald';
+  if (norm === 'division d' || norm === 'd') return 'lavender';
+  const sum = norm.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  return DIVISION_PALETTE[sum % DIVISION_PALETTE.length];
+}
+
 export function getPastelAvatarClass(seed: string | number): string {
   const idx =
     typeof seed === 'number'
