@@ -21,10 +21,12 @@ import {
   daysOverdue,
   formatINR,
   formatShortDate,
+  getGreeting,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
   getDivisionTone,
+  KpiCard,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -34,6 +36,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
   onNavigate,
 }) => {
   const {
+    profile,
     hasRole,
     branchHeadBranchId,
     teacherScope,
@@ -135,9 +138,11 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
               </span>
             </div>
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-              {branch?.name || 'Main Branch'}
+              {getGreeting(profile?.displayName || 'Meera Kulkarni', 'Teacher')}
             </h1>
             <p className="mt-1 text-xs sm:text-[13px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold text-slate-800">{branch?.name || 'Main Branch'}</span>
+              <span>·</span>
               <span className="font-semibold text-[#BE123C]">{branch?.code || 'SK-MAIN'}</span>
               <span>·</span>
               <span>{formatShortDate(TODAY_ISO)}</span>
@@ -177,75 +182,52 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
 
       {/* Mobile-First Multicolor Pastel 2x2 KPI Grid */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <button
-          type="button"
+        <KpiCard
+          tone="emerald"
+          icon={CalendarCheck2}
+          label="Attendance"
+          value={`${attPct}%`}
+          subtitle={`${presentToday}/${branchStudents.length} present today`}
+          compact
           onClick={() => onNavigate('attendance')}
-          className="luxury-card luxury-card-hover rounded-3xl p-4 text-left border-t-[3px] border-t-[#86EFAC]"
-        >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Attendance</span>
-            <span className="w-8 h-8 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center">
-              <CalendarCheck2 className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">{attPct}%</p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {presentToday}/{branchStudents.length} present today
-          </p>
-        </button>
+        />
 
-        <button
-          type="button"
+        <KpiCard
+          tone="amber"
+          icon={ReceiptIndianRupee}
+          label="Fees Received"
+          value={formatINR(collected)}
+          subtitle={
+            <span className="text-[#B45309] font-semibold">
+              Balance due: {formatINR(pendingDues)}
+            </span>
+          }
+          compact
           onClick={() => onNavigate('fees')}
-          className="luxury-card luxury-card-hover rounded-3xl p-4 text-left border-t-[3px] border-t-[#FDE047]"
-        >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Fees Received</span>
-            <span className="w-8 h-8 rounded-xl bg-[#FEF0C7] text-[#B45309] flex items-center justify-center">
-              <ReceiptIndianRupee className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold tabular-nums text-slate-900 truncate">
-            {formatINR(collected)}
-          </p>
-          <p className="mt-1 text-xs text-[#B45309] font-semibold tabular-nums truncate">
-            Balance due: {formatINR(pendingDues)}
-          </p>
-        </button>
+        />
 
-        <button
-          type="button"
+        <KpiCard
+          tone="sky"
+          icon={UserPlus}
+          label="Enquiries"
+          value={openEnquiries.length}
+          subtitle={`${openEnquiries.filter((e) => e.status === 'Tour Scheduled').length} visits booked`}
+          compact
           onClick={() => onNavigate('admissions')}
-          className="luxury-card luxury-card-hover rounded-3xl p-4 text-left border-t-[3px] border-t-[#93C5FD]"
-        >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Enquiries</span>
-            <span className="w-8 h-8 rounded-xl bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center">
-              <UserPlus className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {openEnquiries.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 truncate">
-            {openEnquiries.filter((e) => e.status === 'Tour Scheduled').length} visits booked
-          </p>
-        </button>
+        />
 
-        <div className="luxury-card rounded-3xl p-4 text-left border-t-[3px] border-t-[#C4B5FD]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Branch Staff</span>
-            <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
-              <UsersRound className="w-4 h-4" />
+        <KpiCard
+          tone="lavender"
+          icon={UsersRound}
+          label="Branch Staff"
+          value={`${staffPresentCount}/${branchStaffTotal}`}
+          subtitle={
+            <span className="text-[#BE123C] font-semibold">
+              {pendingLeaves.length} leave requests
             </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {staffPresentCount}/{branchStaffTotal}
-          </p>
-          <p className="mt-1 text-xs text-[#BE123C] font-semibold">
-            {pendingLeaves.length} leave requests
-          </p>
-        </div>
+          }
+          compact
+        />
       </section>
 
       {/* Multi-Role Class Teacher Section when Branch Head is also a Class Teacher */}

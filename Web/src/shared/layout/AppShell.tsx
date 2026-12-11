@@ -24,7 +24,9 @@ import { useERP } from '../context/ERPContext';
 import { NavSection, UserRole } from '../types/erp';
 import { OfflineIndicator, PWAInstallButton } from '../components/PWAInstallButton';
 import { LoadingSkeleton, primaryButtonClassName } from '../components/SharedUI';
-import { TempRoleSwitcher } from './TempRoleSwitcher';
+import { LoginScreen, ProfileMenu } from './ProfileMenu';
+import { BranchScopeControl, ViewAsRoleToggle } from './TempRoleSwitcher';
+import { UniversalSearch } from './UniversalSearch';
 
 type NavGroup = 'overview' | 'setup' | 'daycare' | 'daily';
 
@@ -207,18 +209,17 @@ const NAV_ITEMS: NavItem[] = [
 export const AppShell: React.FC<{
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
+  onNavigateTarget?: (section: NavSection, detailId?: string | null) => void;
   children: React.ReactNode;
-}> = ({ activeSection, onSelectSection, children }) => {
+}> = ({ activeSection, onSelectSection, onNavigateTarget, children }) => {
   const {
     loading,
     error,
+    isLoggedOut,
     role,
-    hasRole,
     branchHeadBranchId,
     branches,
-    teacherScope,
     toastMessage,
-    getBranchName,
     refreshData,
   } = useERP();
 
@@ -299,9 +300,9 @@ export const AppShell: React.FC<{
         </button>
       </div>
 
-      {/* Role & Scope Controls inside Mobile Drawer */}
-      <div className="lg:hidden px-4 py-3 border-b border-[#EFEBF5] bg-[#FAF9FC]">
-        <TempRoleSwitcher compact />
+      {/* Branch Scope Control inside Mobile Drawer on extra small screens */}
+      <div className="sm:hidden px-4 py-3 border-b border-[#EFEBF5] bg-[#FAF9FC]">
+        <BranchScopeControl compact />
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
@@ -312,7 +313,11 @@ export const AppShell: React.FC<{
           if (grp.key === 'setup') {
             const anyChildActive = items.some((item) => item.id === activeSection);
 
-            return (
+            if (isLoggedOut) {
+    return <LoginScreen />;
+  }
+
+  return (
               <div key={grp.key} className="space-y-1">
                 <button
                   type="button"
@@ -356,7 +361,11 @@ export const AppShell: React.FC<{
                         {items.map((item) => {
                           const Icon = item.icon;
                           const active = activeSection === item.id;
-                          return (
+                          if (isLoggedOut) {
+    return <LoginScreen />;
+  }
+
+  return (
                             <button
                               key={item.id}
                               type="button"
@@ -425,12 +434,17 @@ export const AppShell: React.FC<{
         })}
       </nav>
 
-      {/* Bottom Install App Button (hidden when not applicable) */}
-      <div className="px-4 pb-4 empty:hidden">
+      {/* Bottom Temporary Role Switcher & Install App */}
+      <div className="px-3 py-3 border-t border-[#EFEBF5] bg-[#FAF9FC]/70 space-y-2 shrink-0">
+        <ViewAsRoleToggle />
         <PWAInstallButton />
       </div>
     </div>
   );
+
+  if (isLoggedOut) {
+    return <LoginScreen />;
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-slate-800 flex">
@@ -466,8 +480,8 @@ export const AppShell: React.FC<{
       {/* Main Workspace */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Frosted Pastel Glass Top Bar */}
-        <header className="sticky top-0 z-30 h-14 luxury-glass border-b border-[#EAE6F0] px-3 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-30 h-14 luxury-glass border-b border-[#EAE6F0] px-3 sm:px-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
@@ -476,44 +490,34 @@ export const AppShell: React.FC<{
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="lg:hidden flex items-center gap-2 min-w-0">
+            <div className="lg:hidden flex items-center shrink-0">
               <img
                 src="/logo.jpg"
                 alt="Sanskar Pre-school and Daycare"
                 className="h-8 w-auto object-contain shrink-0"
               />
-              {role === 'branch_head' && (
-                <span className="text-[11px] font-semibold text-[#C2410C] bg-[#FFF5EE] border border-[#FED3B8] px-2.5 py-0.5 rounded-full truncate">
-                  {getBranchName(branchHeadBranchId)}
-                </span>
-              )}
             </div>
 
-            {/* Desktop Scope Context */}
-            <div className="hidden lg:flex items-center gap-2.5 text-xs text-slate-500">
-              <span className="font-semibold text-slate-900 text-[13px]">
-                {allowedNav.find((n) => n.id === activeSection)?.label || 'Home'}
-              </span>
-              {role === 'branch_head' && (
-                <span className="inline-flex items-center rounded-full bg-[#FFF5EE] border border-[#FED3B8] px-3 py-0.5 text-[11px] font-semibold text-[#C2410C]">
-                  {getBranchName(branchHeadBranchId)}
-                </span>
-              )}
-              {(role === 'teacher' || (role === 'branch_head' && hasRole('teacher'))) && (
-                <span className="inline-flex items-center rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-0.5 text-[11px] font-semibold text-[#047857]">
-                  {role === 'branch_head'
-                    ? `Class Teacher: ${teacherScope.className} · ${teacherScope.divisionName}`
-                    : `${teacherScope.className} · ${teacherScope.divisionName} (${teacherScope.teacherName})`}
-                </span>
-              )}
-            </div>
+            <UniversalSearch
+              allowedNav={allowedNav}
+              onNavigate={(sec, detailId) => {
+                if (onNavigateTarget) {
+                  onNavigateTarget(sec, detailId);
+                } else {
+                  onSelectSection(sec);
+                }
+              }}
+            />
           </div>
 
-          <TempRoleSwitcher />
+          <div className="flex items-center gap-2.5 shrink-0">
+            <BranchScopeControl />
+            <ProfileMenu />
+          </div>
         </header>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-10">
+        <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-10">
           {error ? (
             <div className="luxury-card rounded-3xl p-6 max-w-lg mx-auto my-8 text-center space-y-3">
               <div className="w-11 h-11 rounded-2xl bg-[#FFF1F3] text-[#BE123C] flex items-center justify-center mx-auto">
@@ -549,7 +553,11 @@ export const AppShell: React.FC<{
           {mobileQuickTabs.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
-            return (
+            if (isLoggedOut) {
+    return <LoginScreen />;
+  }
+
+  return (
               <button
                 key={item.id}
                 type="button"

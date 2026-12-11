@@ -103,8 +103,13 @@ export interface Student {
   className: ClassName;
   divisionName: DivisionName;
   parentName: string;
+  parentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
   parentPhone: string;
   parentEmail: string;
+  secondaryParentName?: string;
+  secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+  secondaryParentPhone?: string;
+  secondaryParentEmail?: string;
   address: string;
   bloodGroup: string;
   medicalNotes: string;

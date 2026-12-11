@@ -52,8 +52,20 @@ function parseHashRoute(): RouteState {
   const parts = raw.split('/').filter(Boolean);
   const candidate = parts[0] as NavSection;
   const section: NavSection = VALID_SECTIONS.has(candidate) ? candidate : 'dashboard';
+  if (section === 'admissions') {
+    if (parts[1] === 'new') {
+      return {section, detailId: 'adm-form:new'};
+    }
+    if (parts[1] === 'convert' && parts[2]) {
+      return {section, detailId: `adm-form:convert:${decodeURIComponent(parts[2])}`};
+    }
+    if (parts[1] === 'edit-student' && parts[2]) {
+      return {section, detailId: `adm-form:edit:${decodeURIComponent(parts[2])}`};
+    }
+  }
   const isDetail =
     ((section === 'daycare' && parts[1] === 'edit') ||
+      (section === 'branches' && parts[1] === 'view') ||
       (section === 'staff' && parts[1] === 'view') ||
       (section === 'admissions' && parts[1] === 'view')) &&
     Boolean(parts[2]);
@@ -65,10 +77,24 @@ function formatHash(route: RouteState): string {
   if (route.section === 'daycare' && route.detailId) {
     return `#/daycare/edit/${encodeURIComponent(route.detailId)}`;
   }
+  if (route.section === 'branches' && route.detailId) {
+    return `#/branches/view/${encodeURIComponent(route.detailId)}`;
+  }
   if (route.section === 'staff' && route.detailId) {
     return `#/staff/view/${encodeURIComponent(route.detailId)}`;
   }
   if (route.section === 'admissions' && route.detailId) {
+    if (route.detailId === 'adm-form:new') {
+      return '#/admissions/new';
+    }
+    if (route.detailId.startsWith('adm-form:convert:')) {
+      const id = route.detailId.slice('adm-form:convert:'.length);
+      return `#/admissions/convert/${encodeURIComponent(id)}`;
+    }
+    if (route.detailId.startsWith('adm-form:edit:')) {
+      const id = route.detailId.slice('adm-form:edit:'.length);
+      return `#/admissions/edit-student/${encodeURIComponent(id)}`;
+    }
     return `#/admissions/view/${encodeURIComponent(route.detailId)}`;
   }
   return `#/${route.section}`;
@@ -155,6 +181,13 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const handleOpenBranchDetail = useCallback(
+    (branchId: string) => {
+      navigateTo({section: 'branches', detailId: branchId});
+    },
+    [navigateTo],
+  );
+
   const handleOpenStaffDetail = useCallback(
     (staffId: string) => {
       navigateTo({section: 'staff', detailId: staffId});
@@ -200,7 +233,12 @@ const PageRouter: React.FC = () => {
         );
       case 'branches':
         return canAccessSetup ? (
-          <BranchesPage onNavigate={handleSelectSection} />
+          <BranchesPage
+            onNavigate={handleSelectSection}
+            selectedBranchId={route.detailId}
+            onSelectBranch={handleOpenBranchDetail}
+            onCloseBranch={() => handleCloseDetail('branches')}
+          />
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );
@@ -242,6 +280,7 @@ const PageRouter: React.FC = () => {
             selectedEnquiryId={route.detailId}
             onSelectEnquiry={handleOpenEnquiryDetail}
             onCloseEnquiry={() => handleCloseDetail('admissions')}
+            onReturnToList={() => navigateTo({section: 'admissions', detailId: null})}
           />
         );
       case 'students':
@@ -264,7 +303,13 @@ const PageRouter: React.FC = () => {
   };
 
   return (
-    <AppShell activeSection={route.section} onSelectSection={handleSelectSection}>
+    <AppShell
+      activeSection={route.section}
+      onSelectSection={handleSelectSection}
+      onNavigateTarget={(section, detailId) =>
+        navigateTo({section, detailId: detailId ?? null})
+      }
+    >
       {renderPage()}
     </AppShell>
   );

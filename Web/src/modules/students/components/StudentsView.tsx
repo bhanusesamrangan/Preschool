@@ -1,7 +1,7 @@
-import React, {useMemo, useState} from 'react';
-import {AlertCircle, Phone, Search, Shield, Trash2, User} from 'lucide-react';
-import {useERP} from '../../../shared/context/ERPContext';
-import {CLASS_NAMES, DIVISION_NAMES, Student} from '../../../shared/types/erp';
+import React, { useMemo, useState } from 'react';
+import { AlertCircle, Phone, Search, Shield, Trash2, User } from 'lucide-react';
+import { useERP } from '../../../shared/context/ERPContext';
+import { CLASS_NAMES, DIVISION_NAMES, Student } from '../../../shared/types/erp';
 import {
   formatINR,
   formatShortDate,
@@ -104,8 +104,8 @@ export const StudentsView: React.FC = () => {
             value={branchFilter}
             onChange={setBranchFilter}
             options={[
-              {value: 'ALL', label: 'All Branches'},
-              ...branches.map((b) => ({value: b.id, label: b.name})),
+              { value: 'ALL', label: 'All Branches' },
+              ...branches.map((b) => ({ value: b.id, label: b.name })),
             ]}
           />
         )}
@@ -117,7 +117,7 @@ export const StudentsView: React.FC = () => {
               value={classFilter}
               onChange={setClassFilter}
               options={[
-                {value: 'ALL', label: 'All Classes'},
+                { value: 'ALL', label: 'All Classes' },
                 ...getDistinctClasses(divisions, effectiveBranch, CLASS_NAMES).map((cls) => ({
                   value: cls,
                   label: cls,
@@ -130,8 +130,8 @@ export const StudentsView: React.FC = () => {
               value={divFilter}
               onChange={setDivFilter}
               options={[
-                {value: 'ALL', label: 'All Divisions'},
-                ...DIVISION_NAMES.map((div) => ({value: div, label: div})),
+                { value: 'ALL', label: 'All Divisions' },
+                ...DIVISION_NAMES.map((div) => ({ value: div, label: div })),
               ]}
             />
           </>
@@ -140,11 +140,10 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setMyClassOnly(!myClassOnly)}
-            className={`min-h-[40px] rounded-2xl border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-              myClassOnly
-                ? 'border-[#86EFAC] bg-[#ECFDF5] text-[#047857]'
-                : 'border-[#E5E0EE] bg-[#FCFBFE] text-slate-700 hover:bg-[#FAF8FF]'
-            }`}
+            className={`min-h-[40px] rounded-2xl border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${myClassOnly
+              ? 'border-[#86EFAC] bg-[#ECFDF5] text-[#047857]'
+              : 'border-[#E5E0EE] bg-[#FCFBFE] text-slate-700 hover:bg-[#FAF8FF]'
+              }`}
           >
             {myClassOnly
               ? `Showing My Class (${teacherScope.className} · ${teacherScope.divisionName})`
@@ -159,108 +158,110 @@ export const StudentsView: React.FC = () => {
           description="Try clearing your search or selecting another Branch, Class, or Division."
         />
       ) : (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
-                  <th className="py-3.5 px-5">Student</th>
-                  <th className="py-3.5 px-4">Branch</th>
-                  <th className="py-3.5 px-4">Class &amp; Division</th>
-                  <th className="py-3.5 px-4">Parent / Guardian</th>
-                  <th className="py-3.5 px-4 text-right">Fee Balance</th>
-                  <th className="py-3.5 px-5 text-right">Profile</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F2EEF7] text-sm">
-                {filtered.map((stu) => {
-                  const balance = Math.max(0, stu.annualFee - stu.discountAmount - stu.paidAmount);
-                  const feeState = getFeeStatus(
-                    stu.annualFee,
-                    stu.discountAmount,
-                    stu.paidAmount,
-                    stu.dueDate,
-                  );
-                  return (
-                    <tr
-                      key={stu.id}
-                      onClick={() => setSelectedStudent(stu)}
-                      className="hover:bg-[#FAF8FF] cursor-pointer transition-colors"
-                    >
-                      <td className="py-3.5 px-5">
-                        <div className="flex items-center gap-3">
-                          <div
-                            className={`w-9 h-9 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stu.id)}`}
-                          >
-                            {getInitials(stu.name)}
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
+                    <th className="py-3.5 px-5">Student</th>
+                    <th className="py-3.5 px-4">Branch</th>
+                    <th className="py-3.5 px-4">Class &amp; Division</th>
+                    <th className="py-3.5 px-4">Parent / Guardian</th>
+                    <th className="py-3.5 px-4 text-right">Fee Balance</th>
+                    <th className="py-3.5 px-5 text-right">Profile</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F2EEF7] text-sm">
+                  {filtered.map((stu) => {
+                    const balance = Math.max(0, stu.annualFee - stu.discountAmount - stu.paidAmount);
+                    const feeState = getFeeStatus(
+                      stu.annualFee,
+                      stu.discountAmount,
+                      stu.paidAmount,
+                      stu.dueDate,
+                    );
+                    return (
+                      <tr
+                        key={stu.id}
+                        onClick={() => setSelectedStudent(stu)}
+                        className="hover:bg-[#FAF8FF] cursor-pointer transition-colors"
+                      >
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`w-9 h-9 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stu.id)}`}
+                            >
+                              {getInitials(stu.name)}
+                            </div>
+                            <div>
+                              <p className="font-bold text-slate-900">{stu.name}</p>
+                              <p className="text-xs text-slate-500">{stu.admissionNo}</p>
+                            </div>
                           </div>
-                          <div>
-                            <p className="font-bold text-slate-900">{stu.name}</p>
-                            <p className="text-xs text-slate-500">{stu.admissionNo}</p>
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-700">{getBranchName(stu.branchId)}</td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-slate-900">{stu.className}</span>
+                            {stu.divisionName && (
+                              <StatusLabel
+                                label={stu.divisionName}
+                                tone={getDivisionTone(stu.divisionName)}
+                              />
+                            )}
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-700">{getBranchName(stu.branchId)}</td>
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-slate-900">{stu.className}</span>
-                          {stu.divisionName && (
-                            <StatusLabel
-                              label={stu.divisionName}
-                              tone={getDivisionTone(stu.divisionName)}
-                            />
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="text-slate-800">{stu.parentName}</p>
-                        <p className="text-xs text-slate-500">{stu.parentPhone}</p>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <p className="tabular-nums font-bold text-slate-900">
-                          {formatINR(balance)}
-                        </p>
-                        <div className="mt-0.5">
-                          <StatusLabel label={feeState} tone={getToneForStatus(feeState)} />
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedStudent(stu);
-                            }}
-                            className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
-                          >
-                            View Details
-                          </button>
-                          {canDeleteStudent && (
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="text-slate-800">{stu.parentName}</p>
+                          <p className="text-xs text-slate-500">{stu.parentPhone}</p>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <p className="tabular-nums font-bold text-slate-900">
+                            {formatINR(balance)}
+                          </p>
+                          <div className="mt-0.5">
+                            <StatusLabel label={feeState} tone={getToneForStatus(feeState)} />
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-5 text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (window.confirm(`Remove student "${stu.name}" (${stu.admissionNo})?`)) {
-                                  deleteStudent(stu.id);
-                                }
+                                setSelectedStudent(stu);
                               }}
-                              aria-label={`Delete ${stu.name}`}
-                              className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              View Details
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                            {canDeleteStudent && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (window.confirm(`Remove student "${stu.name}" (${stu.admissionNo})?`)) {
+                                    deleteStudent(stu.id);
+                                  }
+                                }}
+                                aria-label={`Delete ${stu.name}`}
+                                className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
 
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          <div className="md:hidden space-y-3">
             {filtered.map((stu) => {
               const balance = Math.max(0, stu.annualFee - stu.discountAmount - stu.paidAmount);
               const feeState = getFeeStatus(
@@ -274,7 +275,7 @@ export const StudentsView: React.FC = () => {
                   key={stu.id}
                   type="button"
                   onClick={() => setSelectedStudent(stu)}
-                  className="w-full text-left p-4 hover:bg-[#FAF8FF] transition-colors space-y-2"
+                  className="w-full text-left luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#A7F3D0]"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -299,7 +300,7 @@ export const StudentsView: React.FC = () => {
                     </div>
                     <StatusLabel label={feeState} tone={getToneForStatus(feeState)} />
                   </div>
-                  <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                  <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-[#F4F0F9]">
                     <span>{stu.admissionNo}</span>
                     <span className="tabular-nums font-bold text-slate-800">
                       Due: {formatINR(balance)}
@@ -309,7 +310,7 @@ export const StudentsView: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </>
       )}
 
       {/* Student Profile Modal */}
@@ -353,8 +354,8 @@ export const StudentsView: React.FC = () => {
                     Math.max(
                       0,
                       selectedStudent.annualFee -
-                        selectedStudent.discountAmount -
-                        selectedStudent.paidAmount,
+                      selectedStudent.discountAmount -
+                      selectedStudent.paidAmount,
                     ),
                   )}
                 </span>
@@ -374,10 +375,39 @@ export const StudentsView: React.FC = () => {
                 <User className="w-3.5 h-3.5 text-[#6D28D9]" />
                 Parent / Guardian Details
               </h3>
-              <div className="rounded-2xl border border-[#EAE6F0] bg-[#FCFBFE] p-4 text-sm space-y-1">
-                <p className="font-bold text-slate-900">{selectedStudent.parentName}</p>
-                <p className="text-slate-600 text-xs">{selectedStudent.parentPhone}</p>
-                <p className="text-slate-600 text-xs">{selectedStudent.parentEmail}</p>
+              <div className="rounded-2xl border border-[#EAE6F0] bg-[#FCFBFE] p-4 text-sm space-y-2">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    {selectedStudent.parentName}
+                    {selectedStudent.parentRelation ? (
+                      <span className="font-normal text-xs text-slate-500">
+                        {' '}
+                        · {selectedStudent.parentRelation}
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-slate-600 text-xs">{selectedStudent.parentPhone}</p>
+                  <p className="text-slate-600 text-xs">{selectedStudent.parentEmail}</p>
+                </div>
+                {selectedStudent.secondaryParentName && (
+                  <div className="pt-2 border-t border-[#EFEBF5]">
+                    <p className="font-semibold text-slate-800 text-xs">
+                      {selectedStudent.secondaryParentName}
+                      {selectedStudent.secondaryParentRelation ? (
+                        <span className="font-normal text-slate-500">
+                          {' '}
+                          · {selectedStudent.secondaryParentRelation}
+                        </span>
+                      ) : null}
+                    </p>
+                    {selectedStudent.secondaryParentPhone && (
+                      <p className="text-slate-600 text-xs">{selectedStudent.secondaryParentPhone}</p>
+                    )}
+                    {selectedStudent.secondaryParentEmail && (
+                      <p className="text-slate-600 text-xs">{selectedStudent.secondaryParentEmail}</p>
+                    )}
+                  </div>
+                )}
                 <p className="text-slate-500 text-xs pt-1">{selectedStudent.address}</p>
               </div>
             </div>

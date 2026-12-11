@@ -2,7 +2,7 @@ import express, {NextFunction, Request, Response} from 'express';
 import cors from 'cors';
 import {actorContext} from './middleware/actorContext.js';
 import {errorHandler} from './middleware/errorHandler.js';
-import {authRouter} from './modules/auth/auth.routes.js';
+import {authRouter, getActorProfile} from './modules/auth/auth.routes.js';
 import {branchesRepository} from './modules/branches/branches.service.js';
 import {branchesRouter} from './modules/branches/branches.routes.js';
 import {sessionsRepository} from './modules/sessions/sessions.service.js';
@@ -70,6 +70,7 @@ export function createApp() {
         auditLogs,
         daycareChildren,
         daycarePayments,
+        profile,
       ] = await Promise.all([
         sessionsRepository.list(),
         branchesRepository.listBranches(),
@@ -89,10 +90,15 @@ export function createApp() {
         canSeeAudit ? auditRepository.list(branchScope) : Promise.resolve([]),
         canSeeOps ? daycareService.listChildren(req.actor) : Promise.resolve([]),
         canSeeOps ? daycareService.listPayments(req.actor) : Promise.resolve([]),
+        getActorProfile(req.actor),
       ]);
 
       res.json({
-        actor: req.actor,
+        actor: {
+          ...req.actor,
+          name: profile.displayName || req.actor.name,
+        },
+        profile,
         academicSessions,
         branches,
         divisions,

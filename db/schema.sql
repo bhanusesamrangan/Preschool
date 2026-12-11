@@ -266,8 +266,15 @@ CREATE TABLE IF NOT EXISTS demo_users (
   branch_id VARCHAR(64),
   class_name VARCHAR(32),
   division_name VARCHAR(32),
-  student_id VARCHAR(64)
+  student_id VARCHAR(64),
+  email VARCHAR(160) NOT NULL DEFAULT '',
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  password_hash VARCHAR(255) NOT NULL DEFAULT ''
 );
+
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS phone VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255) NOT NULL DEFAULT '';
 
 -- Separate Daycare Entity (independent from academic preschool classes)
 CREATE TABLE IF NOT EXISTS daycare_children (

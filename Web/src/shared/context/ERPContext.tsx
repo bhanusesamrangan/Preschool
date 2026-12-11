@@ -76,6 +76,16 @@ const EMPTY_STATE: ERPState = {
   daycarePayments: [],
 };
 
+export interface UserProfile {
+  id: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  roleLabel: string;
+  hasCustomPassword: boolean;
+}
+
 interface BootstrapResponse extends ERPState {
   actor: {
     userId: string;
@@ -84,11 +94,23 @@ interface BootstrapResponse extends ERPState {
     branchId: string;
     assignedBranchId: string;
   };
+  profile?: UserProfile;
 }
 
 interface ERPContextValue extends ERPState {
   loading: boolean;
   error: string | null;
+  profile: UserProfile | null;
+  isLoggedOut: boolean;
+  login: (password?: string) => Promise<void>;
+  logout: () => void;
+  updateProfile: (input: {
+    displayName: string;
+    email?: string;
+    phone?: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }) => Promise<UserProfile>;
   role: UserRole;
   roles: UserRole[];
   hasRole: (r: UserRole) => boolean;
@@ -120,9 +142,19 @@ interface ERPContextValue extends ERPState {
     endDate: string;
     isActive: boolean;
   }) => Promise<AcademicSession>;
+  updateAcademicSession: (
+    sessionId: string,
+    input: {
+      name: string;
+      startDate: string;
+      endDate: string;
+      isActive: boolean;
+    },
+  ) => Promise<AcademicSession>;
   activateAcademicSession: (sessionId: string) => Promise<void>;
   deleteAcademicSession: (sessionId: string) => Promise<void>;
   addBranch: (branch: Omit<Branch, 'id' | 'ownerId'>) => Promise<Branch>;
+  updateBranch: (branchId: string, branch: Omit<Branch, 'id' | 'ownerId'>) => Promise<Branch>;
   toggleBranchStatus: (branchId: string) => Promise<void>;
   toggleBranchDaycare: (branchId: string) => Promise<void>;
   deleteBranch: (branchId: string) => Promise<void>;
@@ -183,9 +215,14 @@ interface ERPContextValue extends ERPState {
       notes: string;
     },
   ) => Promise<Enquiry>;
+  deleteEnquiryFollowUp: (enquiryId: string, followUpId: string) => Promise<Enquiry>;
   addStudent: (
     student: Omit<Student, 'id' | 'ownerId' | 'admissionNo'>,
     sourceEnquiryId?: string,
+  ) => Promise<Student>;
+  updateStudent: (
+    studentId: string,
+    student: Omit<Student, 'id' | 'ownerId' | 'admissionNo' | 'paidAmount'>,
   ) => Promise<Student>;
   deleteStudent: (studentId: string) => Promise<void>;
   markAttendance: (params: {
@@ -296,6 +333,10 @@ const ERPContext = createContext<ERPContextValue | null>(null);
 
 export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
   const [state, setState] = useState<ERPState>(EMPTY_STATE);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isLoggedOut, setIsLoggedOut] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.sessionStorage.getItem('sanskar_logged_out') === '1' : false,
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [role, setRoleState] = useState<UserRole>('super_admin');
@@ -382,6 +423,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     try {
       const data = await apiRequest<BootstrapResponse>('/bootstrap');
+      if (data.profile) {
+        setProfile(data.profile);
+      }
       setState({
         academicSessions: data.academicSessions || [],
         branches: data.branches,
@@ -452,6 +496,53 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast('Sample data has been reset');
   };
 
+  const logout = () => {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem('sanskar_logged_out', '1');
+    }
+    setIsLoggedOut(true);
+    showToast('You have been logged out');
+  };
+
+  const login = async (password?: string) => {
+    await apiRequest('/auth/verify-login', {
+      method: 'POST',
+      body: JSON.stringify({role, password: password || ''}),
+    });
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem('sanskar_logged_out');
+    }
+    setIsLoggedOut(false);
+    await refreshData();
+    showToast('Signed in successfully');
+  };
+
+  const updateProfile = async (input: {
+    displayName: string;
+    email?: string;
+    phone?: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }): Promise<UserProfile> => {
+    const res = await apiRequest<{profile: UserProfile; auditLog?: AuditLog}>('/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    setProfile(res.profile);
+    if (res.auditLog) {
+      setState((prev) => ({
+        ...prev,
+        auditLogs: [res.auditLog!, ...prev.auditLogs],
+      }));
+    }
+    showToast(
+      input.newPassword?.trim()
+        ? 'Profile and password updated'
+        : 'Profile updated successfully',
+    );
+    return res.profile;
+  };
+
   const addAcademicSession = async (input: {
     name: string;
     startDate: string;
@@ -471,6 +562,27 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
     showToast(`Academic session ${res.session.name} created`);
+    return res.session;
+  };
+
+  const updateAcademicSession = async (
+    sessionId: string,
+    input: {
+      name: string;
+      startDate: string;
+      endDate: string;
+      isActive: boolean;
+    },
+  ): Promise<AcademicSession> => {
+    const res = await apiRequest<{session: AcademicSession; auditLog?: AuditLog}>(
+      `/sessions/${sessionId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    await refreshData();
+    showToast(`Academic session ${res.session.name} updated`);
     return res.session;
   };
 
@@ -501,6 +613,23 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
     setSelectedSetupBranchId(res.branch.id);
     showToast(`${res.branch.name} added`);
+    return res.branch;
+  };
+
+  const updateBranch = async (
+    branchId: string,
+    branchInput: Omit<Branch, 'id' | 'ownerId'>,
+  ): Promise<Branch> => {
+    const res = await apiRequest<{branch: Branch; auditLog?: AuditLog}>(`/branches/${branchId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(branchInput),
+    });
+    setState((prev) => ({
+      ...prev,
+      branches: prev.branches.map((b) => (b.id === branchId ? res.branch : b)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`${res.branch.name} updated`);
     return res.branch;
   };
 
@@ -701,6 +830,23 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.enquiry;
   };
 
+  const deleteEnquiryFollowUp: ERPContextValue['deleteEnquiryFollowUp'] = async (
+    enquiryId,
+    followUpId,
+  ) => {
+    const res = await apiRequest<{enquiry: Enquiry; auditLog?: AuditLog}>(
+      `/admissions/enquiries/${enquiryId}/follow-ups/${encodeURIComponent(followUpId)}`,
+      {method: 'DELETE'},
+    );
+    setState((prev) => ({
+      ...prev,
+      enquiries: prev.enquiries.map((e) => (e.id === enquiryId ? res.enquiry : e)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Follow-up update removed for ${res.enquiry.childName}`);
+    return res.enquiry;
+  };
+
   const addStudent = async (
     studentInput: Omit<Student, 'id' | 'ownerId' | 'admissionNo'>,
     sourceEnquiryId?: string,
@@ -726,6 +872,26 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
     showToast(`${res.student.name} admitted (${res.student.admissionNo})`);
+    return res.student;
+  };
+
+  const updateStudent = async (
+    studentId: string,
+    studentInput: Omit<Student, 'id' | 'ownerId' | 'admissionNo' | 'paidAmount'>,
+  ): Promise<Student> => {
+    const res = await apiRequest<{
+      student: Student;
+      auditLog?: AuditLog;
+    }>(`/students/${studentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(studentInput),
+    });
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === studentId ? res.student : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated admission for ${res.student.name}`);
     return res.student;
   };
 
@@ -1282,6 +1448,11 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     ...state,
     loading,
     error,
+    profile,
+    isLoggedOut,
+    login,
+    logout,
+    updateProfile,
     role,
     roles,
     hasRole,
@@ -1307,9 +1478,11 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     resetDemoData,
     getBranchName,
     addAcademicSession,
+    updateAcademicSession,
     activateAcademicSession,
     deleteAcademicSession,
     addBranch,
+    updateBranch,
     toggleBranchStatus,
     toggleBranchDaycare,
     deleteBranch,
@@ -1325,7 +1498,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateEnquiryStatus,
     deleteEnquiry,
     addEnquiryFollowUp,
+    deleteEnquiryFollowUp,
     addStudent,
+    updateStudent,
     deleteStudent,
     markAttendance,
     logDaycareTime,

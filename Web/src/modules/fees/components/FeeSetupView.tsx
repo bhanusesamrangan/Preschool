@@ -33,6 +33,7 @@ import {
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
+  TabMenuBar,
 } from '../../../shared/components/SharedUI';
 
 const FREQUENCIES: FeeHeadFrequency[] = ['One-Time', 'Annual', 'Term', 'Monthly'];
@@ -296,56 +297,54 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
         }
       />
 
-      {/* Setup Tabs: Step 1 Fee Heads -> Step 2 Class Fee Structures */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        <button
-          type="button"
-          onClick={() => setTab('heads')}
-          className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold border transition-all inline-flex items-center gap-2 whitespace-nowrap ${
-            tab === 'heads'
-              ? 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE] shadow-2xs'
-              : 'bg-white text-slate-600 border-[#EAE6F0] hover:bg-[#FAF8FF]'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Fee Heads ({feeHeads.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('structures')}
-          className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold border transition-all inline-flex items-center gap-2 whitespace-nowrap ${
-            tab === 'structures'
-              ? 'bg-[#FEF9E7] text-[#92400E] border-[#FDE68A] shadow-2xs'
-              : 'bg-white text-slate-600 border-[#EAE6F0] hover:bg-[#FAF8FF]'
-          }`}
-        >
-          <ReceiptIndianRupee className="w-3.5 h-3.5" />
-          <span>Class Fee Structures ({branchStructures.length})</span>
-        </button>
-      </div>
+      {/* Setup Menu Bar: Step 1 Fee Heads -> Step 2 Class Fee Structures */}
+      <TabMenuBar
+        className="mb-5"
+        activeKey={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            key: 'heads',
+            label: 'Fee Heads',
+            count: feeHeads.length,
+            icon: Layers,
+            activeTone: 'lavender',
+          },
+          {
+            key: 'structures',
+            label: 'Class Fee Structures',
+            count: branchStructures.length,
+            icon: ReceiptIndianRupee,
+            activeTone: 'amber',
+          },
+        ]}
+      />
 
       {/* TAB 1: FEE HEADS MANAGEMENT */}
       {tab === 'heads' && (
-        <div className="luxury-card rounded-3xl overflow-hidden">
+        <>
           {feeHeads.length === 0 ? (
-            <EmptyState
-              icon={Layers}
-              title="No fee heads configured"
-              description="Add fee heads like Admission Fee, Tuition Fee, Term Fee, or Kit Fee before building class structures."
-              action={
-                <button
-                  type="button"
-                  onClick={openCreateHead}
-                  className={primaryButtonClassName}
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add First Fee Head</span>
-                </button>
-              }
-            />
+            <div className="luxury-card rounded-3xl overflow-hidden">
+              <EmptyState
+                icon={Layers}
+                title="No fee heads configured"
+                description="Add fee heads like Admission Fee, Tuition Fee, Term Fee, or Kit Fee before building class structures."
+                action={
+                  <button
+                    type="button"
+                    onClick={openCreateHead}
+                    className={primaryButtonClassName}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add First Fee Head</span>
+                  </button>
+                }
+              />
+            </div>
           ) : (
             <>
-              <div className="hidden md:block overflow-x-auto">
+              <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+                <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -423,12 +422,16 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               </div>
 
-              <div className="md:hidden divide-y divide-[#F2EEF7]">
+              <div className="md:hidden space-y-3">
                 {feeHeads.map((head) => (
-                  <div key={head.id} className="p-4 space-y-2.5">
+                  <div
+                    key={head.id}
+                    className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#DDD6FE]"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-bold text-slate-900">{head.name}</p>
@@ -451,7 +454,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                         tone={head.isOptional ? 'peach' : 'emerald'}
                       />
                     </div>
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2 pt-2 border-t border-[#F4F0F9]">
                       <button
                         type="button"
                         onClick={() => openEditHead(head)}
@@ -487,7 +490,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
               </div>
             </>
           )}
-        </div>
+        </>
       )}
 
       {/* TAB 2: CLASS-WISE FEE STRUCTURES (LINKED TO CREATED CLASSES) */}
@@ -543,8 +546,9 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
               }
             />
           ) : (
-            <div className="luxury-card rounded-3xl overflow-hidden">
-              <div className="hidden lg:block overflow-x-auto">
+            <>
+              <div className="hidden lg:block luxury-card rounded-3xl overflow-hidden">
+                <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -606,7 +610,15 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                               {fs && (
                                 <button
                                   type="button"
-                                  onClick={() => deleteFeeStructure(fs.id)}
+                                  onClick={() => {
+                                    if (
+                                      window.confirm(
+                                        `Remove fee structure for "${cls}" in ${getBranchName(activeBranchId)}?`,
+                                      )
+                                    ) {
+                                      deleteFeeStructure(fs.id);
+                                    }
+                                  }}
                                   aria-label={`Remove fee structure for ${cls}`}
                                   className="min-h-[34px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
                                 >
@@ -619,16 +631,20 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                       );
                     })}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               </div>
 
-              {/* Mobile Card List */}
-              <div className="lg:hidden divide-y divide-[#F2EEF7]">
+              {/* Mobile Fee Structure Cards */}
+              <div className="lg:hidden space-y-3">
                 {createdClassesForBranch.map((cls) => {
                   const fs = branchStructures.find((s) => s.className === cls);
                   const total = fs ? getStructureTotal(fs, activeHeads) : 0;
                   return (
-                    <div key={cls} className="p-4 space-y-3">
+                    <div
+                      key={cls}
+                      className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-3 border-t-[3px] border-t-[#FDE047]"
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <p className="text-sm font-bold text-slate-900">{cls}</p>
@@ -658,7 +674,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                         </div>
                       )}
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 pt-1 border-t border-[#F4F0F9]">
                         <button
                           type="button"
                           onClick={() => openEditStructure(cls)}
@@ -670,7 +686,15 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                         {fs && (
                           <button
                             type="button"
-                            onClick={() => deleteFeeStructure(fs.id)}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Remove fee structure for "${cls}" in ${getBranchName(activeBranchId)}?`,
+                                )
+                              ) {
+                                deleteFeeStructure(fs.id);
+                              }
+                            }}
                             aria-label={`Remove fee structure for ${cls}`}
                             className="min-h-[38px] px-3 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
                           >
@@ -682,7 +706,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                   );
                 })}
               </div>
-            </div>
+            </>
           )}
         </div>
       )}

@@ -1,6 +1,19 @@
 import {ClassName, DivisionName, UserRole} from '../types/erp';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+function resolveApiBase(): string {
+  const configured = import.meta.env.VITE_API_BASE_URL;
+  if (!configured) return '/api';
+  if (typeof window !== 'undefined') {
+    const pageHost = window.location.hostname;
+    const isRemoteHost = pageHost !== 'localhost' && pageHost !== '127.0.0.1';
+    if (isRemoteHost && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(configured)) {
+      return '/api';
+    }
+  }
+  return configured;
+}
+
+const API_BASE = resolveApiBase();
 
 export interface RequestActorHeaders {
   role: UserRole;

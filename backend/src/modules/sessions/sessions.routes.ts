@@ -37,6 +37,19 @@ sessionsRouter.patch(
   },
 );
 
+sessionsRouter.patch(
+  '/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createSessionSchema.parse(req.body);
+      res.json(await sessionsService.update(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 sessionsRouter.delete(
   '/:id',
   requireRoles('super_admin', 'admin'),

@@ -98,8 +98,9 @@ export const AuditLogsView: React.FC = () => {
           description="Important changes across branches are saved here automatically."
         />
       ) : (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -136,14 +137,18 @@ export const AuditLogsView: React.FC = () => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          <div className="md:hidden space-y-3">
             {filtered.map((log) => (
-              <div key={log.id} className="p-4 space-y-2">
+              <div
+                key={log.id}
+                className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#DDD6FE]"
+              >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900">{log.action}</p>
                     <p className="text-xs text-slate-500">
                       {log.module} · {log.branchName}
@@ -152,13 +157,13 @@ export const AuditLogsView: React.FC = () => {
                   <StatusLabel label={log.actorRole} tone={getRoleBadgeTone(log.actorRole)} />
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed">{log.details}</p>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-400 pt-1 border-t border-[#F4F0F9]">
                   {log.actorName} · {log.timestamp}
                 </p>
               </div>
             ))}
           </div>
-        </div>
+        </>
       )}
     </div>
   );

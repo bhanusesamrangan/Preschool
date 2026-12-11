@@ -87,6 +87,61 @@ export const branchesService = {
     });
   },
 
+  async updateBranch(
+    branchId: string,
+    input: z.infer<typeof createBranchSchema>,
+    actor: ActorContext,
+  ) {
+    const code = clampStr(input.code.toUpperCase().replace(/[^A-Z0-9-]/g, ''), 16);
+    const receiptPrefix = clampStr(
+      input.receiptPrefix.toUpperCase().replace(/[^A-Z0-9-]/g, ''),
+      16,
+    );
+    return withTransaction(async (client) => {
+      const existing = await client.query('SELECT id FROM branches WHERE id = $1', [branchId]);
+      if (!existing.rows[0]) {
+        throw new HttpError(404, 'Branch not found');
+      }
+      const res = await client.query(
+        `UPDATE branches
+         SET name = $1,
+             code = $2,
+             address = $3,
+             phone = $4,
+             receipt_prefix = $5,
+             academic_year = $6,
+             status = $7,
+             daycare_available = $8
+         WHERE id = $9
+         RETURNING id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"`,
+        [
+          clampStr(input.name, 100),
+          code,
+          clampStr(input.address, 240),
+          clampStr(input.phone, 24),
+          receiptPrefix,
+          clampStr(input.academicYear, 20),
+          input.status,
+          input.daycareAvailable,
+          branchId,
+        ],
+      );
+      const branch = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Branch Updated',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId,
+          details: `Updated branch ${branch.name} (${branch.code}) · Daycare ${branch.daycareAvailable ? 'Available' : 'Not Available'}.`,
+        },
+        client,
+      );
+      return {branch, auditLog};
+    });
+  },
+
   async toggleBranchStatus(branchId: string, actor: ActorContext) {
     return withTransaction(async (client) => {
       const current = await client.query<{id: string; name: string; status: string}>(

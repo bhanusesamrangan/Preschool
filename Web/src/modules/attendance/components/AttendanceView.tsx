@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {CalendarCheck2} from 'lucide-react';
+import {CalendarCheck2, CheckCircle2, Clock, XCircle} from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {
   AttendanceStatus,
@@ -19,6 +19,7 @@ import {
   getPastelAvatarClass,
   getToneForStatus,
   inputClassName,
+  KpiCard,
   PageHeader,
   PastelSelect,
   StatusLabel,
@@ -178,26 +179,29 @@ export const AttendanceView: React.FC = () => {
         </div>
       </div>
 
-      {/* Multicolor Pastel Live Summary Strip */}
+      {/* Multicolor Pastel Live Summary KPIs */}
       <div className="grid grid-cols-3 gap-3 mb-5">
-        <div className="rounded-3xl bg-[#ECFDF5] border border-[#A7F3D0] p-3.5 text-center">
-          <span className="text-xs font-bold text-[#047857] block">Present</span>
-          <span className="text-lg font-bold tabular-nums text-slate-900">
-            {summary.present}
-          </span>
-        </div>
-        <div className="rounded-3xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5 text-center">
-          <span className="text-xs font-bold text-[#B45309] block">Half-Day</span>
-          <span className="text-lg font-bold tabular-nums text-slate-900">
-            {summary.halfDay}
-          </span>
-        </div>
-        <div className="rounded-3xl bg-[#FFF1F3] border border-[#FECDD6] p-3.5 text-center">
-          <span className="text-xs font-bold text-[#BE123C] block">Absent</span>
-          <span className="text-lg font-bold tabular-nums text-slate-900">
-            {summary.absent}
-          </span>
-        </div>
+        <KpiCard
+          tone="emerald"
+          icon={CheckCircle2}
+          label="Present"
+          value={summary.present}
+          compact
+        />
+        <KpiCard
+          tone="amber"
+          icon={Clock}
+          label="Half-Day"
+          value={summary.halfDay}
+          compact
+        />
+        <KpiCard
+          tone="rose"
+          icon={XCircle}
+          label="Absent"
+          value={summary.absent}
+          compact
+        />
       </div>
 
       {roster.length === 0 ? (

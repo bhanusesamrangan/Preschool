@@ -1187,7 +1187,7 @@ export const SEED_AUDIT_LOGS = [
 export const SEED_DEMO_USERS = [
   {id: 'demo-super_admin', displayName: 'Dr. Radhika Deshmukh', role: 'super_admin', branchId: 'ALL', className: null, divisionName: null, studentId: null},
   {id: 'demo-admin', displayName: 'Suresh Nair', role: 'admin', branchId: 'ALL', className: null, divisionName: null, studentId: null},
-  {id: 'demo-branch_head', displayName: 'Meera Kulkarni (Branch Head & Class Teacher)', role: 'branch_head', branchId: 'br-main', className: 'Playgroup', divisionName: 'Division A', studentId: null},
+  {id: 'demo-branch_head', displayName: 'Meera Kulkarni', role: 'branch_head', branchId: 'br-main', className: 'Playgroup', divisionName: 'Division A', studentId: null},
   {id: 'demo-teacher', displayName: 'Ananya Deshmukh', role: 'teacher', branchId: 'br-main', className: 'Nursery', divisionName: 'Division A', studentId: null},
   {id: 'demo-parent', displayName: 'Rohan Kulkarni', role: 'parent', branchId: 'br-main', className: null, divisionName: null, studentId: 'stu-01'},
 ];

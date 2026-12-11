@@ -54,6 +54,111 @@ export function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+export function getGreeting(name?: string, suffix?: string, now = new Date()): string {
+  const hour = now.getHours();
+  const base = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return base;
+  const shortName = parts[0].endsWith('.') && parts[1] ? `${parts[0]} ${parts[1]}` : parts[0];
+  const cleanSuffix = (suffix || '').trim();
+  const displayName =
+    cleanSuffix && shortName.toLowerCase() !== cleanSuffix.toLowerCase()
+      ? `${shortName} ${cleanSuffix}`
+      : shortName;
+  return `${base}, ${displayName}`;
+}
+
+const FEMALE_FIRST_NAMES = new Set([
+  'aditi', 'aishwarya', 'ananya', 'anita', 'anjali', 'anushka', 'archana', 'asha', 'aarti', 'arti',
+  'bhavna', 'deepa', 'devika', 'divya', 'gauri', 'geeta', 'jyoti', 'kalyani', 'kavita', 'ketaki',
+  'komal', 'lakshmi', 'madhuri', 'manisha', 'meera', 'megha', 'monika', 'mrunal', 'mugdha',
+  'namrata', 'neha', 'nidhi', 'nisha', 'pallavi', 'pooja', 'prajakta', 'prachi', 'priya',
+  'radhika', 'rashmi', 'rasika', 'rekha', 'ritu', 'rohini', 'roshni', 'rupali', 'sakshi',
+  'samruddhi', 'sana', 'sayali', 'seema', 'shalini', 'shilpa', 'shraddha', 'shruti', 'shweta',
+  'smita', 'sneha', 'sonali', 'sujata', 'sunita', 'supriya', 'swati', 'tanvi', 'tejal',
+  'vaishali', 'vandana', 'varsha', 'vidya', 'sarika', 'suvarna', 'pallavi', 'priyanka',
+]);
+
+const MALE_FIRST_NAMES = new Set([
+  'abhijeet', 'abhishek', 'ajay', 'akash', 'alok', 'amit', 'amol', 'anirban', 'ankit', 'arjun',
+  'ashish', 'avinash', 'chinmay', 'deepak', 'dev', 'dinesh', 'farhan', 'ganesh', 'gaurav',
+  'girish', 'harish', 'harsh', 'hemant', 'kamlesh', 'karthik', 'kunal', 'mahesh', 'makarand',
+  'mandar', 'manish', 'manoj', 'mayur', 'milind', 'mohit', 'mukesh', 'nachiket', 'naresh',
+  'neeraj', 'nikhil', 'nitin', 'omkar', 'pankaj', 'paresh', 'pranav', 'prasad', 'prashant',
+  'pratik', 'rahul', 'raj', 'rajeev', 'rajesh', 'rakesh', 'ramesh', 'rohan', 'rohit',
+  'sachin', 'sameer', 'sandeep', 'sandesh', 'sanjay', 'sanjeev', 'satish', 'saurabh',
+  'shrikant', 'siddharth', 'sumit', 'suresh', 'swapnil', 'tarun', 'tushar', 'umesh',
+  'varun', 'vijay', 'vikram', 'vinayak', 'vishal', 'vivek', 'yash', 'yogesh',
+]);
+
+export function inferParentRelation(student?: {
+  parentName?: string;
+  parentRelation?: string;
+  authorizedPickups?: {name: string; relation: string}[];
+}): 'Father' | 'Mother' | '' {
+  if (!student) return '';
+  const explicitRel = (student.parentRelation || '').trim().toLowerCase();
+  if (explicitRel === 'mother' || explicitRel === 'mom') return 'Mother';
+  if (explicitRel === 'father' || explicitRel === 'dad') return 'Father';
+
+  const name = (student.parentName || '').trim();
+  const normalizedName = name.toLowerCase();
+  const tokens = normalizedName.split(/\s+/).filter(Boolean);
+  const firstToken = tokens[0] || '';
+
+  if (/^(mrs|ms|miss|smt)\.?$/.test(firstToken)) return 'Mother';
+  if (/^(mr|shri)\.?$/.test(firstToken)) return 'Father';
+
+  const matchingPickup = (student.authorizedPickups || []).find(
+    (p) => p.name.trim().toLowerCase() === normalizedName,
+  );
+  if (matchingPickup) {
+    const rel = matchingPickup.relation.trim().toLowerCase();
+    if (/mother|mom|grandmother|aunt|sister/.test(rel)) return 'Mother';
+    if (/father|dad|grandfather|uncle|brother/.test(rel)) return 'Father';
+  }
+
+  const firstNameClean = firstToken.replace(/[^a-z]/g, '');
+  if (FEMALE_FIRST_NAMES.has(firstNameClean)) return 'Mother';
+  if (MALE_FIRST_NAMES.has(firstNameClean)) return 'Father';
+
+  const pickups = student.authorizedPickups || [];
+  const hasMotherPickup = pickups.some((p) => /mother|mom/i.test(p.relation));
+  const hasFatherPickup = pickups.some((p) => /father|dad/i.test(p.relation));
+  if (hasMotherPickup && !hasFatherPickup) return 'Father';
+  if (hasFatherPickup && !hasMotherPickup) return 'Mother';
+
+  return '';
+}
+
+export function getParentHonorific(
+  parentName?: string,
+  student?: {
+    parentName?: string;
+    parentRelation?: string;
+    authorizedPickups?: {name: string; relation: string}[];
+  },
+): 'Sir' | 'Mam' | 'Sir/Mam' {
+  const effectiveStudent = student
+    ? {
+        ...student,
+        parentName: parentName || student.parentName,
+        // If overriding parentName differs from stored student.parentName, don't let stored parentRelation override name check
+        parentRelation:
+          parentName &&
+          student.parentName &&
+          parentName.trim().toLowerCase() !== student.parentName.trim().toLowerCase()
+            ? ''
+            : student.parentRelation,
+      }
+    : {parentName};
+
+  const inferred = inferParentRelation(effectiveStudent);
+  if (inferred === 'Father') return 'Sir';
+  if (inferred === 'Mother') return 'Mam';
+  return 'Sir/Mam';
+}
+
 /**
  * Formats free-text input into Title Case (each word capitalized) while
  * preserving whitespace and punctuation.

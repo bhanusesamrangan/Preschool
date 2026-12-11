@@ -12,12 +12,14 @@ import {
   ExternalLink,
   FileSpreadsheet,
   GraduationCap,
+  LayoutGrid,
   Mail,
   MailCheck,
   Phone,
   Plus,
   Save,
   Search,
+  Table2,
   Trash2,
   Upload,
   UserCog,
@@ -178,6 +180,7 @@ export const StaffView: React.FC<{
     role === 'branch_head' ? branchHeadBranchId : selectedBranchId || 'ALL',
   );
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : branchFilter;
 
   // Detail page navigation (syncs with App router if provided)
@@ -987,9 +990,9 @@ export const StaffView: React.FC<{
         }
       />
 
-      {/* Search & Branch Filter */}
-      <div className="luxury-card rounded-3xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        <div className="relative lg:col-span-2">
+      {/* Search, Branch Filter & View Switcher */}
+      <div className="luxury-card rounded-3xl p-4 flex flex-col md:flex-row md:items-center gap-3">
+        <div className="relative flex-1">
           <Search className="w-4 h-4 text-[#6D28D9] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             value={search}
@@ -999,17 +1002,49 @@ export const StaffView: React.FC<{
           />
         </div>
         {role !== 'branch_head' && (
-          <PastelSelect
-            ariaLabel="Filter by branch"
-            value={branchFilter}
-            onChange={setBranchFilter}
-            tone="lavender"
-            options={[
-              { value: 'ALL', label: 'All Branches' },
-              ...branches.map((b) => ({ value: b.id, label: b.name })),
-            ]}
-          />
+          <div className="w-full md:w-56 shrink-0">
+            <PastelSelect
+              ariaLabel="Filter by branch"
+              value={branchFilter}
+              onChange={setBranchFilter}
+              tone="lavender"
+              options={[
+                { value: 'ALL', label: 'All Branches' },
+                ...branches.map((b) => ({ value: b.id, label: b.name })),
+              ]}
+            />
+          </div>
         )}
+        <div
+          className="inline-flex items-center rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-1 shrink-0 self-start md:self-auto"
+          role="group"
+          aria-label="Staff view mode"
+        >
+          <button
+            type="button"
+            onClick={() => setViewMode('cards')}
+            className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all ${
+              viewMode === 'cards'
+                ? 'bg-white text-[#6D28D9] shadow-2xs border border-[#DDD6FE]'
+                : 'text-slate-600 hover:text-slate-900 border border-transparent'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>Cards</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('table')}
+            className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all ${
+              viewMode === 'table'
+                ? 'bg-white text-[#6D28D9] shadow-2xs border border-[#DDD6FE]'
+                : 'text-slate-600 hover:text-slate-900 border border-transparent'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5" />
+            <span>Table</span>
+          </button>
+        </div>
       </div>
 
       {scopedStaff.length === 0 ? (
@@ -1029,6 +1064,168 @@ export const StaffView: React.FC<{
             ) : undefined
           }
         />
+      ) : viewMode === 'table' ? (
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
+                  <th className="py-3.5 px-6">Staff Member</th>
+                  <th className="py-3.5 px-5">Role &amp; Assignment</th>
+                  <th className="py-3.5 px-5">Contact</th>
+                  <th className="py-3.5 px-5">Status</th>
+                  <th className="py-3.5 px-6 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2EEF7] text-sm">
+                {scopedStaff.map((stf) => {
+                  const roleList = stf.roles?.length ? stf.roles : [];
+                  const roleSummary =
+                    roleList.length > 0
+                      ? roleList.map((r) => STAFF_ROLE_LABELS[r]).join(' + ')
+                      : stf.designation;
+                  return (
+                    <tr
+                      key={stf.id}
+                      onClick={() => openStaffDetail(stf.id)}
+                      className="cursor-pointer hover:bg-[#FAF8FF]/70 transition-colors"
+                    >
+                      <td className="py-4 px-6">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
+                          >
+                            {getInitials(stf.name)}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{stf.name}</p>
+                            <p className="text-xs text-slate-500">{stf.employeeCode}</p>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-4 px-5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-medium text-slate-800">{roleSummary}</span>
+                          {roleList.length > 1 && <StatusLabel label="Multi-Role" tone="rose" />}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {getBranchName(stf.branchId)}
+                            {stf.assignedClass ? ` · ${stf.assignedClass}` : ''}
+                          </span>
+                          {stf.assignedDivision && (
+                            <StatusLabel
+                              label={stf.assignedDivision}
+                              tone={getDivisionTone(stf.assignedDivision)}
+                            />
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-4 px-5">
+                        <p className="text-slate-800 font-medium">{stf.phone}</p>
+                        <p className="text-xs text-slate-500 truncate max-w-[220px]">
+                          {stf.email || '—'}
+                        </p>
+                      </td>
+
+                      <td className="py-4 px-5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <StatusLabel
+                            label={stf.todayStatus}
+                            tone={getToneForStatus(stf.todayStatus)}
+                          />
+                          {stf.leaveStatus === 'Pending' && (
+                            <StatusLabel label="Leave Pending" tone="amber" />
+                          )}
+                        </div>
+                      </td>
+
+                      <td
+                        className="py-4 px-6 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openStaffDetail(stf.id)}
+                            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] px-3.5 py-1.5 text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE] transition-colors"
+                          >
+                            <span>View</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                          {canManageStaff && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Remove staff member "${stf.name}"?`)) {
+                                  deleteStaffMember(stf.id);
+                                }
+                              }}
+                              aria-label={`Delete ${stf.name}`}
+                              className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#EFEBF5] bg-white text-slate-400 hover:border-[#FECDD6] hover:bg-[#FFF1F3] hover:text-[#BE123C] transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Mobile Staff Cards */}
+          <div className="md:hidden space-y-3">
+            {scopedStaff.map((stf) => {
+              const roleList = stf.roles?.length ? stf.roles : [];
+              const roleSummary =
+                roleList.length > 0
+                  ? roleList.map((r) => STAFF_ROLE_LABELS[r]).join(' + ')
+                  : stf.designation;
+              return (
+                <div
+                  key={stf.id}
+                  onClick={() => openStaffDetail(stf.id)}
+                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 cursor-pointer border-t-[3px] border-t-[#DDD6FE]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
+                      >
+                        {getInitials(stf.name)}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 truncate">{stf.name}</p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {stf.employeeCode} · {roleSummary}
+                        </p>
+                      </div>
+                    </div>
+                    <StatusLabel label={stf.todayStatus} tone={getToneForStatus(stf.todayStatus)} />
+                  </div>
+                  <div className="text-xs text-slate-600 space-y-0.5 pt-2 border-t border-[#F4F0F9]">
+                    <p>
+                      {getBranchName(stf.branchId)}
+                      {stf.assignedClass ? ` · ${stf.assignedClass}` : ''}
+                      {stf.assignedDivision ? ` (${stf.assignedDivision})` : ''}
+                    </p>
+                    <p>
+                      {stf.phone}
+                      {stf.email ? ` · ${stf.email}` : ''}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {scopedStaff.map((stf, idx) => {
@@ -1315,7 +1512,7 @@ export const StaffView: React.FC<{
           {/* Parsed Preview Table */}
           {parsedRows.length > 0 && (
             <div className="rounded-2xl border border-[#EAE6F0] overflow-hidden">
-              <div className="max-h-60 overflow-y-auto">
+              <div className="hidden md:block max-h-60 overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#FAF8FF] border-b border-[#EFEBF5] text-slate-600 font-bold">
@@ -1355,6 +1552,43 @@ export const StaffView: React.FC<{
                     ))}
                   </tbody>
                 </table>
+              </div>
+              <div className="md:hidden max-h-64 overflow-y-auto p-3 space-y-2.5 bg-[#FAF8FF]/60">
+                {parsedRows.map((r) => (
+                  <div
+                    key={r.rowNum}
+                    className={`rounded-2xl border p-3 space-y-1.5 text-xs ${
+                      r.error
+                        ? 'bg-[#FFF1F3]/80 border-[#FECDD6]'
+                        : 'bg-white border-[#EAE6F0]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 truncate">
+                          #{r.rowNum} · {r.name || '—'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">{r.email}</p>
+                      </div>
+                      {!r.error && (
+                        <StatusLabel
+                          label={`Ready (${r.actionType})`}
+                          tone={r.actionType === 'New' ? 'emerald' : 'sky'}
+                        />
+                      )}
+                    </div>
+                    <p className="text-slate-700">
+                      {r.branchLabel} ·{' '}
+                      {r.roles.map((x) => STAFF_ROLE_LABELS[x]).join(' + ') || '—'}
+                    </p>
+                    {r.error && (
+                      <p className="inline-flex items-center gap-1 text-[#BE123C] font-semibold">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        {r.error}
+                      </p>
+                    )}
+                  </div>
+                ))}
               </div>
               <div className="px-4 py-3 bg-[#FAF9FC] border-t border-[#EFEBF5] flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-600">

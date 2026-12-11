@@ -202,6 +202,79 @@ export const admissionsService = {
     });
   },
 
+  async removeFollowUp(id: string, followUpId: string, actor: ActorContext) {
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        branch_id: string;
+        child_name: string;
+        status: string;
+        follow_up_date: string;
+        notes: string;
+        follow_ups: Array<{
+          id?: string;
+          date?: string;
+          createdAt?: string;
+          nextFollowUpDate?: string | null;
+          statusAfter?: string;
+          reason?: string;
+          notes?: string;
+        }>;
+      }>(
+        `SELECT branch_id, child_name, status, follow_up_date, notes, COALESCE(follow_ups, '[]'::jsonb) AS follow_ups
+         FROM enquiries WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      const row = existing.rows[0];
+      if (!row) throw new HttpError(404, 'Enquiry not found');
+      if (actor.role === 'branch_head' && row.branch_id !== actor.assignedBranchId) {
+        throw new HttpError(403, 'Branch Head can only update enquiries in their branch.');
+      }
+
+      const prevTimeline = Array.isArray(row.follow_ups) ? row.follow_ups : [];
+      const target = prevTimeline.find((entry) => entry?.id === followUpId);
+      if (!target) {
+        throw new HttpError(404, 'Follow-up update not found');
+      }
+
+      const remaining = prevTimeline.filter((entry) => entry?.id !== followUpId);
+      const sortedRemaining = [...remaining].sort((a, b) => {
+        const cmp = (b.date || '').localeCompare(a.date || '');
+        if (cmp !== 0) return cmp;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+      const latest = sortedRemaining[0];
+      const nextStatus = latest?.statusAfter || (row.status === 'Converted' ? 'Converted' : 'New');
+      const nextFollowUpDate = latest?.nextFollowUpDate || row.follow_up_date;
+      const nextNotes = latest ? clampStr(latest.notes || latest.reason || row.notes, 400) : '';
+
+      const res = await client.query(
+        `UPDATE enquiries
+         SET status = $1,
+             follow_up_date = $2,
+             notes = $3,
+             follow_ups = $4::jsonb
+         WHERE id = $5
+         RETURNING ${ENQUIRY_SELECT}`,
+        [nextStatus, nextFollowUpDate, nextNotes, JSON.stringify(remaining), id],
+      );
+      const enquiry = res.rows[0];
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Enquiry Follow-Up Deleted',
+          module: 'Admissions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: row.branch_id,
+          details: `Removed follow-up update (${target.date || 'undated'}: ${target.reason || 'entry'}) from ${row.child_name}.`,
+        },
+        client,
+      );
+
+      return {enquiry, auditLog};
+    });
+  },
+
   async remove(id: string, actor: ActorContext) {
     return withTransaction(async (client) => {
       const existing = await client.query<{branch_id: string; child_name: string}>(

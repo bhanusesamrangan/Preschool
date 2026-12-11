@@ -31,6 +31,7 @@ import {
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
+  TabMenuBar,
 } from '../../../shared/components/SharedUI';
 
 const EXP_CATEGORIES: ExpenseCategory[] = [
@@ -181,44 +182,34 @@ export const OperationsView: React.FC = () => {
         }
       />
 
-      <div className="flex items-center gap-1 p-1.5 rounded-2xl bg-[#F2EFF8] border border-[#E6E0F2] mb-6 overflow-x-auto max-w-full w-fit">
-        <button
-          type="button"
-          onClick={() => setTab('expenses')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'expenses'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Wallet className="w-4 h-4 text-[#C2410C]" />
-          <span>Expenses ({scopedExpenses.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('inventory')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'inventory'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Package className="w-4 h-4 text-[#6D28D9]" />
-          <span>School Store ({scopedInventory.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('staff')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'staff'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Briefcase className="w-4 h-4 text-[#047857]" />
-          <span>Staff Attendance ({scopedStaff.length})</span>
-        </button>
-      </div>
+      <TabMenuBar
+        className="mb-5"
+        activeKey={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            key: 'expenses',
+            label: 'Expenses',
+            count: scopedExpenses.length,
+            icon: Wallet,
+            activeTone: 'peach',
+          },
+          {
+            key: 'inventory',
+            label: 'School Store',
+            count: scopedInventory.length,
+            icon: Package,
+            activeTone: 'lavender',
+          },
+          {
+            key: 'staff',
+            label: 'Staff Attendance',
+            count: scopedStaff.length,
+            icon: Briefcase,
+            activeTone: 'emerald',
+          },
+        ]}
+      />
 
       {/* TAB 1: STAFF ATTENDANCE */}
       {tab === 'staff' && (
@@ -291,8 +282,9 @@ export const OperationsView: React.FC = () => {
 
       {/* TAB 2: BRANCH EXPENSES */}
       {tab === 'expenses' && (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -359,12 +351,16 @@ export const OperationsView: React.FC = () => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          <div className="md:hidden space-y-3">
             {scopedExpenses.map((exp) => (
-              <div key={exp.id} className="p-4 space-y-2.5">
+              <div
+                key={exp.id}
+                className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#FDE68A]"
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-bold text-slate-900">{exp.description}</p>
@@ -376,7 +372,7 @@ export const OperationsView: React.FC = () => {
                     {formatINR(exp.amount)}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F4F0F9]">
                   <StatusLabel
                     label={exp.approvalStatus}
                     tone={getToneForStatus(exp.approvalStatus)}
@@ -404,7 +400,7 @@ export const OperationsView: React.FC = () => {
               </div>
             ))}
           </div>
-        </div>
+        </>
       )}
 
       {/* TAB 3: SCHOOL STORE INVENTORY */}

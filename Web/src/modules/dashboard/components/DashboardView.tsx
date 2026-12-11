@@ -11,6 +11,8 @@ import {
 } from 'recharts';
 import {
   ArrowRight,
+  Bell,
+  BookOpenCheck,
   CalendarCheck2,
   CheckCircle2,
   Receipt,
@@ -28,10 +30,13 @@ import {
   formatShortDate,
   getDistinctClasses,
   getFeeStatus,
+  getGreeting,
+  getParentHonorific,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
   getToneForStatus,
+  KpiCard,
   PageHeader,
   primaryButtonClassName,
   secondaryButtonClassName,
@@ -46,6 +51,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 }) => {
   const {
     role,
+    profile,
     selectedBranchId,
     teacherScope,
     parentStudentId,
@@ -104,7 +110,13 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
       <div>
         <PageHeader
           eyebrow="Parent View"
-          title={`Welcome, ${child.parentName}`}
+          title={getGreeting(
+            parentStudentId === 'stu-01' ? profile?.displayName || child.parentName : child.parentName,
+            getParentHonorific(
+              parentStudentId === 'stu-01' ? profile?.displayName || child.parentName : child.parentName,
+              child,
+            ),
+          )}
           subtitle={`${child.name} · ${child.className} · ${child.divisionName} · ${getBranchName(child.branchId)}`}
           actions={
             <button
@@ -119,57 +131,42 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#86EFAC]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Attendance
-            </p>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <p className="text-xl font-bold tabular-nums text-slate-900">{attRate}%</p>
+          <KpiCard
+            tone="emerald"
+            icon={CalendarCheck2}
+            label="Attendance"
+            value={`${attRate}%`}
+            badge={
               <StatusLabel
                 label={childAtt[0]?.status || 'Present'}
                 tone={getToneForStatus(childAtt[0]?.status || 'Present')}
               />
-            </div>
-            <p className="mt-2 text-xs text-slate-500">
-              Last marked: {childAtt[0] ? formatShortDate(childAtt[0].date) : 'Today'}
-            </p>
-          </div>
+            }
+            subtitle={`Last marked: ${childAtt[0] ? formatShortDate(childAtt[0].date) : 'Today'}`}
+          />
 
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#FDE047]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Fee Balance
-            </p>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <p className="text-xl font-bold tabular-nums text-slate-900">
-                {formatINR(pendingDue)}
-              </p>
-              <StatusLabel label={feeStatus} tone={getToneForStatus(feeStatus)} />
-            </div>
-            <p className="mt-2 text-xs text-slate-500 tabular-nums">
-              Paid {formatINR(child.paidAmount)} out of {formatINR(netFee)}
-            </p>
-          </div>
+          <KpiCard
+            tone="amber"
+            icon={ReceiptIndianRupee}
+            label="Fee Balance"
+            value={formatINR(pendingDue)}
+            badge={<StatusLabel label={feeStatus} tone={getToneForStatus(feeStatus)} />}
+            subtitle={`Paid ${formatINR(child.paidAmount)} out of ${formatINR(netFee)}`}
+          />
 
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#C4B5FD]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              School Notices
-            </p>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <p className="text-xl font-bold tabular-nums text-slate-900">
-                {childCirculars.length}
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('diary')}
-                className="text-xs font-bold text-[#6D28D9] hover:underline whitespace-nowrap"
-              >
-                See all
-              </button>
-            </div>
-            <p className="mt-2 text-xs text-slate-500 truncate">
-              {childCirculars[0]?.title || 'No recent notices'}
-            </p>
-          </div>
+          <KpiCard
+            tone="lavender"
+            icon={Bell}
+            label="School Notices"
+            value={childCirculars.length}
+            badge={
+              <span className="text-xs font-bold text-[#6D28D9] whitespace-nowrap">
+                See all →
+              </span>
+            }
+            subtitle={childCirculars[0]?.title || 'No recent notices'}
+            onClick={() => onNavigate('diary')}
+          />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
@@ -285,8 +282,8 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
       <div>
         <PageHeader
           eyebrow="Teacher View"
-          title={`${teacherScope.className} · ${teacherScope.divisionName}`}
-          subtitle={`${teacherScope.teacherName} · ${getBranchName(teacherScope.branchId)} · ${formatShortDate(TODAY_ISO)}`}
+          title={getGreeting(profile?.displayName || teacherScope.teacherName, 'Teacher')}
+          subtitle={`${teacherScope.className} · ${teacherScope.divisionName} · ${getBranchName(teacherScope.branchId)} · ${formatShortDate(TODAY_ISO)}`}
           actions={
             <button
               type="button"
@@ -300,46 +297,34 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#C4B5FD]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              My Students
-            </p>
-            <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-              {classStudents.length}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              {teacherScope.className} — {teacherScope.divisionName}
-            </p>
-          </div>
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#86EFAC]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Present Today
-            </p>
-            <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-              {presentToday} / {classStudents.length}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              {classStudents.length
+          <KpiCard
+            tone="lavender"
+            icon={UsersRound}
+            label="My Students"
+            value={classStudents.length}
+            subtitle={`${teacherScope.className} — ${teacherScope.divisionName}`}
+            onClick={() => onNavigate('students')}
+          />
+          <KpiCard
+            tone="emerald"
+            icon={CalendarCheck2}
+            label="Present Today"
+            value={`${presentToday} / ${classStudents.length}`}
+            subtitle={`${
+              classStudents.length
                 ? Math.round((presentToday / classStudents.length) * 100)
-                : 0}
-              % present
-            </p>
-          </div>
-          <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#FDA4AF]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Daily Updates
-            </p>
-            <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-              {diaryEntries.filter((d) => d.className === teacherScope.className).length}
-            </p>
-            <button
-              type="button"
-              onClick={() => onNavigate('diary')}
-              className="mt-1 text-xs font-bold text-[#BE123C] hover:underline"
-            >
-              Write daily update or topic
-            </button>
-          </div>
+                : 0
+            }% present`}
+            onClick={() => onNavigate('attendance')}
+          />
+          <KpiCard
+            tone="rose"
+            icon={BookOpenCheck}
+            label="Daily Updates"
+            value={diaryEntries.filter((d) => d.className === teacherScope.className).length}
+            subtitle="Write daily update or topic →"
+            onClick={() => onNavigate('diary')}
+          />
         </div>
 
         <div className="luxury-card rounded-3xl overflow-hidden">
@@ -503,9 +488,10 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
               {role === 'super_admin'
                 ? 'School Summary & Approvals'
-                : 'School Overview'}
+                : getGreeting(profile?.displayName || 'Suresh Nair')}
             </h1>
             <p className="mt-1 text-xs sm:text-[13px] text-slate-600 font-medium">
+              {role === 'admin' ? 'School Overview · ' : ''}
               {getBranchName(selectedBranchId)} · Year 2026-27 ·{' '}
               {formatShortDate(TODAY_ISO)}
             </p>
@@ -534,78 +520,58 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 
       {/* Multicolor Pastel KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4 mb-6">
-        <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#FDA4AF]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Total Students</span>
-            <span className="w-8 h-8 rounded-xl bg-[#FFE4E8] text-[#BE123C] flex items-center justify-center">
-              <UsersRound className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {scopedStudents.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">In 5 classes (A &amp; B)</p>
-        </div>
+        <KpiCard
+          tone="rose"
+          icon={UsersRound}
+          label="Total Students"
+          value={scopedStudents.length}
+          subtitle="Active enrolled students"
+          onClick={() => onNavigate('students')}
+        />
 
-        <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#86EFAC]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Present Today</span>
-            <span className="w-8 h-8 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center">
-              <CalendarCheck2 className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">{attendancePct}%</p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {presentCount} of {scopedStudents.length} present
-          </p>
-        </div>
+        <KpiCard
+          tone="emerald"
+          icon={CalendarCheck2}
+          label="Present Today"
+          value={`${attendancePct}%`}
+          subtitle={`${presentCount} of ${scopedStudents.length} present`}
+          onClick={() => onNavigate('attendance')}
+        />
 
-        <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#FDE047]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Fees Received</span>
-            <span className="w-8 h-8 rounded-xl bg-[#FEF0C7] text-[#B45309] flex items-center justify-center">
-              <ReceiptIndianRupee className="w-4 h-4" />
+        <KpiCard
+          tone="amber"
+          icon={ReceiptIndianRupee}
+          label="Fees Received"
+          value={formatINR(monthlyCollected)}
+          subtitle={
+            <span className="text-[#B45309] font-semibold">
+              Balance due: {formatINR(pendingDues)}
             </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {formatINR(monthlyCollected)}
-          </p>
-          <p className="mt-1 text-xs text-[#B45309] tabular-nums font-semibold">
-            Balance due: {formatINR(pendingDues)}
-          </p>
-        </div>
+          }
+          onClick={() => onNavigate('fees')}
+        />
 
-        <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#C4B5FD]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Expenses</span>
-            <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
-              <Wallet className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {formatINR(monthlyExpenses)}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {role === 'super_admin'
+        <KpiCard
+          tone="lavender"
+          icon={Wallet}
+          label="Expenses"
+          value={formatINR(monthlyExpenses)}
+          subtitle={
+            role === 'super_admin'
               ? `Net balance: ${netSurplus >= 0 ? '+' : ''}${formatINR(netSurplus)}`
-              : `${pendingExpenses.length} waiting for approval`}
-          </p>
-        </div>
+              : `${pendingExpenses.length} waiting for approval`
+          }
+          onClick={() => onNavigate('operations')}
+        />
 
-        <div className="luxury-card luxury-card-hover rounded-3xl p-5 border-t-[3px] border-t-[#93C5FD]">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Enquiries</span>
-            <span className="w-8 h-8 rounded-xl bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center">
-              <UserPlus className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {scopedEnquiries.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {scopedEnquiries.filter((e) => e.status === 'Tour Scheduled').length} school visits booked
-          </p>
-        </div>
+        <KpiCard
+          tone="sky"
+          icon={UserPlus}
+          label="Enquiries"
+          value={scopedEnquiries.length}
+          subtitle={`${scopedEnquiries.filter((e) => e.status === 'Tour Scheduled').length} school visits booked`}
+          onClick={() => onNavigate('admissions')}
+        />
       </div>
 
       {/* Super Admin Approval Queue */}
@@ -861,7 +827,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           </table>
         </div>
 
-        <div className="md:hidden divide-y divide-[#F2EEF7]">
+        <div className="md:hidden p-3 space-y-3 bg-[#FAF8FF]/70">
           {branches.map((br) => {
             const brStudents = students.filter(
               (s) => s.branchId === br.id && s.status === 'Active',
@@ -874,7 +840,10 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
               0,
             );
             return (
-              <div key={br.id} className="p-4 space-y-2">
+              <div
+                key={br.id}
+                className="rounded-2xl bg-white border border-[#EAE6F0] border-t-[3px] border-t-[#FECDD6] shadow-sm p-4 space-y-2.5"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <p className="text-sm font-bold text-slate-900">{br.name}</p>
@@ -884,7 +853,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                   </div>
                   <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
                 </div>
-                <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
                   <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-2.5">
                     <span className="text-[#047857] font-semibold block">Fees Received</span>
                     <span className="tabular-nums font-bold text-slate-900">

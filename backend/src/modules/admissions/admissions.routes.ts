@@ -66,6 +66,24 @@ admissionsRouter.post(
 );
 
 admissionsRouter.delete(
+  '/enquiries/:id/follow-ups/:followUpId',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(
+        await admissionsService.removeFollowUp(
+          String(req.params.id),
+          String(req.params.followUpId),
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+admissionsRouter.delete(
   '/enquiries/:id',
   requireRoles('super_admin', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {

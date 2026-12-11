@@ -139,6 +139,15 @@
   background: linear-gradient(90deg, #FFF5F7 0%, #FAF8FF 50%, #F2FBF6 100%);
 }
 
+/* Preschool Vector Texture Canvas for Official Admission Form */
+.admission-form-surface {
+  background-color: #EDE9FE;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 22l2.5 5.5L32 30l-5.5 2.5L24 38l-2.5-5.5L16 30l5.5-2.5z' stroke='%23E11D48' stroke-opacity='0.26'/%3E%3Ccircle cx='122' cy='28' r='8' stroke='%23D97706' stroke-opacity='0.25'/%3E%3Ccircle cx='122' cy='28' r='2.5' fill='%23D97706' fill-opacity='0.25' stroke='none'/%3E%3Cpath d='M68 46l18-7-7 18-3.5-7.5z' stroke='%232563EB' stroke-opacity='0.26'/%3E%3Cpath d='M126 110c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z' stroke='%23059669' stroke-opacity='0.25'/%3E%3Crect x='22' y='104' width='18' height='18' rx='4' transform='rotate(-12 31 113)' stroke='%237C3AED' stroke-opacity='0.25'/%3E%3Cpath d='M72 134l4-7 4 7-4 2z' stroke='%23DB2777' stroke-opacity='0.25'/%3E%3Cpath d='M100 76c4-4 10-4 14 0s10 4 14 0' stroke='%237C3AED' stroke-opacity='0.26'/%3E%3Ccircle cx='52' cy='86' r='2.2' fill='%23059669' fill-opacity='0.28' stroke='none'/%3E%3Ccircle cx='144' cy='68' r='2.2' fill='%23E11D48' fill-opacity='0.26' stroke='none'/%3E%3Ccircle cx='90' cy='18' r='2.2' fill='%237C3AED' fill-opacity='0.26' stroke='none'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(135deg, rgba(221, 214, 254, 0.92) 0%, rgba(251, 207, 232, 0.88) 50%, rgba(167, 243, 208, 0.88) 100%);
+  background-size: 160px 160px, 100% 100%;
+}
+
 /* Safe area padding for standalone PWA bottom navigation */
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);

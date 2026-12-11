@@ -295,8 +295,9 @@ export const ClassesView: React.FC<{
           }
         />
       ) : (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -389,15 +390,19 @@ export const ClassesView: React.FC<{
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          <div className="md:hidden space-y-3">
             {filteredDivisions.map((div) => {
               const enrolled = countEnrolledStudents(div);
               const teacherNames = findAssignedTeachers(div);
               return (
-                <div key={div.id} className="p-4 space-y-2">
+                <div
+                  key={div.id}
+                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#DDD6FE]"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-sm font-bold text-slate-900">{div.className}</p>
@@ -413,7 +418,7 @@ export const ClassesView: React.FC<{
                   <p className="text-xs text-slate-600">
                     {getBranchName(div.branchId)} · {div.shift}
                   </p>
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F4F0F9]">
                     <p className="text-xs text-slate-500 truncate">
                       Teacher: {teacherNames || 'Assign from Staff & Roles'}
                     </p>
@@ -450,7 +455,7 @@ export const ClassesView: React.FC<{
               );
             })}
           </div>
-        </div>
+        </>
       )}
 
       {/* Add / Edit Class Modal (Division Optional; Teachers assigned via Staff menu) */}
@@ -500,11 +505,10 @@ export const ClassesView: React.FC<{
                     key={preset}
                     type="button"
                     onClick={() => setDClass(preset)}
-                    className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
-                      dClass.trim().toLowerCase() === preset.toLowerCase()
-                        ? 'bg-[#EDE9FE] border-[#C4B5FD] text-[#5B21B6]'
-                        : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
-                    }`}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${dClass.trim().toLowerCase() === preset.toLowerCase()
+                      ? 'bg-[#EDE9FE] border-[#C4B5FD] text-[#5B21B6]'
+                      : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
+                      }`}
                   >
                     {preset}
                   </button>
@@ -525,7 +529,7 @@ export const ClassesView: React.FC<{
             />
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {[
-                {value: '', label: 'No Division'},
+                { value: '', label: 'No Division' },
                 ...Array.from(
                   new Set([
                     ...DIVISION_NAMES,
@@ -533,17 +537,16 @@ export const ClassesView: React.FC<{
                       .filter((d) => d.branchId === dBranchId && d.divisionName)
                       .map((d) => d.divisionName),
                   ]),
-                ).map((name) => ({value: name, label: name})),
+                ).map((name) => ({ value: name, label: name })),
               ].map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
                   onClick={() => setDDivision(preset.value)}
-                  className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
-                    dDivision.trim() === preset.value
-                      ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
-                      : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
-                  }`}
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${dDivision.trim() === preset.value
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                    : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
+                    }`}
                 >
                   {preset.label}
                 </button>
@@ -594,11 +597,10 @@ export const ClassesView: React.FC<{
                         setDToTime(preset.to);
                         setTimeError('');
                       }}
-                      className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#EDE9FE] border-[#C4B5FD] text-[#5B21B6]'
-                          : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
-                      }`}
+                      className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${active
+                        ? 'bg-[#EDE9FE] border-[#C4B5FD] text-[#5B21B6]'
+                        : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
+                        }`}
                     >
                       {preset.label}
                     </button>

@@ -64,6 +64,66 @@ export const sessionsService = {
     });
   },
 
+  async update(id: string, input: z.infer<typeof createSessionSchema>, actor: ActorContext) {
+    const cleanName = clampStr(input.name, 32);
+
+    return withTransaction(async (client) => {
+      const existingRes = await client.query<{id: string; name: string}>(
+        'SELECT id, name FROM academic_sessions WHERE id = $1',
+        [id],
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new HttpError(404, 'Academic session not found.');
+      }
+
+      const dup = await client.query(
+        'SELECT id FROM academic_sessions WHERE LOWER(name) = LOWER($1) AND id <> $2',
+        [cleanName, id],
+      );
+      if (dup.rows[0]) {
+        throw new HttpError(409, `Academic session "${cleanName}" already exists.`);
+      }
+
+      if (input.isActive) {
+        await client.query('UPDATE academic_sessions SET is_active = FALSE WHERE id <> $1', [id]);
+      }
+
+      const res = await client.query(
+        `UPDATE academic_sessions
+         SET name = $1,
+             start_date = $2,
+             end_date = $3,
+             is_active = $4
+         WHERE id = $5
+         RETURNING id, owner_id AS "ownerId", name, start_date AS "startDate", end_date AS "endDate", is_active AS "isActive"`,
+        [cleanName, clampStr(input.startDate, 24), clampStr(input.endDate, 24), input.isActive, id],
+      );
+      const session = res.rows[0];
+
+      if (existing.name !== cleanName) {
+        await client.query('UPDATE branches SET academic_year = $1 WHERE academic_year = $2', [
+          cleanName,
+          existing.name,
+        ]);
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Academic Session Updated',
+          module: 'Academic Sessions',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Updated academic session ${session.name} (${session.startDate} to ${session.endDate}).`,
+        },
+        client,
+      );
+
+      return {session, auditLog};
+    });
+  },
+
   async activate(id: string, actor: ActorContext) {
     return withTransaction(async (client) => {
       const existing = await client.query<{id: string; name: string}>(

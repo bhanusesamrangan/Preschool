@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Building2, CalendarDays, CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Building2, CalendarDays, CheckCircle2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useERP } from '../../../shared/context/ERPContext';
-import { NavSection } from '../../../shared/types/erp';
+import { AcademicSession, NavSection } from '../../../shared/types/erp';
 import {
   EmptyState,
   FieldLabel,
@@ -28,6 +28,7 @@ export const AcademicSessionsView: React.FC<{
     branches,
     hasRole,
     addAcademicSession,
+    updateAcademicSession,
     activateAcademicSession,
     deleteAcademicSession,
   } = useERP();
@@ -35,6 +36,7 @@ export const AcademicSessionsView: React.FC<{
   const canManage = hasRole('super_admin') || hasRole('admin');
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingSession, setEditingSession] = useState<AcademicSession | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -44,18 +46,46 @@ export const AcademicSessionsView: React.FC<{
     isActive: true,
   });
 
+  const openCreateModal = () => {
+    setEditingSession(null);
+    setForm({
+      name: '2027-28',
+      startDate: '2027-04-01',
+      endDate: '2028-03-31',
+      isActive: true,
+    });
+    setModalOpen(true);
+  };
+
+  const openEditModal = (session: AcademicSession) => {
+    setEditingSession(session);
+    setForm({
+      name: session.name,
+      startDate: session.startDate,
+      endDate: session.endDate,
+      isActive: session.isActive,
+    });
+    setModalOpen(true);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim() || !form.startDate || !form.endDate || submitting) return;
     setSubmitting(true);
     try {
-      await addAcademicSession({
+      const payload = {
         name: form.name.trim(),
         startDate: form.startDate,
         endDate: form.endDate,
         isActive: form.isActive,
-      });
+      };
+      if (editingSession) {
+        await updateAcademicSession(editingSession.id, payload);
+      } else {
+        await addAcademicSession(payload);
+      }
       setModalOpen(false);
+      setEditingSession(null);
     } finally {
       setSubmitting(false);
     }
@@ -102,7 +132,7 @@ export const AcademicSessionsView: React.FC<{
             {canManage && (
               <button
                 type="button"
-                onClick={() => setModalOpen(true)}
+                onClick={openCreateModal}
                 className={primaryButtonClassName}
               >
                 <Plus className="w-4 h-4" />
@@ -125,7 +155,7 @@ export const AcademicSessionsView: React.FC<{
           action={
             <button
               type="button"
-              onClick={() => setModalOpen(true)}
+              onClick={openCreateModal}
               className={primaryButtonClassName}
             >
               <Plus className="w-4 h-4" />
@@ -134,7 +164,7 @@ export const AcademicSessionsView: React.FC<{
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {academicSessions.map((session, idx) => {
             const linkedBranches = branches.filter(
               (b) => b.academicYear === session.name,
@@ -142,101 +172,101 @@ export const AcademicSessionsView: React.FC<{
             return (
               <div
                 key={session.id}
-                className={`luxury-card luxury-card-hover rounded-3xl border-t-[3px] ${SESSION_ACCENTS[idx % SESSION_ACCENTS.length]} p-5 flex flex-col justify-between gap-4`}
+                className={`luxury-card luxury-card-hover rounded-3xl border-t-[3px] ${SESSION_ACCENTS[idx % SESSION_ACCENTS.length]} p-5 flex flex-col justify-between gap-4 transition-all`}
               >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-9 h-9 rounded-2xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                <div className="space-y-3.5">
+                  {/* Top Row */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-full bg-[#EDE9FE] border border-[#DDD6FE] text-[#6D28D9] flex items-center justify-center shrink-0">
                         <CalendarDays className="w-4 h-4" />
                       </span>
-                      <div>
-                        <p className="text-sm font-bold text-slate-900">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-bold text-slate-900 truncate">
                           {session.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 font-medium truncate">
+                          {formatDate(session.startDate)} – {formatDate(session.endDate)}
                         </p>
-                        <p className="text-xs text-slate-500">School Year</p>
                       </div>
                     </div>
                     <StatusLabel
-                      label={session.isActive ? 'Current Active' : 'Inactive'}
+                      label={session.isActive ? 'Active' : 'Inactive'}
                       tone={session.isActive ? 'emerald' : 'slate'}
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9FC] rounded-2xl p-3 border border-[#EFEBF5]">
-                    <div>
-                      <p className="text-[11px] font-semibold text-slate-400">
-                        Starts On
-                      </p>
-                      <p className="text-xs font-semibold text-slate-700 mt-0.5">
-                        {formatDate(session.startDate)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] font-semibold text-slate-400">
-                        Ends On
-                      </p>
-                      <p className="text-xs font-semibold text-slate-700 mt-0.5">
-                        {formatDate(session.endDate)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <p className="text-xs text-slate-500 flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-[#C2410C]" />
-                    <span>
-                      Linked Branches:{' '}
-                      <span className="font-semibold text-slate-800">
-                        {linkedBranches}
+                  {/* Clean Metadata Line */}
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-[#C2410C]" />
+                      <span>
+                        <strong className="text-slate-900">{linkedBranches}</strong>{' '}
+                        {linkedBranches === 1 ? 'branch' : 'branches'} linked
                       </span>
                     </span>
-                  </p>
+                    <span className="text-[11px] font-medium text-slate-400">
+                      {session.isActive ? 'Default School Year' : 'Standby Year'}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="pt-3 border-t border-[#EFEBF5] flex items-center justify-between gap-2">
+                {/* Quiet Balanced Footer */}
+                <div className="pt-3 border-t border-[#F2EEF7] flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2">
                     {session.isActive ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857]">
-                        <CheckCircle2 className="w-4 h-4" />
-                        Active for school setup
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#047857]">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Active Year</span>
                       </span>
                     ) : (
                       <button
                         type="button"
                         disabled={activatingId === session.id}
                         onClick={() => handleActivate(session.id)}
-                        className={secondaryButtonClassName}
+                        className="min-h-[32px] px-3 py-1 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9] font-semibold hover:bg-[#EDE9FE] transition-colors"
                       >
                         {activatingId === session.id ? 'Switching...' : 'Set Active'}
                       </button>
                     )}
+                  </div>
 
+                  <div className="inline-flex items-center gap-1.5">
                     {canManage && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(session)}
+                          aria-label={`Edit ${session.name}`}
+                          className="h-7 w-7 rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] text-[#6D28D9] hover:bg-[#EDE9FE] inline-flex items-center justify-center transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`Delete academic session "${session.name}"?`)) {
+                              deleteAcademicSession(session.id);
+                            }
+                          }}
+                          aria-label={`Delete ${session.name}`}
+                          className="h-7 w-7 rounded-xl border border-[#EFEBF5] bg-white text-slate-400 hover:border-[#FECDD6] hover:bg-[#FFF1F3] hover:text-[#BE123C] inline-flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    {onNavigate && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete academic session "${session.name}"?`)) {
-                            deleteAcademicSession(session.id);
-                          }
-                        }}
-                        aria-label={`Delete ${session.name}`}
-                        className="min-h-[38px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] hover:bg-[#FFE4E8]"
+                        onClick={() => onNavigate('branches')}
+                        className="ml-1 inline-flex items-center gap-1 font-semibold text-[#C2410C] hover:text-[#9A3412]"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <span>Branches</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
-
-                  {onNavigate && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('branches')}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#BE123C] hover:underline"
-                    >
-                      <span>Create Branch</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                 </div>
               </div>
             );
@@ -246,8 +276,11 @@ export const AcademicSessionsView: React.FC<{
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Add Academic Session"
+        onClose={() => {
+          setModalOpen(false);
+          setEditingSession(null);
+        }}
+        title={editingSession ? `Edit Academic Session · ${editingSession.name}` : 'Add Academic Session'}
         subtitle="Example: 2027-28 (April to March)"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -301,7 +334,10 @@ export const AcademicSessionsView: React.FC<{
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setModalOpen(false);
+                setEditingSession(null);
+              }}
               className={secondaryButtonClassName}
             >
               Cancel
@@ -311,7 +347,7 @@ export const AcademicSessionsView: React.FC<{
               disabled={submitting}
               className={primaryButtonClassName}
             >
-              {submitting ? 'Saving...' : 'Save Session'}
+              {submitting ? 'Saving...' : editingSession ? 'Save Changes' : 'Save Session'}
             </button>
           </div>
         </form>

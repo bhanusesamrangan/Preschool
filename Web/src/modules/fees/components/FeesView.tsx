@@ -2,10 +2,12 @@ import React, {useMemo, useState} from 'react';
 import {
   AlertTriangle,
   Ban,
+  CheckCircle2,
   IndianRupee,
   Printer,
   Receipt,
   Settings2,
+  Wallet,
 } from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {
@@ -29,12 +31,14 @@ import {
   FieldLabel,
   getToneForStatus,
   inputClassName,
+  KpiCard,
   Modal,
   PageHeader,
   PastelSelect,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
+  TabMenuBar,
 } from '../../../shared/components/SharedUI';
 
 const PAYMENT_MODES: PaymentMode[] = ['UPI', 'Bank Transfer', 'Cash', 'Cheque'];
@@ -76,105 +80,6 @@ export const FeesView: React.FC = () => {
   );
   const [payRemarks, setPayRemarks] = useState('');
 
-  if (role === 'parent') {
-    const child = students.find((s) => s.id === parentStudentId) || students[0];
-    if (!child) return null;
-    const netFee = Math.max(0, child.annualFee - child.discountAmount);
-    const pendingDue = Math.max(0, netFee - child.paidAmount);
-    const status = getFeeStatus(
-      child.annualFee,
-      child.discountAmount,
-      child.paidAmount,
-      child.dueDate,
-    );
-    const childTxs = transactions.filter(
-      (t) => t.studentId === child.id && t.status !== 'Cancelled',
-    );
-
-    return (
-      <div>
-        <PageHeader
-          eyebrow="School Fees"
-          title="Fee Details & Receipts"
-          subtitle={`${child.name} · ${child.className} · ${child.divisionName} · ${getBranchName(child.branchId)}`}
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#C4B5FD]">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Total Yearly Fee
-            </span>
-            <p className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
-              {formatINR(netFee)}
-            </p>
-            {child.discountAmount > 0 && (
-              <p className="mt-1 text-xs text-[#6D28D9] font-semibold tabular-nums">
-                Includes {formatINR(child.discountAmount)} discount
-              </p>
-            )}
-          </div>
-          <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#86EFAC]">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Total Paid
-            </span>
-            <p className="mt-1.5 text-xl font-bold tabular-nums text-[#047857]">
-              {formatINR(child.paidAmount)}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">{childTxs.length} paid receipts</p>
-          </div>
-          <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#FDE047]">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Balance Due
-              </span>
-              <StatusLabel label={status} tone={getToneForStatus(status)} />
-            </div>
-            <p className="mt-1.5 text-xl font-bold tabular-nums text-slate-900">
-              {formatINR(pendingDue)}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">Due date: {formatShortDate(child.dueDate)}</p>
-          </div>
-        </div>
-
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#EFEBF5] pastel-table-head">
-            <h2 className="text-sm font-bold text-slate-900">Paid Receipts</h2>
-          </div>
-          <div className="divide-y divide-[#F2EEF7]">
-            {childTxs.map((tx) => (
-              <div
-                key={tx.id}
-                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{tx.receiptNo}</p>
-                  <p className="text-xs text-slate-500">
-                    {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
-                  </p>
-                </div>
-                <div className="flex items-center justify-between sm:justify-end gap-3">
-                  <span className="text-sm font-bold tabular-nums text-slate-900">
-                    {formatINR(tx.amount)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setReceiptTx(tx)}
-                    className={secondaryButtonClassName}
-                  >
-                    <Printer className="w-4 h-4 text-[#BE123C]" />
-                    <span>Receipt</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
-      </div>
-    );
-  }
-
   const scopedStudents = useMemo(
     () =>
       students.filter(
@@ -205,6 +110,19 @@ export const FeesView: React.FC = () => {
     [feeStructures, effectiveBranch],
   );
 
+  const defDivisionOptions = useMemo(() => {
+    const names = new Set<string>(DIVISION_NAMES);
+    divisions.forEach((d) => {
+      if (effectiveBranch === 'ALL' || d.branchId === effectiveBranch) {
+        if (d.divisionName?.trim()) names.add(d.divisionName.trim());
+      }
+    });
+    scopedStudents.forEach((s) => {
+      if (s.divisionName?.trim()) names.add(s.divisionName.trim());
+    });
+    return Array.from(names);
+  }, [divisions, scopedStudents, effectiveBranch]);
+
   const defaulters = useMemo(() => {
     return scopedStudents
       .map((s) => {
@@ -222,6 +140,140 @@ export const FeesView: React.FC = () => {
       })
       .sort((a, b) => b.overdueDays - a.overdueDays);
   }, [scopedStudents, defClass, defDiv, minOverdueDays]);
+
+  if (role === 'parent') {
+    const child = students.find((s) => s.id === parentStudentId) || students[0];
+    if (!child) return null;
+    const netFee = Math.max(0, child.annualFee - child.discountAmount);
+    const pendingDue = Math.max(0, netFee - child.paidAmount);
+    const status = getFeeStatus(
+      child.annualFee,
+      child.discountAmount,
+      child.paidAmount,
+      child.dueDate,
+    );
+    const childTxs = transactions.filter(
+      (t) => t.studentId === child.id && t.status !== 'Cancelled',
+    );
+
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          eyebrow="School Fees"
+          title="Fee Details & Receipts"
+          subtitle={`${child.name} · ${child.className} · ${child.divisionName} · ${getBranchName(child.branchId)}`}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <KpiCard
+            tone="lavender"
+            icon={Receipt}
+            label="Total Yearly Fee"
+            value={formatINR(netFee)}
+            subtitle={
+              child.discountAmount > 0 ? (
+                <span className="text-[#6D28D9] font-semibold">
+                  Includes {formatINR(child.discountAmount)} discount
+                </span>
+              ) : (
+                'Net yearly payable'
+              )
+            }
+          />
+          <KpiCard
+            tone="emerald"
+            icon={CheckCircle2}
+            label="Total Paid"
+            value={formatINR(child.paidAmount)}
+            subtitle={`${childTxs.length} paid receipts`}
+          />
+          <KpiCard
+            tone="amber"
+            icon={Wallet}
+            label="Balance Due"
+            value={formatINR(pendingDue)}
+            badge={<StatusLabel label={status} tone={getToneForStatus(status)} />}
+            subtitle={`Due date: ${formatShortDate(child.dueDate)}`}
+          />
+        </div>
+
+        {childTxs.length === 0 ? (
+          <EmptyState
+            icon={Receipt}
+            title="No fee receipts recorded yet"
+            description="Once a school fee payment is collected, your official digital receipts will appear here."
+          />
+        ) : (
+          <>
+            <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#EFEBF5] pastel-table-head">
+                <h2 className="text-sm font-bold text-slate-900">Paid Receipts</h2>
+              </div>
+              <div className="divide-y divide-[#F2EEF7]">
+                {childTxs.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="px-5 py-4 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{tx.receiptNo}</p>
+                      <p className="text-xs text-slate-500">
+                        {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-end gap-3">
+                      <span className="text-sm font-bold tabular-nums text-slate-900">
+                        {formatINR(tx.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReceiptTx(tx)}
+                        className={secondaryButtonClassName}
+                      >
+                        <Printer className="w-4 h-4 text-[#BE123C]" />
+                        <span>Receipt</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="md:hidden space-y-3">
+              {childTxs.map((tx) => (
+                <div
+                  key={tx.id}
+                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#A7F3D0]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{tx.receiptNo}</p>
+                      <p className="text-xs text-slate-500">
+                        {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
+                      </p>
+                    </div>
+                    <span className="text-sm font-bold tabular-nums text-slate-900">
+                      {formatINR(tx.amount)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptTx(tx)}
+                    className={`w-full ${secondaryButtonClassName}`}
+                  >
+                    <Printer className="w-4 h-4 text-[#BE123C]" />
+                    <span>View Receipt</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
+      </div>
+    );
+  }
 
   const openCollectForStudent = (studentId: string) => {
     const stu = students.find((s) => s.id === studentId) || scopedStudents[0];
@@ -268,7 +320,7 @@ export const FeesView: React.FC = () => {
     : 0;
 
   return (
-    <div>
+    <div className="space-y-5">
       <PageHeader
         eyebrow="Fees & Receipts"
         title="Fees, Receipts & Class Rates"
@@ -285,50 +337,47 @@ export const FeesView: React.FC = () => {
         }
       />
 
-      {/* Pastel Tabs */}
-      <div className="flex items-center gap-1 p-1.5 rounded-2xl bg-[#F2EFF8] border border-[#E6E0F2] mb-6 overflow-x-auto max-w-full w-fit">
-        <button
-          type="button"
-          onClick={() => setTab('collection')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'collection'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Receipt className="w-4 h-4 text-[#047857]" />
-          <span>Receipts ({scopedTransactions.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('defaulters')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'defaulters'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <AlertTriangle className="w-4 h-4 text-[#B45309]" />
-          <span>Due Fees ({defaulters.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('structure')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'structure'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Settings2 className="w-4 h-4 text-[#6D28D9]" />
-          <span>Class Fee Rates</span>
-        </button>
-      </div>
+      {/* Menu Bar Tabs */}
+      <TabMenuBar
+        className="mb-5"
+        activeKey={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            key: 'collection',
+            label: 'Receipts',
+            count: scopedTransactions.length,
+            icon: Receipt,
+            activeTone: 'emerald',
+          },
+          {
+            key: 'defaulters',
+            label: 'Due Fees',
+            count: defaulters.length,
+            icon: AlertTriangle,
+            activeTone: 'amber',
+          },
+          {
+            key: 'structure',
+            label: 'Class Fee Rates',
+            icon: Settings2,
+            activeTone: 'lavender',
+          },
+        ]}
+      />
 
       {/* TAB 1: RECEIPTS */}
       {tab === 'collection' && (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden md:block overflow-x-auto">
+        scopedTransactions.length === 0 ? (
+          <EmptyState
+            icon={Receipt}
+            title="No fee receipts recorded"
+            description="Collect a fee payment using the button above to generate a numbered official receipt."
+          />
+        ) : (
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -401,14 +450,18 @@ export const FeesView: React.FC = () => {
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          <div className="md:hidden space-y-3">
             {scopedTransactions.map((tx) => {
               const stu = students.find((s) => s.id === tx.studentId);
               return (
-                <div key={tx.id} className="p-4 space-y-2.5">
+                <div
+                  key={tx.id}
+                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#BFDBFE]"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-sm font-bold text-slate-900">{stu?.name || 'Student'}</p>
@@ -426,7 +479,7 @@ export const FeesView: React.FC = () => {
                       {formatINR(tx.amount)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-2 border-t border-[#F4F0F9]">
                     <button
                       type="button"
                       onClick={() => setReceiptTx(tx)}
@@ -450,7 +503,8 @@ export const FeesView: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </>
+        )
       )}
 
       {/* TAB 2: OVERDUE DEFAULTERS */}
@@ -476,7 +530,7 @@ export const FeesView: React.FC = () => {
               onChange={setDefDiv}
               options={[
                 {value: 'ALL', label: 'All Divisions'},
-                ...DIVISION_NAMES.map((div) => ({value: div, label: div})),
+                ...defDivisionOptions.map((div) => ({value: div, label: div})),
               ]}
             />
 
@@ -499,8 +553,9 @@ export const FeesView: React.FC = () => {
               description="All students in this selection are up to date on fee payments."
             />
           ) : (
-            <div className="luxury-card rounded-3xl overflow-hidden">
-              <div className="hidden md:block overflow-x-auto">
+            <>
+              <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+                <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -544,12 +599,16 @@ export const FeesView: React.FC = () => {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               </div>
 
-              <div className="md:hidden divide-y divide-[#F2EEF7]">
+              <div className="md:hidden space-y-3">
                 {defaulters.map((stu) => (
-                  <div key={stu.id} className="p-4 space-y-2.5">
+                  <div
+                    key={stu.id}
+                    className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#FECDD6]"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-bold text-slate-900">{stu.name}</p>
@@ -562,7 +621,7 @@ export const FeesView: React.FC = () => {
                         tone={stu.overdueDays > 0 ? 'rose' : 'amber'}
                       />
                     </div>
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex items-center justify-between pt-2 border-t border-[#F4F0F9]">
                       <span className="tabular-nums text-sm font-bold text-[#BE123C]">
                         {formatINR(stu.balance)}
                       </span>
@@ -577,15 +636,23 @@ export const FeesView: React.FC = () => {
                   </div>
                 ))}
               </div>
-            </div>
+            </>
           )}
         </div>
       )}
 
       {/* TAB 3: CLASS-WISE FEE STRUCTURE */}
       {tab === 'structure' && (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="hidden lg:block overflow-x-auto">
+        scopedStructures.length === 0 ? (
+          <EmptyState
+            icon={Settings2}
+            title="No class fee rates configured"
+            description="Configure class-wise fee structures under School Setup → Fee Management."
+          />
+        ) : (
+        <>
+          <div className="hidden lg:block luxury-card rounded-3xl overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -643,14 +710,18 @@ export const FeesView: React.FC = () => {
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          <div className="lg:hidden divide-y divide-[#F2EEF7]">
+          <div className="lg:hidden space-y-3">
             {scopedStructures.map((fs) => {
               const total = getStructureTotal(fs, activeFeeHeads);
               return (
-                <div key={fs.id} className="p-4 space-y-3">
+                <div
+                  key={fs.id}
+                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-3 border-t-[3px] border-t-[#DDD6FE]"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="text-sm font-bold text-slate-900">{fs.className}</p>
@@ -693,7 +764,8 @@ export const FeesView: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </>
+        )
       )}
 
       {/* Collect Fee Modal */}

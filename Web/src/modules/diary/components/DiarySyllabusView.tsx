@@ -25,6 +25,7 @@ import {
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
+  TabMenuBar,
 } from '../../../shared/components/SharedUI';
 
 const MOODS: MoodOption[] = ['Cheerful', 'Calm', 'Curious', 'Sleepy', 'Needs Comfort'];
@@ -280,44 +281,32 @@ export const DiarySyllabusView: React.FC = () => {
         }
       />
 
-      <div className="flex items-center gap-1 p-1.5 rounded-2xl bg-[#F2EFF8] border border-[#E6E0F2] mb-6 overflow-x-auto max-w-full w-fit">
-        <button
-          type="button"
-          onClick={() => setTab('diary')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'diary'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <BookOpenCheck className="w-4 h-4 text-[#BE123C]" />
-          <span>Daily Diary</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('syllabus')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'syllabus'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <CheckSquare className="w-4 h-4 text-[#047857]" />
-          <span>Class Syllabus</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('circulars')}
-          className={`min-h-[36px] px-4 py-1.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all ${
-            tab === 'circulars'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Megaphone className="w-4 h-4 text-[#C2410C]" />
-          <span>Notices ({visibleCirculars.length})</span>
-        </button>
-      </div>
+      <TabMenuBar
+        className="mb-5"
+        activeKey={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            key: 'diary',
+            label: 'Daily Diary',
+            icon: BookOpenCheck,
+            activeTone: 'rose',
+          },
+          {
+            key: 'syllabus',
+            label: 'Class Syllabus',
+            icon: CheckSquare,
+            activeTone: 'emerald',
+          },
+          {
+            key: 'circulars',
+            label: 'Notices',
+            count: visibleCirculars.length,
+            icon: Megaphone,
+            activeTone: 'peach',
+          },
+        ]}
+      />
 
       {tab === 'diary' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -646,7 +635,7 @@ export const DiarySyllabusView: React.FC = () => {
               value={dNote}
               onChange={(e) => setDNote(e.target.value)}
               placeholder="Write about today's play, rhymes, drawing, or outdoor games..."
-              className="w-full rounded-2xl border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
+              className="w-full rounded-lg border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
             />
           </div>
 
@@ -748,7 +737,7 @@ export const DiarySyllabusView: React.FC = () => {
               value={cBody}
               onChange={(e) => setCBody(e.target.value)}
               placeholder="Write the full message for parents and staff..."
-              className="w-full rounded-2xl border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
+              className="w-full rounded-lg border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
             />
           </div>
 

@@ -54,6 +54,19 @@ branchesRouter.patch(
   },
 );
 
+branchesRouter.patch(
+  '/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createBranchSchema.parse(req.body);
+      res.json(await branchesService.updateBranch(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 branchesRouter.delete(
   '/:id',
   requireRoles('super_admin', 'admin'),

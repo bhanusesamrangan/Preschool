@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Baby,
@@ -10,8 +10,9 @@ import {
   Save,
   Search,
   Trash2,
+  Wallet,
 } from 'lucide-react';
-import {useERP} from '../../../shared/context/ERPContext';
+import { useERP } from '../../../shared/context/ERPContext';
 import {
   DaycareBillingType,
   DaycareChild,
@@ -30,6 +31,7 @@ import {
   getPastelAvatarClass,
   getToneForStatus,
   inputClassName,
+  KpiCard,
   Modal,
   PageHeader,
   PastelSelect,
@@ -74,14 +76,14 @@ function formatMonthLabel(ym: string): string {
   const [year, month] = ym.split('-').map(Number);
   const d = new Date(year, (month || 1) - 1, 1);
   if (Number.isNaN(d.getTime())) return ym;
-  return d.toLocaleDateString('en-IN', {month: 'long', year: 'numeric'});
+  return d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 }
 
 export const DaycareView: React.FC<{
   selectedChildId?: string | null;
   onEditChild?: (childId: string) => void;
   onCloseEdit?: () => void;
-}> = ({selectedChildId, onEditChild, onCloseEdit}) => {
+}> = ({ selectedChildId, onEditChild, onCloseEdit }) => {
   const {
     role,
     selectedBranchId,
@@ -204,7 +206,7 @@ export const DaycareView: React.FC<{
       onEditChild(child.id);
     } else {
       setLocalEditingChildId(child.id);
-      window.scrollTo({top: 0, behavior: 'smooth'});
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -430,13 +432,12 @@ export const DaycareView: React.FC<{
                   key={st}
                   type="button"
                   onClick={() => setEStatus(st)}
-                  className={`min-h-[38px] px-4 py-1.5 rounded-2xl border text-xs font-semibold transition-all ${
-                    eStatus === st
-                      ? st === 'Active'
-                        ? 'bg-[#D1FAE5] border-[#6EE7B7] text-[#047857] shadow-2xs'
-                        : 'bg-[#FFE4E8] border-[#FDA4AF] text-[#BE123C] shadow-2xs'
-                      : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
-                  }`}
+                  className={`min-h-[38px] px-4 py-1.5 rounded-2xl border text-xs font-semibold transition-all ${eStatus === st
+                    ? st === 'Active'
+                      ? 'bg-[#D1FAE5] border-[#6EE7B7] text-[#047857] shadow-2xs'
+                      : 'bg-[#FFE4E8] border-[#FDA4AF] text-[#BE123C] shadow-2xs'
+                    : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
+                    }`}
                 >
                   {st}
                 </button>
@@ -487,7 +488,7 @@ export const DaycareView: React.FC<{
                     disabled={role === 'branch_head'}
                     value={role === 'branch_head' ? branchHeadBranchId : eBranch}
                     onChange={setEBranch}
-                    options={daycareBranches.map((b) => ({value: b.id, label: b.name}))}
+                    options={daycareBranches.map((b) => ({ value: b.id, label: b.name }))}
                   />
                 </div>
                 <div>
@@ -604,11 +605,10 @@ export const DaycareView: React.FC<{
                       key={typeKey}
                       type="button"
                       onClick={() => setEBillingType(typeKey)}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-semibold transition-all ${
-                        eBillingType === typeKey
-                          ? 'bg-[#047857] border-[#047857] text-white'
-                          : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-700'
-                      }`}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-semibold transition-all ${eBillingType === typeKey
+                        ? 'bg-[#047857] border-[#047857] text-white'
+                        : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-700'
+                        }`}
                     >
                       {label}
                     </button>
@@ -797,7 +797,7 @@ export const DaycareView: React.FC<{
               onClick={() => {
                 const defaultBr =
                   activeBranchFilter !== 'ALL' &&
-                  daycareBranches.some((b) => b.id === activeBranchFilter)
+                    daycareBranches.some((b) => b.id === activeBranchFilter)
                     ? activeBranchFilter
                     : daycareBranches[0]?.id || 'br-main';
                 setABranch(defaultBr);
@@ -812,50 +812,48 @@ export const DaycareView: React.FC<{
         }
       />
 
-      {/* Quiet Unified Summary Bar */}
-      <div className="luxury-card rounded-3xl px-5 py-4 grid grid-cols-2 lg:grid-cols-4 gap-4 divide-y sm:divide-y-0 lg:divide-x divide-[#EFEBF5]">
-        <div className="pt-1 sm:pt-0">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Enrolled
-          </p>
-          <p className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
-            {activeCount} Active
-          </p>
-          <p className="text-xs text-slate-500">{inactiveCount} inactive</p>
-        </div>
+      {/* Daycare KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <KpiCard
+          tone="lavender"
+          icon={Baby}
+          label="Enrolled"
+          value={`${activeCount} Active`}
+          subtitle={`${inactiveCount} inactive`}
+          compact
+        />
 
-        <div className="pt-3 sm:pt-0 lg:pl-5">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Monthly Status
-          </p>
-          <p className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
-            {overdueCount + dueCount} Unpaid
-          </p>
-          <p className="text-xs text-slate-500">
-            <span className="text-[#BE123C] font-medium">{overdueCount} overdue</span> ·{' '}
-            <span className="text-[#B45309] font-medium">{dueCount} due</span>
-          </p>
-        </div>
+        <KpiCard
+          tone="amber"
+          icon={Clock}
+          label="Monthly Status"
+          value={`${overdueCount + dueCount} Unpaid`}
+          subtitle={
+            <span>
+              <span className="text-[#BE123C] font-semibold">{overdueCount} overdue</span> ·{' '}
+              <span className="text-[#B45309] font-semibold">{dueCount} due</span>
+            </span>
+          }
+          compact
+        />
 
-        <div className="pt-3 lg:pt-0 lg:pl-5">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Balance Pending
-          </p>
-          <p className="mt-0.5 text-lg font-bold tabular-nums text-[#BE123C]">
-            {formatINR(pendingAmount)}
-          </p>
-          <p className="text-xs text-slate-500">December 2026</p>
-        </div>
+        <KpiCard
+          tone="rose"
+          icon={Wallet}
+          label="Balance Pending"
+          value={formatINR(pendingAmount)}
+          subtitle="December 2026"
+          compact
+        />
 
-        <div className="pt-3 lg:pt-0 lg:pl-5">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Fees Collected
-          </p>
-          <p className="mt-0.5 text-lg font-bold tabular-nums text-[#047857]">
-            {formatINR(collectedAmount)}
-          </p>
-          <p className="text-xs text-slate-500">{daycarePayments.length} receipts</p>
-        </div>
+        <KpiCard
+          tone="emerald"
+          icon={ReceiptIndianRupee}
+          label="Fees Collected"
+          value={formatINR(collectedAmount)}
+          subtitle={`${daycarePayments.length} receipts`}
+          compact
+        />
       </div>
 
       {/* Clean Search & Filter Bar */}
@@ -876,8 +874,8 @@ export const DaycareView: React.FC<{
             value={activeBranchFilter}
             onChange={setBranchFilter}
             options={[
-              {value: 'ALL', label: 'All Daycare Branches'},
-              ...daycareBranches.map((b) => ({value: b.id, label: b.name})),
+              { value: 'ALL', label: 'All Daycare Branches' },
+              ...daycareBranches.map((b) => ({ value: b.id, label: b.name })),
             ]}
           />
         )}
@@ -887,11 +885,11 @@ export const DaycareView: React.FC<{
           value={statusFilter}
           onChange={(v) => setStatusFilter(v as 'ALL' | MonthlyFeeStatus | 'Inactive')}
           options={[
-            {value: 'ALL', label: `All Children (${branchChildren.length})`},
-            {value: 'Overdue', label: `Overdue Fees (${overdueCount})`},
-            {value: 'Due', label: `Due Fees (${dueCount})`},
-            {value: 'Paid', label: `Paid (${paidCount})`},
-            {value: 'Inactive', label: `Inactive (${inactiveCount})`},
+            { value: 'ALL', label: `All Children (${branchChildren.length})` },
+            { value: 'Overdue', label: `Overdue Fees (${overdueCount})` },
+            { value: 'Due', label: `Due Fees (${dueCount})` },
+            { value: 'Paid', label: `Paid (${paidCount})` },
+            { value: 'Inactive', label: `Inactive (${inactiveCount})` },
           ]}
         />
       </div>
@@ -914,9 +912,10 @@ export const DaycareView: React.FC<{
           }
         />
       ) : (
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
+        <>
+          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+            {/* Desktop Table */}
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
@@ -940,9 +939,8 @@ export const DaycareView: React.FC<{
                     <tr
                       key={child.id}
                       onClick={() => openEditPage(child)}
-                      className={`hover:bg-[#FAF8FF] cursor-pointer transition-colors ${
-                        child.status === 'Inactive' ? 'opacity-65' : ''
-                      }`}
+                      className={`hover:bg-[#FAF8FF] cursor-pointer transition-colors ${child.status === 'Inactive' ? 'opacity-65' : ''
+                        }`}
                     >
                       <td className="py-3.5 px-5">
                         <div className="flex items-center gap-3">
@@ -1048,11 +1046,12 @@ export const DaycareView: React.FC<{
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
-          {/* Mobile Clean List */}
-          <div className="md:hidden divide-y divide-[#F2EEF7]">
+          {/* Mobile Daycare Cards */}
+          <div className="md:hidden space-y-3">
             {visibleChildren.map((child) => {
               const monthlyStatus = getDaycareMonthlyStatus(child);
               const balanceDue = Math.max(0, child.totalBilled - child.paidAmount);
@@ -1064,7 +1063,7 @@ export const DaycareView: React.FC<{
                 <div
                   key={child.id}
                   onClick={() => openEditPage(child)}
-                  className={`p-4 space-y-2.5 hover:bg-[#FAF8FF] transition-colors ${
+                  className={`luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#FDE68A] cursor-pointer ${
                     child.status === 'Inactive' ? 'opacity-65' : ''
                   }`}
                 >
@@ -1092,7 +1091,7 @@ export const DaycareView: React.FC<{
                   </div>
 
                   <div
-                    className="flex items-center justify-between gap-2 pt-1 text-xs"
+                    className="flex items-center justify-between gap-2 pt-2 border-t border-[#F4F0F9] text-xs"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="tabular-nums text-slate-600">
@@ -1141,7 +1140,7 @@ export const DaycareView: React.FC<{
               );
             })}
           </div>
-        </div>
+        </>
       )}
 
       {/* Minimal Admission Modal */}
@@ -1183,7 +1182,7 @@ export const DaycareView: React.FC<{
                 disabled={role === 'branch_head'}
                 value={role === 'branch_head' ? branchHeadBranchId : aBranch}
                 onChange={setABranch}
-                options={daycareBranches.map((b) => ({value: b.id, label: b.name}))}
+                options={daycareBranches.map((b) => ({ value: b.id, label: b.name }))}
               />
             </div>
             <div>
@@ -1244,11 +1243,10 @@ export const DaycareView: React.FC<{
                   key={typeKey}
                   type="button"
                   onClick={() => setABillingType(typeKey)}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all ${
-                    aBillingType === typeKey
-                      ? 'bg-[#047857] border-[#047857] text-white'
-                      : 'bg-white border-[#D1FAE5] text-slate-700'
-                  }`}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all ${aBillingType === typeKey
+                    ? 'bg-[#047857] border-[#047857] text-white'
+                    : 'bg-white border-[#D1FAE5] text-slate-700'
+                    }`}
                 >
                   {label}
                 </button>
@@ -1400,7 +1398,7 @@ export const DaycareView: React.FC<{
                   ariaLabel="Payment Mode"
                   value={cMode}
                   onChange={(v) => setCMode(v as PaymentMode)}
-                  options={PAYMENT_MODES.map((m) => ({value: m, label: m}))}
+                  options={PAYMENT_MODES.map((m) => ({ value: m, label: m }))}
                 />
               </div>
             </div>

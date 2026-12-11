@@ -12,12 +12,12 @@ declare global {
 
 const VALID_ROLES: UserRole[] = ['super_admin', 'admin', 'branch_head', 'teacher', 'parent'];
 
-function defaultActorName(role: UserRole, roles: UserRole[]): string {
+function defaultActorName(role: UserRole): string {
   switch (role) {
     case 'super_admin':
       return 'Dr. Radhika Deshmukh';
     case 'branch_head':
-      return roles.includes('teacher') ? 'Meera Kulkarni' : 'Meera Kulkarni (Branch Head)';
+      return 'Meera Kulkarni';
     case 'admin':
       return 'Suresh Nair';
     case 'teacher':
@@ -83,7 +83,7 @@ export function actorContext(req: Request, _res: Response, next: NextFunction) {
         : branchHeader || 'ALL';
 
   const isMultiRoleTeacher = role === 'branch_head' && roles.includes('teacher');
-  const actorName = defaultActorName(role, roles);
+  const actorName = defaultActorName(role);
   const roleLabel = isMultiRoleTeacher ? 'Branch Head & Class Teacher' : ROLE_LABELS[role];
 
   req.actor = {
