@@ -33,17 +33,23 @@ import {
   EnquiryParentDecision,
   EnquirySource,
   EnquiryStatus,
+  FeeHeadDiscount,
   Student,
 } from '../../../shared/types/erp';
 import {
+  computeFeeHeadDiscountRupees,
+  DEFAULT_ANNUAL_DUE_DATE,
   formatINR,
   formatShortDate,
+  getAcademicYearEndDate,
   getDistinctClasses,
-  getFeeStatus,
   getInitials,
   getStructureHeadAmount,
   getStructureTotal,
   inferParentRelation,
+  joinFullName,
+  resolveStudentFeeSnapshot,
+  splitFullName,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
@@ -62,6 +68,7 @@ import {
   StatusLabel,
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
+import {StudentFeeModifyModal} from '../../../shared/components/StudentFeeModifyModal';
 
 const ENQUIRY_ONLY_STATUSES: EnquiryStatus[] = [
   'New',
@@ -104,22 +111,6 @@ const COMMON_REASONS: string[] = [
   'Joined another preschool',
   'Ready to pay admission fee',
 ];
-
-function splitFullName(fullName: string): {first: string; middle: string; surname: string} {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return {first: '', middle: '', surname: ''};
-  if (parts.length === 1) return {first: parts[0], middle: '', surname: ''};
-  if (parts.length === 2) return {first: parts[0], middle: '', surname: parts[1]};
-  return {
-    first: parts[0],
-    middle: parts.slice(1, -1).join(' '),
-    surname: parts[parts.length - 1],
-  };
-}
-
-function joinFullName(first: string, middle: string, surname: string): string {
-  return [first.trim(), middle.trim(), surname.trim()].filter(Boolean).join(' ');
-}
 
 function addDaysIso(baseIso: string, days: number): string {
   const d = new Date(baseIso);
@@ -297,7 +288,8 @@ export const AdmissionsView: React.FC<{
   const [admFee, setAdmFee] = useState('54000');
   const [admFeeMode, setAdmFeeMode] = useState<'structure' | 'manual'>('structure');
   const [admDiscount, setAdmDiscount] = useState('0');
-  const [admDueDate, setAdmDueDate] = useState('2026-12-20');
+  const [admHeadDiscounts, setAdmHeadDiscounts] = useState<Record<string, FeeHeadDiscount>>({});
+  const [admDueDate, setAdmDueDate] = useState(DEFAULT_ANNUAL_DUE_DATE);
   const [admStatus, setAdmStatus] = useState<'Active' | 'Withdrawn'>('Active');
   // Optional 2nd Child (Sibling / Twin) state
   const [showSecondChild, setShowSecondChild] = useState(false);
@@ -312,6 +304,12 @@ export const AdmissionsView: React.FC<{
   const [admSecondChildDivision, setAdmSecondChildDivision] = useState<DivisionName>('Division A');
   const [admSecondFee, setAdmSecondFee] = useState('54000');
   const [admSecondFeeMode, setAdmSecondFeeMode] = useState<'structure' | 'manual'>('structure');
+  const [admSecondHeadDiscounts, setAdmSecondHeadDiscounts] = useState<
+    Record<string, FeeHeadDiscount>
+  >({});
+  const [modifyFeeTargetChild, setModifyFeeTargetChild] = useState<'child1' | 'child2' | null>(
+    null,
+  );
 
   const branchScopedEnquiries = useMemo(
     () =>
@@ -365,7 +363,14 @@ export const AdmissionsView: React.FC<{
     const q = admSearch.trim().toLowerCase();
     return branchScopedAdmissions.filter((s) => {
       if (admClassFilter !== 'ALL' && s.className !== admClassFilter) return false;
-      const feeStatus = getFeeStatus(s.annualFee, s.discountAmount, s.paidAmount, s.dueDate);
+      const activeHeads = feeHeads.filter((h) => h.isActive);
+      const {feeState: feeStatus} = resolveStudentFeeSnapshot(
+        s,
+        feeStructures,
+        activeHeads,
+        academicSessions,
+        branches,
+      );
       if (admFeeFilter !== 'ALL' && feeStatus !== admFeeFilter) return false;
       if (!q) return true;
       return (
@@ -495,7 +500,9 @@ export const AdmissionsView: React.FC<{
     setAdmFeeMode(fs ? 'structure' : 'manual');
     setAdmFee(fs ? String(structureTotal) : '');
     setAdmDiscount('0');
-    setAdmDueDate('2026-12-20');
+    setAdmHeadDiscounts({});
+    const enqBranch = branches.find((b) => b.id === enq.branchId);
+    setAdmDueDate(getAcademicYearEndDate(enqBranch?.academicYear, academicSessions));
     setAdmStatus('Active');
     setAdmEmail('');
     setAdmAddress('');
@@ -513,21 +520,39 @@ export const AdmissionsView: React.FC<{
     setAdmSecondChildDivision(branchDivs[0] || '');
     setAdmSecondFeeMode(fs ? 'structure' : 'manual');
     setAdmSecondFee(fs ? String(structureTotal) : '');
+    setAdmSecondHeadDiscounts({});
+    setModifyFeeTargetChild(null);
+  };
+
+  const applyDefaultBranchPlacement = (branchVal: string) => {
+    const defaultClasses = branchVal
+      ? getDistinctClasses(divisions, branchVal, CLASS_NAMES)
+      : [];
+    const defaultClass = (defaultClasses[0] || '') as ClassName;
+    const branchDivs =
+      branchVal && defaultClass ? getDivisionsForClass(branchVal, defaultClass) : [];
+    const fs =
+      branchVal && defaultClass ? findAssignedStructure(branchVal, defaultClass) : null;
+    const structureTotal = fs ? getStructureTotal(fs, activeHeadsList) : 0;
+
+    setAdmBranchId(branchVal);
+    setAdmClassName(defaultClass);
+    setAdmDivision(branchDivs[0] || '');
+    setAdmFeeMode(fs ? 'structure' : 'manual');
+    setAdmFee(fs ? String(structureTotal) : '');
+    setAdmDiscount('0');
+    const brObj = branches.find((b) => b.id === branchVal);
+    setAdmDueDate(getAcademicYearEndDate(brObj?.academicYear, academicSessions));
+    setAdmHeadDiscounts({});
+    setAdmSecondChildClassName(defaultClass);
+    setAdmSecondChildDivision(branchDivs[0] || '');
+    setAdmSecondFeeMode(fs ? 'structure' : 'manual');
+    setAdmSecondFee(fs ? String(structureTotal) : '');
+    setAdmSecondHeadDiscounts({});
   };
 
   const initDirectAdmissionForm = () => {
-    const defaultBranch = role === 'branch_head' ? branchHeadBranchId : '';
-    const defaultClasses = defaultBranch
-      ? getDistinctClasses(divisions, defaultBranch, CLASS_NAMES)
-      : [];
-    const defaultClass = (defaultClasses[0] || '') as ClassName;
-    const branchDivs = defaultBranch && defaultClass
-      ? getDivisionsForClass(defaultBranch, defaultClass)
-      : [];
-    const fs = defaultBranch && defaultClass
-      ? findAssignedStructure(defaultBranch, defaultClass)
-      : null;
-    const structureTotal = fs ? getStructureTotal(fs, activeHeadsList) : 0;
+    const defaultBranch = effectiveBranch !== 'ALL' ? effectiveBranch : '';
     setAdmFormError(null);
     setEditingStudent(null);
     setConvertingEnquiry(null);
@@ -535,8 +560,6 @@ export const AdmissionsView: React.FC<{
     setAdmMiddleName('');
     setAdmSurname('');
     setAdmDob('2022-06-15');
-    setAdmBranchId(defaultBranch);
-    setAdmClassName(defaultClass);
     setAdmParentName('');
     setAdmParentRelation('Father');
     setAdmParentPhone('');
@@ -545,12 +568,9 @@ export const AdmissionsView: React.FC<{
     setAdmSecondParentRelation('Mother');
     setAdmSecondParentPhone('');
     setAdmSecondParentEmail('');
-    setAdmDivision(branchDivs[0] || '');
     setAdmGender('Female');
-    setAdmFeeMode(fs ? 'structure' : 'manual');
-    setAdmFee(fs ? String(structureTotal) : '');
     setAdmDiscount('0');
-    setAdmDueDate('2026-12-20');
+    setAdmDueDate(DEFAULT_ANNUAL_DUE_DATE);
     setAdmStatus('Active');
     setAdmEmail('');
     setAdmAddress('');
@@ -564,10 +584,7 @@ export const AdmissionsView: React.FC<{
     setAdmSecondChildGender('Female');
     setAdmSecondChildBlood('O+');
     setAdmSecondChildMedical('No known allergies.');
-    setAdmSecondChildClassName(defaultClass);
-    setAdmSecondChildDivision(branchDivs[0] || '');
-    setAdmSecondFeeMode(fs ? 'structure' : 'manual');
-    setAdmSecondFee(fs ? String(structureTotal) : '');
+    applyDefaultBranchPlacement(defaultBranch);
   };
 
   const initEditAdmissionForm = (stu: Student) => {
@@ -576,18 +593,36 @@ export const AdmissionsView: React.FC<{
       (stu.parentRelation as 'Father' | 'Mother' | 'Guardian') ||
       inferParentRelation(stu) ||
       'Father';
-    const pickupSecondParent = (stu.authorizedPickups || []).find(
-      (p) =>
-        p.name.trim().toLowerCase() !== stu.parentName.trim().toLowerCase() &&
-        /mother|father|guardian/i.test(p.relation),
-    );
-    const hasSecond = Boolean(stu.secondaryParentName?.trim() || pickupSecondParent);
+    const hasSecond = Boolean(stu.secondaryParentName?.trim());
     const fs = findAssignedStructure(stu.branchId, stu.className);
     const structureTotal = fs ? getStructureTotal(fs, activeHeadsList) : 0;
-    const matchesStructure = Boolean(fs) && Number(stu.annualFee ?? 0) === structureTotal;
+    const matchesStructure =
+      Boolean(fs) && !stu.feeOverride && Number(stu.annualFee ?? 0) === structureTotal;
+    const savedHeadDiscounts = stu.feeHeadDiscounts || {};
+    const hasSavedHeadDiscounts = Object.values(savedHeadDiscounts).some(
+      (d) => Number(d?.value) > 0,
+    );
+    let initialHeadDiscounts: Record<string, FeeHeadDiscount> = {};
+    if (hasSavedHeadDiscounts) {
+      initialHeadDiscounts = Object.fromEntries(
+        Object.entries(savedHeadDiscounts).map(([k, v]) => [
+          k,
+          {type: v.type === 'percent' ? 'percent' : 'fixed', value: Number(v.value) || 0},
+        ]),
+      );
+    } else if ((stu.discountAmount ?? 0) > 0 && activeHeadsList.length > 0) {
+      const preferredHead =
+        activeHeadsList.find((h) => h.id === 'fh-academic') || activeHeadsList[0];
+      if (preferredHead) {
+        initialHeadDiscounts = {
+          [preferredHead.id]: {type: 'fixed', value: Math.round(stu.discountAmount)},
+        };
+      }
+    }
     setConvertingEnquiry(null);
     setEditingStudent(stu);
     setShowSecondChild(false);
+    setModifyFeeTargetChild(null);
     const childParts = splitFullName(stu.name);
     setAdmFirstName(childParts.first);
     setAdmMiddleName(childParts.middle);
@@ -599,21 +634,24 @@ export const AdmissionsView: React.FC<{
     setAdmParentRelation(parentRel);
     setAdmParentPhone(stu.parentPhone);
     setShowSecondParent(hasSecond);
-    setAdmSecondParentName(stu.secondaryParentName || pickupSecondParent?.name || '');
+    setAdmSecondParentName(stu.secondaryParentName || '');
     setAdmSecondParentRelation(
-      ((stu.secondaryParentRelation || pickupSecondParent?.relation || (parentRel === 'Mother' ? 'Father' : 'Mother')) as
+      ((stu.secondaryParentRelation || (parentRel === 'Mother' ? 'Father' : 'Mother')) as
         | 'Father'
         | 'Mother'
         | 'Guardian'),
     );
-    setAdmSecondParentPhone(stu.secondaryParentPhone || pickupSecondParent?.phone || '');
+    setAdmSecondParentPhone(stu.secondaryParentPhone || '');
     setAdmSecondParentEmail(stu.secondaryParentEmail || '');
     setAdmDivision(stu.divisionName || '');
     setAdmGender(stu.gender);
     setAdmFeeMode(matchesStructure ? 'structure' : 'manual');
     setAdmFee(String(stu.annualFee ?? 0));
     setAdmDiscount(String(stu.discountAmount ?? 0));
-    setAdmDueDate(stu.dueDate || '2026-12-20');
+    setAdmHeadDiscounts(initialHeadDiscounts);
+    setAdmSecondHeadDiscounts({});
+    const stuBranch = branches.find((b) => b.id === stu.branchId);
+    setAdmDueDate(stu.dueDate || getAcademicYearEndDate(stuBranch?.academicYear, academicSessions));
     setAdmStatus(stu.status || 'Active');
     setAdmEmail(stu.parentEmail || '');
     setAdmAddress(stu.address || '');
@@ -652,6 +690,29 @@ export const AdmissionsView: React.FC<{
       }
     }
   }, [isAdmFormRoute, activeEnquiryId, enquiries, students]);
+
+  useEffect(() => {
+    if (!isAdmFormRoute || activeEnquiryId !== 'adm-form:new') return;
+    if (effectiveBranch !== 'ALL') {
+      applyDefaultBranchPlacement(effectiveBranch);
+    }
+  }, [isAdmFormRoute, activeEnquiryId, effectiveBranch]);
+
+  useEffect(() => {
+    if (!isAdmFormRoute || editingStudent) return;
+    if (child1Structure) {
+      setAdmFeeMode('structure');
+      setAdmFee(String(child1StructureTotal));
+    }
+  }, [isAdmFormRoute, editingStudent, child1Structure, child1StructureTotal]);
+
+  useEffect(() => {
+    if (!isAdmFormRoute || editingStudent || !showSecondChild) return;
+    if (child2Structure) {
+      setAdmSecondFeeMode('structure');
+      setAdmSecondFee(String(child2StructureTotal));
+    }
+  }, [isAdmFormRoute, editingStudent, showSecondChild, child2Structure, child2StructureTotal]);
 
   const openConvertModal = (enq: Enquiry) => {
     const key = `adm-form:convert:${enq.id}`;
@@ -753,11 +814,11 @@ export const AdmissionsView: React.FC<{
     const p2Phone = showSecondParent ? admSecondParentPhone.trim() : '';
     const p2Email = showSecondParent ? admSecondParentEmail.trim() : '';
     if (!activeAdmBranch) {
-      setAdmFormError('Please select a Branch in Section 02 before submitting.');
+      setAdmFormError('Please select a Branch before submitting.');
       return;
     }
     if (!activeAdmClass) {
-      setAdmFormError('Please select a Class in Section 02 before submitting.');
+      setAdmFormError('Please select a Class before submitting.');
       return;
     }
     if (!child || !pName || !pPhone || !pEmail) {
@@ -765,35 +826,20 @@ export const AdmissionsView: React.FC<{
       return;
     }
 
-    const parentPickups = [
-      {
-        name: pName,
-        relation: admParentRelation,
-        phone: pPhone,
-        idProofLast4: '4420',
-      },
-      ...(p2Name
-        ? [
-            {
-              name: p2Name,
-              relation: admSecondParentRelation,
-              phone: p2Phone || pPhone,
-              idProofLast4: '4421',
-            },
-          ]
-        : []),
-    ];
-
-    const extraPickups = (editingStudent?.authorizedPickups || []).filter(
-      (p) =>
-        p.name.trim().toLowerCase() !== pName.toLowerCase() &&
-        (!p2Name || p.name.trim().toLowerCase() !== p2Name.toLowerCase()) &&
-        !/mother|father/i.test(p.relation),
-    );
-    const pickups = [...parentPickups, ...extraPickups].slice(0, 5);
-
     const child1FinalFee =
       admFeeMode === 'structure' && child1Structure ? child1StructureTotal : Number(admFee) || 0;
+    const child1HeadDiscountTotal =
+      activeHeadsList.length > 0 && child1Structure
+        ? activeHeadsList.reduce(
+            (sum, h) =>
+              sum +
+              computeFeeHeadDiscountRupees(
+                getStructureHeadAmount(child1Structure, h.id),
+                admHeadDiscounts[h.id],
+              ),
+            0,
+          )
+        : Number(admDiscount) || 0;
 
     const basePayload = {
       name: child,
@@ -813,10 +859,12 @@ export const AdmissionsView: React.FC<{
       address: admAddress || 'Pune',
       bloodGroup: admBlood,
       medicalNotes: admMedical,
-      authorizedPickups: pickups,
+      feeStructureId: child1Structure?.id ?? null,
+      feeOverride: !child1Structure || admFeeMode === 'manual',
+      feeHeadDiscounts: activeHeadsList.length > 0 ? admHeadDiscounts : undefined,
       annualFee: child1FinalFee,
-      discountAmount: Number(admDiscount) || 0,
-      dueDate: admDueDate || '2026-12-20',
+      discountAmount: child1HeadDiscountTotal,
+      dueDate: admDueDate || DEFAULT_ANNUAL_DUE_DATE,
       status: admStatus,
     };
 
@@ -843,6 +891,18 @@ export const AdmissionsView: React.FC<{
         admSecondFeeMode === 'structure' && child2Structure
           ? child2StructureTotal
           : Number(admSecondFee) || 0;
+      const child2HeadDiscountTotal =
+        activeHeadsList.length > 0 && child2Structure
+          ? activeHeadsList.reduce(
+              (sum, h) =>
+                sum +
+                computeFeeHeadDiscountRupees(
+                  getStructureHeadAmount(child2Structure, h.id),
+                  admSecondHeadDiscounts[h.id],
+                ),
+              0,
+            )
+          : 0;
       await addStudent({
         ...basePayload,
         name: child2,
@@ -853,8 +913,11 @@ export const AdmissionsView: React.FC<{
           availableSecondChildDivisions.length > 0 ? admSecondChildDivision : '',
         bloodGroup: admSecondChildBlood || admBlood,
         medicalNotes: admSecondChildMedical || admMedical,
+        feeStructureId: child2Structure?.id ?? null,
+        feeOverride: !child2Structure || admSecondFeeMode === 'manual',
+        feeHeadDiscounts: activeHeadsList.length > 0 ? admSecondHeadDiscounts : undefined,
         annualFee: child2FinalFee,
-        discountAmount: 0,
+        discountAmount: child2HeadDiscountTotal,
         paidAmount: 0,
       });
     }
@@ -914,142 +977,164 @@ export const AdmissionsView: React.FC<{
     onChangeFeeMode: (mode: 'structure' | 'manual') => void;
     feeValue: string;
     onChangeFeeValue: (val: string) => void;
+    headDiscounts: Record<string, FeeHeadDiscount>;
+    flatDiscount: number;
+    onOpenModifyFee: () => void;
   }) => {
     const hasStructure = Boolean(opts.structure);
     const activeRows = opts.structure
       ? activeHeadsList
-          .map((head) => ({head, amount: getStructureHeadAmount(opts.structure!, head.id)}))
-          .filter((r) => r.amount > 0)
+          .map((head) => {
+            const amount = getStructureHeadAmount(opts.structure!, head.id);
+            const discRule = opts.headDiscounts[head.id];
+            const discRs = computeFeeHeadDiscountRupees(amount, discRule);
+            return {
+              head,
+              amount,
+              discRs,
+              discRule,
+              netAmount: Math.max(0, amount - discRs),
+            };
+          })
+          .filter((r) => r.amount > 0 || r.discRs > 0)
       : [];
-    const finalLedgerAmount =
+    const annualFeeAmount =
       opts.feeMode === 'structure' && hasStructure
         ? opts.structureTotal
         : Number(opts.feeValue) || 0;
+    const discountTotal = hasStructure
+      ? activeHeadsList.reduce((sum, head) => {
+          const amt = getStructureHeadAmount(opts.structure!, head.id);
+          return sum + computeFeeHeadDiscountRupees(amt, opts.headDiscounts[head.id]);
+        }, 0)
+      : opts.flatDiscount;
+    const decidedFeeAmount = Math.max(0, annualFeeAmount - discountTotal);
 
     return (
       <div className={opts.heading ? 'rounded-xl border border-[#E5E0EE] bg-white p-4 space-y-3.5' : 'space-y-3.5'}>
         {opts.heading && (
           <div className="flex items-center justify-between gap-2 border-b border-[#EFEBF5] pb-2">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">
+            <p className="text-xs font-bold text-[#047857]">
               {opts.heading}
             </p>
             <span className="text-xs font-bold tabular-nums text-slate-700">
-              Ledger Fee: {formatINR(finalLedgerAmount)}
+              Decided Fee: {formatINR(decidedFeeAmount)}
             </span>
           </div>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Left: Official Fee Schedule Table */}
-          <div className="lg:col-span-6 rounded-xl border border-[#E5E0EE] bg-white overflow-hidden">
+          <div className="lg:col-span-7 rounded-xl border border-[#E5E0EE] bg-white overflow-hidden">
             <div className="px-3.5 py-2 bg-[#FAF9FC] border-b border-[#EFEBF5] flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                Assigned Fee Structure{opts.classNameLabel ? ` (${opts.classNameLabel})` : ''}
+              <span className="text-[11px] font-bold text-slate-600">
+                Fee Structure{opts.classNameLabel ? ` · ${opts.classNameLabel}` : ''}
               </span>
               <span className="text-[11px] font-semibold text-[#047857]">
-                {hasStructure ? 'Admin Schedule' : 'Not Assigned'}
+                {hasStructure ? 'Auto-Applied' : 'Not Assigned'}
               </span>
             </div>
             {!activeAdmBranch || !opts.classNameLabel ? (
               <p className="px-3.5 py-3 text-xs text-slate-500">
-                Select a branch and class in Section 02 to load the assigned fee structure.
+                Select a branch and class under Branch &amp; Class Enrollment to load the fee structure.
               </p>
             ) : opts.structure && activeRows.length > 0 ? (
               <table className="w-full text-xs">
                 <tbody className="divide-y divide-[#F2EEF7]">
-                  {activeRows.map(({head, amount}) => (
+                  {activeRows.map(({head, amount, discRs, netAmount}) => (
                     <tr key={head.id} className="hover:bg-[#FAF9FC]">
-                      <td className="px-3.5 py-2 text-slate-600 font-medium">{head.name}</td>
-                      <td className="px-3.5 py-2 text-right font-semibold tabular-nums text-slate-900">
-                        {formatINR(amount)}
+                      <td className="px-3.5 py-2 text-slate-700 font-medium">{head.name}</td>
+                      <td className="px-3.5 py-2 text-right tabular-nums">
+                        {discRs > 0 ? (
+                          <div className="inline-flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400 line-through">
+                              {formatINR(amount)}
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#047857]">
+                              -{formatINR(discRs)}
+                            </span>
+                            <span className="font-semibold text-slate-900">
+                              {formatINR(netAmount)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="font-semibold text-slate-900">
+                            {formatINR(amount)}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
                   <tr className="bg-[#ECFDF5]/70">
-                    <td className="px-3.5 py-2 font-bold text-[#047857]">
-                      Total Assigned Structure Fee
-                    </td>
+                    <td className="px-3.5 py-2 font-bold text-[#047857]">Decided Fee</td>
                     <td className="px-3.5 py-2 text-right font-bold tabular-nums text-[#047857]">
-                      {formatINR(opts.structureTotal)}
+                      {formatINR(decidedFeeAmount)}
                     </td>
                   </tr>
                 </tbody>
               </table>
             ) : (
               <p className="px-3.5 py-3 text-xs text-slate-500">
-                No fee structure assigned by Admin for {opts.classNameLabel} in this branch yet. Enter decided fee manually on the right.
+                No fee structure assigned for {opts.classNameLabel} in this branch yet. Enter decided fee on the right.
               </p>
             )}
           </div>
 
-          {/* Right: Selection Mode & Ledger Fee Input */}
-          <div className="lg:col-span-6 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={!hasStructure}
-                onClick={() => {
-                  opts.onChangeFeeMode('structure');
-                  opts.onChangeFeeValue(String(opts.structureTotal));
-                }}
-                className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all text-left flex items-center justify-between gap-2 ${
-                  opts.feeMode === 'structure' && hasStructure
-                    ? 'bg-[#D1FAE5] border-[#6EE7B7] text-[#047857] shadow-2xs'
-                    : !hasStructure
-                      ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
-                      : 'bg-white border-[#E5E0EE] text-slate-600 hover:bg-[#FAF8FF]'
-                }`}
-              >
-                <span>Use Fee Structure</span>
-                {hasStructure && (
-                  <span className="tabular-nums font-bold">{formatINR(opts.structureTotal)}</span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => opts.onChangeFeeMode('manual')}
-                className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all text-left flex items-center justify-between gap-2 ${
-                  opts.feeMode === 'manual' || !hasStructure
-                    ? 'bg-[#FEF3C7] border-[#FDE68A] text-[#B45309] shadow-2xs'
-                    : 'bg-white border-[#E5E0EE] text-slate-600 hover:bg-[#FAF8FF]'
-                }`}
-              >
-                <span>Enter Decided Fee Manually</span>
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-[#E5E0EE] bg-white p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <FieldLabel label="Decided Annual Fee for Ledger (₹)" required />
-                <span className="text-[11px] font-bold tabular-nums text-[#047857]">
-                  {formatINR(finalLedgerAmount)}
-                </span>
+          {/* Right: Auto-Applied Fee Summary & Modify Fee Action */}
+          <div className="lg:col-span-5 space-y-3">
+            <div className="rounded-xl border border-[#E5E0EE] bg-white p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 block">
+                    Decided Annual Fee
+                  </span>
+                  <span className="text-xl font-bold tabular-nums text-slate-900">
+                    {formatINR(decidedFeeAmount)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!activeAdmBranch || !opts.classNameLabel}
+                  onClick={opts.onOpenModifyFee}
+                  className={`${primaryButtonClassName} shrink-0 disabled:opacity-50 disabled:cursor-not-allowed`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Modify Fee</span>
+                </button>
               </div>
-              <input
-                type="number"
-                min={0}
-                required
-                readOnly={opts.feeMode === 'structure' && hasStructure}
-                value={
-                  opts.feeMode === 'structure' && hasStructure
-                    ? String(opts.structureTotal)
-                    : opts.feeValue
-                }
-                onChange={(e) => {
-                  opts.onChangeFeeMode('manual');
-                  opts.onChangeFeeValue(e.target.value);
-                }}
-                placeholder="Enter decided annual fee (₹)"
-                className={`${inputClassName} ${
-                  opts.feeMode === 'structure' && hasStructure
-                    ? 'bg-slate-50 text-slate-700 cursor-default'
-                    : ''
-                }`}
-              />
-              <p className="text-[11px] text-slate-500">
-                Carried forward directly to the student&apos;s fee ledger for receipts and dues tracking.
-              </p>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-[#EFEBF5] text-xs">
+                <div>
+                  <span className="text-slate-500 block">Annual Fee</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {formatINR(annualFeeAmount)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Discount</span>
+                  <span className="font-bold text-[#047857] tabular-nums">
+                    -{formatINR(discountTotal)}
+                  </span>
+                </div>
+              </div>
+
+              {!hasStructure && (
+                <div className="pt-2 border-t border-[#EFEBF5]">
+                  <FieldLabel label="Manual Annual Fee (₹)" required />
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={opts.feeValue}
+                    onChange={(e) => {
+                      opts.onChangeFeeMode('manual');
+                      opts.onChangeFeeValue(e.target.value);
+                    }}
+                    placeholder="Enter annual fee (₹)"
+                    className={inputClassName}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1122,10 +1207,10 @@ export const AdmissionsView: React.FC<{
           }
           subtitle={
             editingStudent
-              ? `Update student placement, contact, or fee details for ${editingStudent.name}`
+              ? `Student placement, contact, and fee record for ${editingStudent.name}`
               : convertingEnquiry
-                ? `Pre-filled from enquiry for ${convertingEnquiry.childName} (${convertingEnquiry.targetClass} · ${getBranchName(convertingEnquiry.branchId)})`
-                : 'Enrol a student directly into a branch class, assign a division, and set ledger fee'
+                ? `Admission details for ${convertingEnquiry.childName} · ${convertingEnquiry.targetClass} · ${getBranchName(convertingEnquiry.branchId)}`
+                : 'Student enrollment, class placement, and family details'
           }
           actions={
             <button
@@ -1148,7 +1233,7 @@ export const AdmissionsView: React.FC<{
           {/* Official Admission Form Masthead */}
           <div className="px-5 sm:px-8 py-5 border-b border-[#E5E0EE] bg-gradient-to-r from-[#FFF0F3] via-[#FAF7FF] to-[#EEF4FF] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#BE123C]">
+              <div className="inline-flex items-center gap-2 text-[11px] font-bold tracking-wide text-[#BE123C]">
                 <FileText className="w-3.5 h-3.5" />
                 <span>Sanskar Preschool · Admission Application</span>
               </div>
@@ -1203,12 +1288,7 @@ export const AdmissionsView: React.FC<{
                   <Baby className="w-4 h-4" />
                 </span>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#BE123C]">
-                      Section 01
-                    </span>
-                    <h3 className="text-sm font-bold text-slate-900">Child Details</h3>
-                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">Child Details</h3>
                   <p className="text-xs text-slate-600">
                     Child name, birth date, blood group, and health notes
                   </p>
@@ -1218,7 +1298,7 @@ export const AdmissionsView: React.FC<{
               <div className="bg-[#FCFBFE] p-4 sm:p-5 space-y-4">
                 <div className={showSecondChild ? 'rounded-xl border border-[#EFEBF5] bg-white p-3.5 space-y-3' : 'space-y-3.5'}>
                   {showSecondChild && (
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <p className="text-[11px] font-bold text-slate-500">
                       Child 1 (Primary Applicant)
                     </p>
                   )}
@@ -1314,6 +1394,7 @@ export const AdmissionsView: React.FC<{
                 setAdmSecondChildDivision(admDivision);
                 setAdmSecondFeeMode(fs2 ? 'structure' : 'manual');
                 setAdmSecondFee(fs2 ? String(fs2Total) : admFee);
+                setAdmSecondHeadDiscounts({});
                 setShowSecondChild(true);
               }}
               className="w-full h-9 rounded-xl border border-dashed border-[#FDA4AF] bg-white/75 hover:bg-white text-xs font-semibold text-[#BE123C] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
@@ -1326,7 +1407,7 @@ export const AdmissionsView: React.FC<{
           {!editingStudent && showSecondChild && (
             <div className="rounded-xl border border-[#FECDD6] bg-white/90 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#BE123C]">
+                <p className="text-[11px] font-bold text-[#BE123C]">
                   Child 2 (Optional Sibling / Twin)
                 </p>
                 <button
@@ -1437,6 +1518,7 @@ export const AdmissionsView: React.FC<{
                       const fs2Total = fs2 ? getStructureTotal(fs2, activeHeadsList) : 0;
                       setAdmSecondChildClassName(cls);
                       setAdmSecondChildDivision(divs2[0] || '');
+                      setAdmSecondHeadDiscounts({});
                       if (fs2) {
                         setAdmSecondFeeMode('structure');
                         setAdmSecondFee(String(fs2Total));
@@ -1478,16 +1560,11 @@ export const AdmissionsView: React.FC<{
                   <Building2 className="w-4 h-4" />
                 </span>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#1D4ED8]">
-                      Section 02
-                    </span>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Branch &amp; Class Enrollment
-                    </h3>
-                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Branch &amp; Class Enrollment
+                  </h3>
                   <p className="text-xs text-slate-600">
-                    Select campus branch, class, and division placement
+                    Branch campus, class, and division placement
                   </p>
                 </div>
               </div>
@@ -1516,6 +1593,8 @@ export const AdmissionsView: React.FC<{
                   const fsTotal = fs ? getStructureTotal(fs, activeHeadsList) : 0;
                   setAdmClassName(nextCls);
                   setAdmDivision(nextDivs[0] || '');
+                  setAdmDiscount('0');
+                  setAdmHeadDiscounts({});
                   if (fs) {
                     setAdmFeeMode('structure');
                     setAdmFee(String(fsTotal));
@@ -1531,6 +1610,7 @@ export const AdmissionsView: React.FC<{
                     const fs2Total = fs2 ? getStructureTotal(fs2, activeHeadsList) : 0;
                     setAdmSecondChildClassName(nextCls2);
                     setAdmSecondChildDivision(nextDivs2[0] || '');
+                    setAdmSecondHeadDiscounts({});
                     if (fs2) {
                       setAdmSecondFeeMode('structure');
                       setAdmSecondFee(String(fs2Total));
@@ -1557,6 +1637,8 @@ export const AdmissionsView: React.FC<{
                   const fsTotal = fs ? getStructureTotal(fs, activeHeadsList) : 0;
                   setAdmClassName(cls);
                   setAdmDivision(nextDivs[0] || '');
+                  setAdmDiscount('0');
+                  setAdmHeadDiscounts({});
                   if (fs) {
                     setAdmFeeMode('structure');
                     setAdmFee(String(fsTotal));
@@ -1614,14 +1696,9 @@ export const AdmissionsView: React.FC<{
                   <Users className="w-4 h-4" />
                 </span>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#6D28D9]">
-                      Section 03
-                    </span>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Parent &amp; Family Contact Details
-                    </h3>
-                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Parent &amp; Family Contact Details
+                  </h3>
                   <p className="text-xs text-slate-600">
                     Primary parent contact, optional second parent details, and home address
                   </p>
@@ -1632,7 +1709,7 @@ export const AdmissionsView: React.FC<{
 
           <div className={showSecondParent ? 'rounded-xl border border-[#EFEBF5] bg-white p-3.5 space-y-3' : 'space-y-3'}>
             {showSecondParent && (
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <p className="text-[11px] font-bold text-slate-500">
                 Parent 1 (Primary Contact)
               </p>
             )}
@@ -1702,7 +1779,7 @@ export const AdmissionsView: React.FC<{
           {showSecondParent && (
             <div className="rounded-xl border border-[#DDD6FE] bg-white/90 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
+                <p className="text-[11px] font-bold text-[#6D28D9]">
                   Parent 2 (Optional)
                 </p>
                 <button
@@ -1784,16 +1861,11 @@ export const AdmissionsView: React.FC<{
                   <ReceiptIndianRupee className="w-4 h-4" />
                 </span>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#047857]">
-                      Section 04
-                    </span>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Fee Structure &amp; Ledger Details
-                    </h3>
-                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Fee Structure &amp; Ledger Details
+                  </h3>
                   <p className="text-xs text-slate-600">
-                    Review assigned fee schedule or enter a manually decided fee for the student ledger
+                    Annual fee structure, discounts, and billing schedule
                   </p>
                 </div>
               </div>
@@ -1812,6 +1884,9 @@ export const AdmissionsView: React.FC<{
             onChangeFeeMode: setAdmFeeMode,
             feeValue: admFee,
             onChangeFeeValue: setAdmFee,
+            headDiscounts: admHeadDiscounts,
+            flatDiscount: Number(admDiscount) || 0,
+            onOpenModifyFee: () => setModifyFeeTargetChild('child1'),
           })}
 
           {!editingStudent &&
@@ -1825,29 +1900,20 @@ export const AdmissionsView: React.FC<{
               onChangeFeeMode: setAdmSecondFeeMode,
               feeValue: admSecondFee,
               onChangeFeeValue: setAdmSecondFee,
+              headDiscounts: admSecondHeadDiscounts,
+              flatDiscount: 0,
+              onOpenModifyFee: () => setModifyFeeTargetChild('child2'),
             })}
 
           {editingStudent && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <FieldLabel label="Fee Discount (₹)" />
-                <input
-                  type="number"
-                  min={0}
-                  value={admDiscount}
-                  onChange={(e) => setAdmDiscount(e.target.value)}
-                  className={inputClassName}
-                />
-              </div>
-              <div>
-                <FieldLabel label="Fee Due Date" />
-                <input
-                  type="date"
-                  value={admDueDate}
-                  onChange={(e) => setAdmDueDate(e.target.value)}
-                  className={inputClassName}
-                />
-              </div>
+            <div className="max-w-xs">
+              <FieldLabel label="Fee Due Date" />
+              <input
+                type="date"
+                value={admDueDate}
+                onChange={(e) => setAdmDueDate(e.target.value)}
+                className={inputClassName}
+              />
             </div>
           )}
               </div>
@@ -1886,6 +1952,56 @@ export const AdmissionsView: React.FC<{
             </div>
           </div>
         </form>
+
+        {modifyFeeTargetChild && (
+          <StudentFeeModifyModal
+            open={Boolean(modifyFeeTargetChild)}
+            onClose={() => setModifyFeeTargetChild(null)}
+            subtitle={`${
+              (modifyFeeTargetChild === 'child2'
+                ? joinFullName(admSecondFirstName, admSecondMiddleName, admSecondSurname)
+                : joinFullName(admFirstName, admMiddleName, admSurname)) || 'New Admission'
+            } · ${getBranchName(activeAdmBranch)} · ${
+              modifyFeeTargetChild === 'child2' ? admSecondChildClassName : activeAdmClass
+            }`}
+            branchId={activeAdmBranch}
+            branchName={getBranchName(activeAdmBranch)}
+            className={
+              modifyFeeTargetChild === 'child2' ? admSecondChildClassName : activeAdmClass
+            }
+            feeStructureId={
+              modifyFeeTargetChild === 'child2' ? child2Structure?.id : child1Structure?.id
+            }
+            paidAmount={
+              modifyFeeTargetChild === 'child1' && editingStudent ? editingStudent.paidAmount : 0
+            }
+            fallbackAnnualFee={
+              Number(modifyFeeTargetChild === 'child2' ? admSecondFee : admFee) || 0
+            }
+            initialHeadDiscounts={
+              modifyFeeTargetChild === 'child2' ? admSecondHeadDiscounts : admHeadDiscounts
+            }
+            initialFlatDiscount={
+              modifyFeeTargetChild === 'child2' ? 0 : Number(admDiscount) || 0
+            }
+            feeHeads={feeHeads}
+            feeStructures={feeStructures}
+            submitLabel="Apply Fee Changes"
+            onSave={(result) => {
+              if (modifyFeeTargetChild === 'child2') {
+                setAdmSecondFeeMode(result.feeMode === 'structure' ? 'structure' : 'manual');
+                setAdmSecondFee(String(result.annualFee));
+                setAdmSecondHeadDiscounts(result.feeHeadDiscounts || {});
+              } else {
+                setAdmFeeMode(result.feeMode === 'structure' ? 'structure' : 'manual');
+                setAdmFee(String(result.annualFee));
+                setAdmDiscount(String(result.discountAmount));
+                setAdmHeadDiscounts(result.feeHeadDiscounts || {});
+              }
+              setModifyFeeTargetChild(null);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -2024,7 +2140,7 @@ export const AdmissionsView: React.FC<{
           {/* Stage Track till Conversion */}
           <div>
             <div className="flex items-center justify-between mb-3">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400">
                 Admission Conversion Track
               </p>
               {!isLost && (
@@ -2417,8 +2533,8 @@ export const AdmissionsView: React.FC<{
         title="Enquiries & Admissions"
         subtitle={
           activeTab === 'enquiries'
-            ? 'Track parent enquiries, follow-up calls, campus visits, and convert to admissions'
-            : 'View admitted students, class & division placements, and fee status'
+            ? 'Parent enquiries, follow-ups, and campus visit records'
+            : 'Admitted students, class placements, and fee overview'
         }
         actions={
           activeTab === 'enquiries' ? (
@@ -2834,15 +2950,12 @@ export const AdmissionsView: React.FC<{
                   </thead>
                   <tbody className="divide-y divide-[#F2EEF7] text-sm">
                     {scopedAdmissions.map((stu) => {
-                      const balance = Math.max(
-                        0,
-                        stu.annualFee - stu.discountAmount - stu.paidAmount,
-                      );
-                      const feeState = getFeeStatus(
-                        stu.annualFee,
-                        stu.discountAmount,
-                        stu.paidAmount,
-                        stu.dueDate,
+                      const {balance, feeState} = resolveStudentFeeSnapshot(
+                        stu,
+                        feeStructures,
+                        activeHeadsList,
+                        academicSessions,
+                        branches,
                       );
                       return (
                         <tr
@@ -2936,15 +3049,12 @@ export const AdmissionsView: React.FC<{
               {/* Mobile Admissions Cards */}
               <div className="md:hidden space-y-3">
                 {scopedAdmissions.map((stu) => {
-                  const balance = Math.max(
-                    0,
-                    stu.annualFee - stu.discountAmount - stu.paidAmount,
-                  );
-                  const feeState = getFeeStatus(
-                    stu.annualFee,
-                    stu.discountAmount,
-                    stu.paidAmount,
-                    stu.dueDate,
+                  const {balance, feeState} = resolveStudentFeeSnapshot(
+                    stu,
+                    feeStructures,
+                    activeHeadsList,
+                    academicSessions,
+                    branches,
                   );
                   return (
                     <div
@@ -3047,7 +3157,7 @@ export const AdmissionsView: React.FC<{
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                 <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF8FF]/60 p-3.5 space-y-1.5">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <p className="text-[11px] font-bold text-slate-400">
                     Parent / Guardian Details
                   </p>
                   <div>
@@ -3086,7 +3196,7 @@ export const AdmissionsView: React.FC<{
                 </div>
 
                 <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF8FF]/60 p-3.5">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <p className="text-[11px] font-bold text-slate-400">
                     Fee Summary
                   </p>
                   <p className="font-semibold text-slate-900 mt-1">

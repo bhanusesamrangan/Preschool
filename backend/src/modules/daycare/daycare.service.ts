@@ -9,6 +9,17 @@ const timeStringSchema = z
   .string()
   .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM time format (e.g. 09:00)');
 
+const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+const weekdaySchema = z.enum(WEEKDAY_ORDER);
+const DEFAULT_DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as const;
+
+function normalizeDaysOfWeek(days?: readonly string[]): string[] {
+  if (!days || days.length === 0) return [...DEFAULT_DAYS_OF_WEEK];
+  const set = new Set(days);
+  const ordered = WEEKDAY_ORDER.filter((d) => set.has(d));
+  return ordered.length > 0 ? ordered : [...DEFAULT_DAYS_OF_WEEK];
+}
+
 export const createDaycareChildSchema = z.object({
   childName: z.string().min(2).max(100),
   dob: z.string().min(4).max(24),
@@ -19,6 +30,7 @@ export const createDaycareChildSchema = z.object({
   medicalNotes: z.string().max(400).default('No known allergies.'),
   scheduledInTime: timeStringSchema.default('09:00'),
   scheduledOutTime: timeStringSchema.default('17:30'),
+  daysOfWeek: z.array(weekdaySchema).min(1).default([...DEFAULT_DAYS_OF_WEEK]),
   billingType: z.enum(['hourly', 'monthly']).default('monthly'),
   hourlyRate: z.number().min(0).default(0),
   monthlyFee: z.number().min(0).default(0),
@@ -37,6 +49,7 @@ export const updateDaycareChildSchema = z.object({
   medicalNotes: z.string().max(400).default('No known allergies.'),
   scheduledInTime: timeStringSchema,
   scheduledOutTime: timeStringSchema,
+  daysOfWeek: z.array(weekdaySchema).min(1).default([...DEFAULT_DAYS_OF_WEEK]),
   billingType: z.enum(['hourly', 'monthly']),
   hourlyRate: z.number().min(0).default(0),
   monthlyFee: z.number().min(0).default(0),
@@ -56,7 +69,16 @@ export const collectDaycarePaymentSchema = z.object({
   remarks: z.string().max(240).default('Daycare fee collected'),
 });
 
-const CHILD_SELECT_SQL = `SELECT d.id, d.owner_id AS "ownerId", d.enrollment_no AS "enrollmentNo", d.child_name AS "childName", d.dob, d.branch_id AS "branchId", d.parent_name AS "parentName", d.parent_phone AS "parentPhone", d.emergency_contact AS "emergencyContact", d.medical_notes AS "medicalNotes", d.scheduled_in_time AS "scheduledInTime", d.scheduled_out_time AS "scheduledOutTime", d.billing_type AS "billingType", d.hourly_rate AS "hourlyRate", d.monthly_fee AS "monthlyFee", d.billing_month AS "billingMonth", d.due_date AS "dueDate", d.total_billed AS "totalBilled", d.paid_amount AS "paidAmount", d.status FROM daycare_children d INNER JOIN branches b ON b.id = d.branch_id`;
+const CHILD_SELECT_SQL = `SELECT d.id, d.owner_id AS "ownerId", d.enrollment_no AS "enrollmentNo", d.child_name AS "childName", d.dob, d.branch_id AS "branchId", d.parent_name AS "parentName", d.parent_phone AS "parentPhone", d.emergency_contact AS "emergencyContact", d.medical_notes AS "medicalNotes", d.scheduled_in_time AS "scheduledInTime", d.scheduled_out_time AS "scheduledOutTime", COALESCE(d.days_of_week, '["Mon","Tue","Wed","Thu","Fri"]'::jsonb) AS "daysOfWeek", d.billing_type AS "billingType", d.hourly_rate AS "hourlyRate", d.monthly_fee AS "monthlyFee", d.billing_month AS "billingMonth", d.due_date AS "dueDate", d.total_billed AS "totalBilled", d.paid_amount AS "paidAmount", d.status FROM daycare_children d INNER JOIN branches b ON b.id = d.branch_id`;
+
+function formatTime12Backend(time24: string): string {
+  const m = /^(\d{1,2}):(\d{2})/.exec((time24 || '').trim());
+  if (!m) return time24 || '';
+  const hh = Number(m[1]);
+  const suffix = hh >= 12 ? 'PM' : 'AM';
+  const h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${h12}:${m[2]} ${suffix}`;
+}
 
 function assertValidTimeRange(inTime: string, outTime: string) {
   if (outTime <= inTime) {
@@ -124,10 +146,12 @@ export const daycareService = {
       const enrollmentNo = `DC-2026-${nextNum}`;
       const id = sanitizeId(`dc-${Date.now()}`);
 
+      const daysOfWeek = normalizeDaysOfWeek(input.daysOfWeek);
+
       const res = await client.query(
-        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,'Active')
-         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
+        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, days_of_week, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,0,'Active')
+         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", COALESCE(days_of_week, '["Mon","Tue","Wed","Thu","Fri"]'::jsonb) AS "daysOfWeek", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
         [
           id,
           enrollmentNo,
@@ -140,6 +164,7 @@ export const daycareService = {
           clampStr(input.medicalNotes || 'No known allergies.', 400),
           input.scheduledInTime,
           input.scheduledOutTime,
+          JSON.stringify(daysOfWeek),
           input.billingType,
           hourlyRate,
           monthlyFee,
@@ -157,7 +182,7 @@ export const daycareService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId,
-          details: `Admitted ${child.childName} (${enrollmentNo}) to Daycare (${input.scheduledInTime}–${input.scheduledOutTime}, ${input.billingType === 'hourly' ? `₹${hourlyRate}/hr` : `₹${monthlyFee}/month`}).`,
+          details: `Admitted ${child.childName} (${enrollmentNo}) to Daycare (${formatTime12Backend(input.scheduledInTime)}–${formatTime12Backend(input.scheduledOutTime)}, ${input.billingType === 'hourly' ? `₹${hourlyRate}/hr` : `₹${monthlyFee}/month`}).`,
         },
         client,
       );
@@ -204,6 +229,8 @@ export const daycareService = {
             ? monthlyFee
             : Math.round(hourlyRate * input.hoursBilled);
 
+      const daysOfWeek = normalizeDaysOfWeek(input.daysOfWeek);
+
       const res = await client.query(
         `UPDATE daycare_children
          SET child_name = $1,
@@ -215,15 +242,16 @@ export const daycareService = {
              medical_notes = $7,
              scheduled_in_time = $8,
              scheduled_out_time = $9,
-             billing_type = $10,
-             hourly_rate = $11,
-             monthly_fee = $12,
-             total_billed = $13,
-             billing_month = $14,
-             due_date = $15,
-             status = $16
-         WHERE id = $17
-         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
+             days_of_week = $10::jsonb,
+             billing_type = $11,
+             hourly_rate = $12,
+             monthly_fee = $13,
+             total_billed = $14,
+             billing_month = $15,
+             due_date = $16,
+             status = $17
+         WHERE id = $18
+         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", COALESCE(days_of_week, '["Mon","Tue","Wed","Thu","Fri"]'::jsonb) AS "daysOfWeek", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
         [
           clampStr(input.childName, 100),
           clampStr(input.dob, 24),
@@ -234,6 +262,7 @@ export const daycareService = {
           clampStr(input.medicalNotes || 'No known allergies.', 400),
           input.scheduledInTime,
           input.scheduledOutTime,
+          JSON.stringify(daysOfWeek),
           input.billingType,
           hourlyRate,
           monthlyFee,
@@ -253,7 +282,7 @@ export const daycareService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: child.branchId,
-          details: `Updated ${child.childName} (${input.status}) — Timing ${input.scheduledInTime}–${input.scheduledOutTime}, ${
+          details: `Updated ${child.childName} (${input.status}) — Timing ${formatTime12Backend(input.scheduledInTime)}–${formatTime12Backend(input.scheduledOutTime)}, ${
             input.billingType === 'hourly' ? `₹${hourlyRate}/hr` : `₹${monthlyFee}/month`
           }.`,
         },
@@ -326,7 +355,7 @@ export const daycareService = {
         `UPDATE daycare_children
          SET paid_amount = $1, total_billed = $2
          WHERE id = $3
-         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
+         RETURNING id, owner_id AS "ownerId", enrollment_no AS "enrollmentNo", child_name AS "childName", dob, branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", emergency_contact AS "emergencyContact", medical_notes AS "medicalNotes", scheduled_in_time AS "scheduledInTime", scheduled_out_time AS "scheduledOutTime", COALESCE(days_of_week, '["Mon","Tue","Wed","Thu","Fri"]'::jsonb) AS "daysOfWeek", billing_type AS "billingType", hourly_rate AS "hourlyRate", monthly_fee AS "monthlyFee", billing_month AS "billingMonth", due_date AS "dueDate", total_billed AS "totalBilled", paid_amount AS "paidAmount", status`,
         [newPaid, newTotalBilled, row.id],
       );
 

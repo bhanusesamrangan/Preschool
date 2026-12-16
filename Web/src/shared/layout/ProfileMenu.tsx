@@ -9,11 +9,14 @@ import {
   LogOut,
   Mail,
   Phone,
+  ShieldCheck,
+  User,
   UserCog,
 } from 'lucide-react';
 import { useERP } from '../context/ERPContext';
-import { ROLE_LABELS } from '../types/erp';
+import { isSuperOrAdminRole, ROLE_LABELS } from '../types/erp';
 import { getInitials } from '../utils/formatters';
+import { ProfilePhotoPicker } from '../components/ProfilePhotoPicker';
 import {
   FieldLabel,
   getPastelAvatarClass,
@@ -32,9 +35,12 @@ export const ProfileMenu: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordSectionOpen, setPasswordSectionOpen] = useState(false);
   const [showPasswords, setShowPasswords] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -44,7 +50,8 @@ export const ProfileMenu: React.FC = () => {
   const displayTitle = profile?.displayName || ROLE_LABELS[role];
   const displayRole = profile?.roleLabel || ROLE_LABELS[role];
   const displayEmail = profile?.email || '';
-  const canEditContact = role === 'super_admin' || role === 'admin';
+  const activePhotoUrl = profile?.photoUrl || null;
+  const canEditContact = isSuperOrAdminRole(role);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -70,9 +77,12 @@ export const ProfileMenu: React.FC = () => {
     setDisplayName(profile?.displayName || ROLE_LABELS[role]);
     setEmail(profile?.email || '');
     setPhone(profile?.phone || '');
+    setPhotoUrl(profile?.photoUrl || null);
+    setPhotoError(null);
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
+    setPasswordSectionOpen(false);
     setShowPasswords(false);
     setFormError(null);
     setEditModalOpen(true);
@@ -112,6 +122,7 @@ export const ProfileMenu: React.FC = () => {
               phone: phone.trim(),
             }
           : {}),
+        photoUrl,
         currentPassword: wantsPasswordChange ? currentPassword : '',
         newPassword: wantsPasswordChange ? newPassword.trim() : '',
       });
@@ -133,13 +144,21 @@ export const ProfileMenu: React.FC = () => {
           aria-expanded={dropdownOpen}
           className="h-9 px-2 rounded-2xl bg-transparent hover:bg-[#F4F1F8]/80 inline-flex items-center gap-2 transition-colors cursor-pointer focus:outline-none"
         >
-          <span
-            className={`w-8 h-8 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${getPastelAvatarClass(
-              displayTitle,
-            )} border-0`}
-          >
-            {getInitials(displayTitle)}
-          </span>
+          {activePhotoUrl ? (
+            <img
+              src={activePhotoUrl}
+              alt={displayTitle}
+              className="w-8 h-8 rounded-full object-cover object-top border border-[#DDD6FE] bg-white shrink-0"
+            />
+          ) : (
+            <span
+              className={`w-8 h-8 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${getPastelAvatarClass(
+                displayTitle,
+              )} border-0`}
+            >
+              {getInitials(displayTitle)}
+            </span>
+          )}
           <span className="hidden sm:block text-left max-w-[150px]">
             <span className="block text-xs font-semibold text-slate-900 truncate">
               {displayTitle}
@@ -157,11 +176,28 @@ export const ProfileMenu: React.FC = () => {
             role="menu"
             className="absolute right-0 top-full mt-2 w-64 rounded-2xl border border-[#EAE6F0] bg-white shadow-xl overflow-hidden z-50"
           >
-            <div className="px-4 py-3 bg-gradient-to-r from-[#FFF5F7] via-[#F7F4FF] to-[#EFFBF6] border-b border-[#EFEBF5]">
-              <p className="text-xs font-bold text-[#6D28D9] truncate">{displayRole}</p>
-              {displayEmail && (
-                <p className="text-[11px] text-slate-600 truncate mt-0.5">{displayEmail}</p>
+            <div className="px-4 py-3 bg-gradient-to-r from-[#FFF5F7] via-[#F7F4FF] to-[#EFFBF6] border-b border-[#EFEBF5] flex items-center gap-2.5">
+              {activePhotoUrl ? (
+                <img
+                  src={activePhotoUrl}
+                  alt={displayTitle}
+                  className="w-9 h-9 rounded-full object-cover object-top border border-[#DDD6FE] bg-white shrink-0"
+                />
+              ) : (
+                <span
+                  className={`w-9 h-9 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${getPastelAvatarClass(
+                    displayTitle,
+                  )}`}
+                >
+                  {getInitials(displayTitle)}
+                </span>
               )}
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#6D28D9] truncate">{displayRole}</p>
+                {displayEmail && (
+                  <p className="text-[11px] text-slate-600 truncate mt-0.5">{displayEmail}</p>
+                )}
+              </div>
             </div>
 
             <div className="p-1.5 space-y-0.5">
@@ -197,7 +233,8 @@ export const ProfileMenu: React.FC = () => {
         open={editModalOpen}
         onClose={() => setEditModalOpen(false)}
         title="Edit Profile"
-        subtitle={`Manage your account details and password (${displayRole})`}
+        subtitle="Update personal details, portrait photo, and account password"
+        maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSaveProfile} className="space-y-4">
           {formError && (
@@ -206,155 +243,215 @@ export const ProfileMenu: React.FC = () => {
             </div>
           )}
 
-          <div>
-            <FieldLabel label="Full Name" required />
-            <input
-              type="text"
-              required
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Enter your display name"
-              className={inputClassName}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <FieldLabel label="Email Address" />
-                <div className="relative">
-                  <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="email"
-                    data-no-autocase="true"
-                    value={email}
-                    readOnly={!canEditContact}
-                    disabled={!canEditContact}
-                    onChange={(e) => {
-                      if (canEditContact) setEmail(e.target.value);
-                    }}
-                    placeholder="name@sanskarpreschool.in"
-                    className={`${inputClassName} pl-9 ${
-                      !canEditContact
-                        ? 'pr-9 bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed'
-                        : ''
-                    }`}
-                  />
-                  {!canEditContact && (
-                    <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  )}
-                </div>
+          {/* Top Identity Card: Portrait Photo + Account Info */}
+          <div className="rounded-2xl border border-[#EAE6F0] bg-gradient-to-br from-[#FCFBFD] via-white to-[#F8F5FF] p-4 sm:p-5">
+            <div className="grid grid-cols-1 sm:grid-cols-[152px_1fr] gap-5 items-center">
+              <div className="flex justify-center sm:justify-start">
+                <ProfilePhotoPicker
+                  idPrefix={`login-profile-photo-${role}`}
+                  avatarKey={displayName || profile?.id || role}
+                  displayName={displayName || ROLE_LABELS[role]}
+                  photoUrl={photoUrl}
+                  error={photoError}
+                  folder="profiles"
+                  variant="portrait-slot"
+                  onChangePhoto={setPhotoUrl}
+                  onError={setPhotoError}
+                />
               </div>
-              <div>
-                <FieldLabel label="Mobile Number" />
-                <div className="relative">
-                  <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    data-no-autocase="true"
-                    value={phone}
-                    readOnly={!canEditContact}
-                    disabled={!canEditContact}
-                    onChange={(e) => {
-                      if (canEditContact) setPhone(e.target.value);
-                    }}
-                    placeholder="+91 98XXX XXXXX"
-                    className={`${inputClassName} pl-9 ${
-                      !canEditContact
-                        ? 'pr-9 bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed'
-                        : ''
-                    }`}
-                  />
-                  {!canEditContact && (
-                    <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  )}
+
+              <div className="space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F3FF] border border-[#E9D5FF] px-2.5 py-0.5 text-[11px] font-medium text-[#6D28D9]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{displayRole}</span>
+                  </span>
                 </div>
+
+                <div>
+                  <FieldLabel label="Full Name" required />
+                  <div className="relative">
+                    <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Enter your display name"
+                      className={`${inputClassName} pl-9`}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel label="Email Address" />
+                  <div className="relative">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      data-no-autocase="true"
+                      value={email}
+                      readOnly={!canEditContact}
+                      disabled={!canEditContact}
+                      onChange={(e) => {
+                        if (canEditContact) setEmail(e.target.value);
+                      }}
+                      placeholder="name@sanskarpreschool.in"
+                      className={`${inputClassName} pl-9 ${
+                        !canEditContact
+                          ? 'pr-9 bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed'
+                          : ''
+                      }`}
+                    />
+                    {!canEditContact && (
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel label="Mobile Number" />
+                  <div className="relative">
+                    <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      data-no-autocase="true"
+                      value={phone}
+                      readOnly={!canEditContact}
+                      disabled={!canEditContact}
+                      onChange={(e) => {
+                        if (canEditContact) setPhone(e.target.value);
+                      }}
+                      placeholder="+91 98XXX XXXXX"
+                      className={`${inputClassName} pl-9 ${
+                        !canEditContact
+                          ? 'pr-9 bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed'
+                          : ''
+                      }`}
+                    />
+                    {!canEditContact && (
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
+                  </div>
+                </div>
+
+                {!canEditContact && (
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                    <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                    <span>Only Super Admin, Admin, Principal, and Vice Principal can update email or mobile number.</span>
+                  </p>
+                )}
               </div>
             </div>
-            {!canEditContact && (
-              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                <Lock className="w-3 h-3 text-slate-400 shrink-0" />
-                <span>Only Super Admin and Admin can change Email ID and Mobile Number.</span>
-              </p>
-            )}
           </div>
 
-          {/* Change Password Section */}
+          {/* Collapsible Security / Password Section */}
           <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF9FC] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center">
-                  <KeyRound className="w-3.5 h-3.5" />
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
                 </span>
                 <div>
-                  <p className="text-xs font-bold text-slate-900">Change Password</p>
+                  <p className="text-xs font-semibold text-slate-900">Account Password</p>
                   <p className="text-[11px] text-slate-500">
                     {profile?.hasCustomPassword
-                      ? 'Leave blank if you do not want to change your password'
-                      : 'Optional — set a password for your account'}
+                      ? 'Password protected — update anytime'
+                      : 'Optional password protection'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPasswords((prev) => !prev)}
-                className="text-[11px] font-semibold text-[#6D28D9] hover:underline inline-flex items-center gap-1"
-              >
-                {showPasswords ? (
-                  <>
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span>Hide</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Show</span>
-                  </>
+
+              <div className="flex items-center gap-2">
+                {passwordSectionOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswords((prev) => !prev)}
+                    className="text-[11px] font-medium text-[#6D28D9] hover:underline inline-flex items-center gap-1 px-2 py-1"
+                  >
+                    {showPasswords ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hide</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Show</span>
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (passwordSectionOpen) {
+                      setPasswordSectionOpen(false);
+                      setCurrentPassword('');
+                      setNewPassword('');
+                      setConfirmPassword('');
+                      setShowPasswords(false);
+                    } else {
+                      setPasswordSectionOpen(true);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-[#DDD6FE] bg-white text-xs font-medium text-[#6D28D9] hover:bg-[#F5F3FF] transition-colors cursor-pointer"
+                >
+                  {passwordSectionOpen
+                    ? 'Cancel Change'
+                    : profile?.hasCustomPassword
+                      ? 'Change Password'
+                      : 'Set Password'}
+                </button>
+              </div>
             </div>
 
-            {profile?.hasCustomPassword && (
-              <div>
-                <FieldLabel label="Current Password" />
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  data-no-autocase="true"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Enter current password"
-                  className={inputClassName}
-                />
+            {passwordSectionOpen && (
+              <div className="pt-2 border-t border-[#EFEBF5] space-y-3">
+                {profile?.hasCustomPassword && (
+                  <div>
+                    <FieldLabel label="Current Password" />
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      data-no-autocase="true"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      className={inputClassName}
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel label="New Password" />
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      data-no-autocase="true"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Minimum 6 characters"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Confirm Password" />
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      data-no-autocase="true"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className={inputClassName}
+                    />
+                  </div>
+                </div>
               </div>
             )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <FieldLabel label="New Password" />
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  data-no-autocase="true"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className={inputClassName}
-                />
-              </div>
-              <div>
-                <FieldLabel label="Confirm Password" />
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  data-no-autocase="true"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
-                  className={inputClassName}
-                />
-              </div>
-            </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EFEBF5]">
             <button
               type="button"
               onClick={() => setEditModalOpen(false)}
@@ -404,6 +501,13 @@ export const LoginScreen: React.FC = () => {
               alt="Sanskar Pre-school and Daycare"
               className="h-14 w-auto object-contain mx-auto"
             />
+            {profile?.photoUrl && (
+              <img
+                src={profile.photoUrl}
+                alt={profile.displayName || ROLE_LABELS[role]}
+                className="w-20 h-24 rounded-2xl object-cover object-top border-2 border-[#DDD6FE] bg-white mx-auto shadow-xs"
+              />
+            )}
             <h1 className="text-lg font-bold text-slate-900">Sign in to Sanskar ERP</h1>
             <p className="text-xs text-slate-500">
               {profile?.displayName || ROLE_LABELS[role]} · {profile?.roleLabel || ROLE_LABELS[role]}

@@ -32,11 +32,55 @@ import {
   StatusLabel,
 } from '../../../shared/components/SharedUI';
 
-const BRANCH_TOP_ACCENTS = [
-  'border-t-[3px] border-t-[#FDA4AF]',
-  'border-t-[3px] border-t-[#93C5FD]',
-  'border-t-[3px] border-t-[#86EFAC]',
-  'border-t-[3px] border-t-[#C4B5FD]',
+const BRANCH_CARD_THEMES = [
+  {
+    surface: 'border-[#FECDD6] bg-white shadow-[0_8px_24px_-14px_rgba(225,29,72,0.2)]',
+    topBar: 'from-[#FB7185] to-[#E11D48]',
+    iconBg:
+      'bg-gradient-to-br from-[#FB7185] to-[#E11D48] text-white shadow-[0_6px_14px_-4px_rgba(225,29,72,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#FECDD6]/75',
+    divider: 'border-[#FECDD6]/60',
+  },
+  {
+    surface: 'border-[#BFDBFE] bg-white shadow-[0_8px_24px_-14px_rgba(37,99,235,0.2)]',
+    topBar: 'from-[#60A5FA] to-[#2563EB]',
+    iconBg:
+      'bg-gradient-to-br from-[#60A5FA] to-[#2563EB] text-white shadow-[0_6px_14px_-4px_rgba(37,99,235,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#BFDBFE]/75',
+    divider: 'border-[#BFDBFE]/60',
+  },
+  {
+    surface: 'border-[#A7F3D0] bg-white shadow-[0_8px_24px_-14px_rgba(5,150,105,0.2)]',
+    topBar: 'from-[#34D399] to-[#059669]',
+    iconBg:
+      'bg-gradient-to-br from-[#34D399] to-[#059669] text-white shadow-[0_6px_14px_-4px_rgba(5,150,105,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#A7F3D0]/75',
+    divider: 'border-[#A7F3D0]/60',
+  },
+  {
+    surface: 'border-[#DDD6FE] bg-white shadow-[0_8px_24px_-14px_rgba(124,58,237,0.2)]',
+    topBar: 'from-[#A78BFA] to-[#7C3AED]',
+    iconBg:
+      'bg-gradient-to-br from-[#A78BFA] to-[#7C3AED] text-white shadow-[0_6px_14px_-4px_rgba(124,58,237,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#DDD6FE]/75',
+    divider: 'border-[#DDD6FE]/60',
+  },
+  {
+    surface: 'border-[#FED7AA] bg-white shadow-[0_8px_24px_-14px_rgba(234,88,12,0.2)]',
+    topBar: 'from-[#FB923C] to-[#EA580C]',
+    iconBg:
+      'bg-gradient-to-br from-[#FB923C] to-[#EA580C] text-white shadow-[0_6px_14px_-4px_rgba(234,88,12,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#FED7AA]/75',
+    divider: 'border-[#FED7AA]/60',
+  },
+  {
+    surface: 'border-[#FDE68A] bg-white shadow-[0_8px_24px_-14px_rgba(217,119,6,0.2)]',
+    topBar: 'from-[#FBBF24] to-[#D97706]',
+    iconBg:
+      'bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-white shadow-[0_6px_14px_-4px_rgba(217,119,6,0.45)]',
+    metricBg: 'bg-[#FAF9FC] border-[#FDE68A]/75',
+    divider: 'border-[#FDE68A]/60',
+  },
 ];
 
 function extractBranchWords(name: string): string[] {
@@ -538,28 +582,28 @@ export const BranchesView: React.FC<{
         {/* Quiet Unified Summary Strip */}
         <div className="luxury-card rounded-3xl px-5 py-4 grid grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-0 lg:divide-x divide-[#F2EEF7]">
           <div className="lg:pr-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <p className="text-[11px] font-bold text-slate-400">
               Classes &amp; Divisions
             </p>
             <p className="text-xl font-bold text-slate-900 mt-0.5">{branchDivisions.length}</p>
             <p className="text-xs text-slate-500 mt-0.5">Configured under branch</p>
           </div>
           <div className="lg:px-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <p className="text-[11px] font-bold text-slate-400">
               Active Students
             </p>
             <p className="text-xl font-bold text-slate-900 mt-0.5">{branchStudents.length}</p>
             <p className="text-xs text-slate-500 mt-0.5">Currently enrolled</p>
           </div>
           <div className="lg:px-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <p className="text-[11px] font-bold text-slate-400">
               Staff Members
             </p>
             <p className="text-xl font-bold text-slate-900 mt-0.5">{branchStaff.length}</p>
             <p className="text-xs text-slate-500 mt-0.5">Assigned to this branch</p>
           </div>
           <div className="lg:pl-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <p className="text-[11px] font-bold text-slate-400">
               Daycare Children
             </p>
             <p className="text-xl font-bold text-slate-900 mt-0.5">
@@ -591,14 +635,14 @@ export const BranchesView: React.FC<{
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
               <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <p className="text-[11px] font-bold text-slate-400">
                   Branch Code &amp; Session
                 </p>
                 <p className="font-semibold text-slate-900 mt-1">{activeBranch.code}</p>
                 <p className="text-xs text-slate-500 mt-0.5">Session: {activeBranch.academicYear}</p>
               </div>
               <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <p className="text-[11px] font-bold text-slate-400">
                   Phone Number
                 </p>
                 <p className="font-semibold text-slate-900 mt-1">{activeBranch.phone}</p>
@@ -607,7 +651,7 @@ export const BranchesView: React.FC<{
             </div>
 
             <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5 text-sm">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400">
                 Campus Address
               </p>
               <p className="text-slate-800 mt-1 flex items-start gap-2">
@@ -618,7 +662,7 @@ export const BranchesView: React.FC<{
 
             <div className="space-y-2 pt-1">
               <div className="flex items-center justify-between">
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                <p className="text-xs font-bold text-slate-400">
                   Classes &amp; Divisions ({branchDivisions.length})
                 </p>
                 {onNavigate && (
@@ -667,7 +711,7 @@ export const BranchesView: React.FC<{
                   </span>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">Daycare Facility</h3>
-                    <p className="text-xs text-slate-500">Manage daycare access for this branch</p>
+                    <p className="text-xs text-slate-500">Daycare availability at this branch</p>
                   </div>
                 </div>
                 <StatusLabel
@@ -707,7 +751,7 @@ export const BranchesView: React.FC<{
                   </span>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">Branch Operational Status</h3>
-                    <p className="text-xs text-slate-500">Activate or pause branch operations</p>
+                    <p className="text-xs text-slate-500">Current operational status of this branch</p>
                   </div>
                 </div>
                 <StatusLabel
@@ -739,11 +783,7 @@ export const BranchesView: React.FC<{
       <PageHeader
         eyebrow="School Setup"
         title="School Branches"
-        subtitle={
-          canManageBranches
-            ? 'Create preschool branches for your active academic year, then select any branch to add its classes'
-            : 'View your assigned branch details (only Super Admin and Admin can create or pause branches)'
-        }
+        subtitle="Preschool branch locations, academic sessions, and campus details"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {onNavigate && (
@@ -933,56 +973,79 @@ export const BranchesView: React.FC<{
 
           {/* Mobile Branch Cards */}
           <div className="md:hidden space-y-3">
-            {filteredBranches.map((br) => {
+            {filteredBranches.map((br, idx) => {
               const count = students.filter(
                 (s) => s.branchId === br.id && s.status === 'Active',
               ).length;
               const divCount = divisions.filter((d) => d.branchId === br.id).length;
+              const theme = BRANCH_CARD_THEMES[idx % BRANCH_CARD_THEMES.length];
               return (
                 <div
                   key={br.id}
                   onClick={() => openBranchDetail(br.id)}
-                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 cursor-pointer border-t-[3px] border-t-[#FECDD6]"
+                  className={`relative rounded-3xl border overflow-hidden cursor-pointer transition-all hover:-translate-y-0.5 ${theme.surface}`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">{br.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {br.code} · {br.academicYear} · {divCount} classes · {count} kids
-                      </p>
+                  <div className={`h-[4px] w-full bg-gradient-to-r ${theme.topBar}`} />
+                  <div className="relative z-10 p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${theme.iconBg}`}
+                        >
+                          <Building2 className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">{br.name}</p>
+                          <p className="text-xs font-semibold text-slate-700 truncate">
+                            {br.code} · {br.academicYear}
+                          </p>
+                        </div>
+                      </div>
+                      <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
                     </div>
-                    <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
-                  </div>
-                  <p className="text-xs text-slate-600">{br.address}</p>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span>{br.phone}</span>
-                    <StatusLabel
-                      label={`Daycare: ${br.daycareAvailable ? 'Enabled' : 'Disabled'}`}
-                      tone={br.daycareAvailable ? 'emerald' : 'slate'}
-                    />
-                  </div>
-                  <div
-                    className="flex items-center gap-2 pt-2 border-t border-[#F4F0F9]"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openBranchDetail(br.id)}
-                      className={`${secondaryButtonClassName} flex-1`}
+
+                    <div
+                      className={`rounded-2xl border px-3 py-2 flex items-center justify-between gap-2 text-xs ${theme.metricBg}`}
                     >
-                      <Eye className="w-4 h-4 text-[#6D28D9]" />
-                      <span>View Details</span>
-                    </button>
-                    {onNavigate && (
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        <strong className="text-slate-900">{divCount}</strong> classes ·{' '}
+                        <strong className="text-slate-900">{count}</strong> kids
+                      </span>
+                      <StatusLabel
+                        label={`Daycare: ${br.daycareAvailable ? 'Enabled' : 'Disabled'}`}
+                        tone={br.daycareAvailable ? 'emerald' : 'slate'}
+                      />
+                    </div>
+
+                    <p className="text-xs font-medium text-slate-700">{br.address}</p>
+                    <p className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                      <span>{br.phone}</span>
+                    </p>
+
+                    <div
+                      className={`flex items-center gap-2 pt-2.5 border-t ${theme.divider}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
-                        onClick={() => openBranchClasses(br.id)}
-                        className="min-h-[38px] px-3 py-1 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] text-xs font-semibold text-[#1D4ED8] inline-flex items-center gap-1"
+                        onClick={() => openBranchDetail(br.id)}
+                        className="min-h-[36px] flex-1 px-3 py-1 rounded-2xl border border-[#E5E0EE] bg-white text-xs font-semibold text-slate-800 hover:bg-[#FAF8FF] inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
-                        <span>Classes</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        <Eye className="w-4 h-4 text-[#6D28D9]" />
+                        <span>View Details</span>
                       </button>
-                    )}
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => openBranchClasses(br.id)}
+                          className="min-h-[36px] px-3 py-1 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1 transition-colors"
+                        >
+                          <span>Classes</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -996,6 +1059,7 @@ export const BranchesView: React.FC<{
               (s) => s.branchId === br.id && s.status === 'Active',
             ).length;
             const divCount = divisions.filter((d) => d.branchId === br.id).length;
+            const theme = BRANCH_CARD_THEMES[idx % BRANCH_CARD_THEMES.length];
             return (
               <div
                 key={br.id}
@@ -1008,113 +1072,120 @@ export const BranchesView: React.FC<{
                     openBranchDetail(br.id);
                   }
                 }}
-                className={`text-left cursor-pointer luxury-card luxury-card-hover rounded-3xl p-5 flex flex-col justify-between gap-4 transition-all ${BRANCH_TOP_ACCENTS[idx % BRANCH_TOP_ACCENTS.length]}`}
+                className={`relative text-left cursor-pointer rounded-3xl border overflow-hidden flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg ${theme.surface}`}
               >
-                <div className="space-y-3.5">
-                  {/* Top Row */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-10 h-10 rounded-full bg-[#FFE8D9] border border-[#FED3B8] text-[#C2410C] flex items-center justify-center shrink-0">
-                        <Building2 className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-slate-900 truncate">
-                          {br.name}
-                        </h3>
-                        <p className="text-xs text-slate-500 font-medium truncate">
-                          {br.code} · {br.academicYear}
-                        </p>
+                <div className={`h-[4px] w-full bg-gradient-to-r ${theme.topBar}`} />
+                <div className="relative z-10 p-5 flex flex-col justify-between gap-4 flex-1">
+                  <div className="space-y-3.5">
+                    {/* Top Row */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${theme.iconBg}`}
+                        >
+                          <Building2 className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-slate-900 truncate">
+                            {br.name}
+                          </h3>
+                          <p className="text-xs font-semibold text-slate-700 truncate">
+                            {br.code} · {br.academicYear}
+                          </p>
+                        </div>
                       </div>
+                      <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
                     </div>
-                    <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
-                  </div>
 
-                  {/* Key Metrics & Daycare Status */}
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-slate-600 tabular-nums">
-                      <strong className="text-slate-900">{divCount}</strong> class
-                      {divCount === 1 ? '' : 'es'} ·{' '}
-                      <strong className="text-slate-900">{count}</strong> student
-                      {count === 1 ? '' : 's'}
-                    </span>
-                    <StatusLabel
-                      label={br.daycareAvailable ? 'Daycare: Enabled' : 'Daycare: Disabled'}
-                      tone={br.daycareAvailable ? 'emerald' : 'slate'}
-                    />
-                  </div>
-
-                  {/* Location & Contact */}
-                  <div className="space-y-1 text-xs text-slate-500">
-                    <p className="flex items-center gap-1.5 truncate">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{br.address}</span>
-                    </p>
-                    <p className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>{br.phone}</span>
-                      </span>
-                      <span className="text-[11px] font-medium text-slate-400 shrink-0">
-                        {br.receiptPrefix}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-
-                {/* Quiet Footer */}
-                <div
-                  className="pt-3 border-t border-[#F2EEF7] flex items-center justify-between gap-2 text-xs"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {onNavigate ? (
-                    <button
-                      type="button"
-                      onClick={() => openBranchClasses(br.id)}
-                      className="min-h-[32px] px-3 py-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] font-semibold hover:bg-[#DBEAFE] transition-colors inline-flex items-center gap-1"
+                    {/* Key Metrics & Daycare Status */}
+                    <div
+                      className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs ${theme.metricBg}`}
                     >
-                      <span>{canManageBranches ? 'Classes' : 'View Classes'}</span>
-                    </button>
-                  ) : (
-                    <span />
-                  )}
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        <strong className="text-slate-900">{divCount}</strong> class
+                        {divCount === 1 ? '' : 'es'} ·{' '}
+                        <strong className="text-slate-900">{count}</strong> student
+                        {count === 1 ? '' : 's'}
+                      </span>
+                      <StatusLabel
+                        label={br.daycareAvailable ? 'Daycare: Enabled' : 'Daycare: Disabled'}
+                        tone={br.daycareAvailable ? 'emerald' : 'slate'}
+                      />
+                    </div>
 
-                  <div className="inline-flex items-center gap-2">
-                    {canManageBranches && (
+                    {/* Location & Contact */}
+                    <div className="space-y-1 text-xs font-medium text-slate-700">
+                      <p className="flex items-center gap-1.5 truncate">
+                        <MapPin className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                        <span className="truncate">{br.address}</span>
+                      </p>
+                      <p className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 truncate">
+                          <Phone className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                          <span>{br.phone}</span>
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-700 shrink-0">
+                          {br.receiptPrefix}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Card Footer */}
+                  <div
+                    className={`pt-3 border-t flex items-center justify-between gap-2 text-xs ${theme.divider}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {onNavigate ? (
                       <button
                         type="button"
-                        onClick={() => openEditBranchModal(br)}
-                        aria-label={`Edit ${br.name}`}
-                        className="h-7 w-7 rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] text-[#6D28D9] hover:bg-[#EDE9FE] inline-flex items-center justify-center transition-colors"
+                        onClick={() => openBranchClasses(br.id)}
+                        className="min-h-[32px] px-3 py-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] font-semibold hover:bg-[#DBEAFE] transition-colors inline-flex items-center gap-1"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{canManageBranches ? 'Classes' : 'View Classes'}</span>
                       </button>
+                    ) : (
+                      <span />
                     )}
-                    {canManageBranches && branches.length > 1 && (
+
+                    <div className="inline-flex items-center gap-2">
+                      {canManageBranches && (
+                        <button
+                          type="button"
+                          onClick={() => openEditBranchModal(br)}
+                          aria-label={`Edit ${br.name}`}
+                          className="h-7 w-7 rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] text-[#6D28D9] hover:bg-[#EDE9FE] inline-flex items-center justify-center transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canManageBranches && branches.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Delete branch "${br.name}" and all its linked classes and records?`,
+                              )
+                            ) {
+                              deleteBranch(br.id);
+                            }
+                          }}
+                          aria-label={`Delete ${br.name}`}
+                          className="h-7 w-7 rounded-xl border border-[#EFEBF5] bg-white text-slate-500 hover:border-[#FECDD6] hover:bg-[#FFF1F3] hover:text-[#BE123C] inline-flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Delete branch "${br.name}" and all its linked classes and records?`,
-                            )
-                          ) {
-                            deleteBranch(br.id);
-                          }
-                        }}
-                        aria-label={`Delete ${br.name}`}
-                        className="h-7 w-7 rounded-xl border border-[#EFEBF5] bg-white text-slate-400 hover:border-[#FECDD6] hover:bg-[#FFF1F3] hover:text-[#BE123C] inline-flex items-center justify-center transition-colors"
+                        onClick={() => openBranchDetail(br.id)}
+                        className="inline-flex items-center gap-1 font-semibold text-[#6D28D9] hover:text-[#5B21B6] transition-colors"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>View &amp; Manage</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openBranchDetail(br.id)}
-                      className="inline-flex items-center gap-1 font-semibold text-[#6D28D9] hover:text-[#5B21B6]"
-                    >
-                      <span>View &amp; Manage</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    </div>
                   </div>
                 </div>
               </div>

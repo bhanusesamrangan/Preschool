@@ -17,21 +17,25 @@ import {
   CheckCircle2,
   Receipt,
   ReceiptIndianRupee,
-  ShieldCheck,
   Sparkles,
   UserPlus,
   UsersRound,
   Wallet,
 } from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
-import {CLASS_NAMES, NavSection} from '../../../shared/types/erp';
+import {
+  CLASS_NAMES,
+  isAdminTierRole,
+  NavSection,
+  ROLE_LABELS,
+} from '../../../shared/types/erp';
 import {
   formatINR,
   formatShortDate,
   getDistinctClasses,
-  getFeeStatus,
   getGreeting,
   getParentHonorific,
+  resolveStudentFeeSnapshot,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
@@ -55,18 +59,19 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     selectedBranchId,
     teacherScope,
     parentStudentId,
+    academicSessions,
     branches,
     divisions,
     students,
     attendance,
+    feeHeads,
+    feeStructures,
     transactions,
     expenses,
     enquiries,
     diaryEntries,
     circulars,
     getBranchName,
-    decideExpenseApproval,
-    requestOrApproveReceiptCancel,
   } = useERP();
 
   if (role === 'branch_head') {
@@ -93,17 +98,19 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         (c.targetClass === 'ALL' || c.targetClass === child.className) &&
         (c.targetDivision === 'ALL' || c.targetDivision === child.divisionName),
     );
-    const netFee = Math.max(0, child.annualFee - child.discountAmount);
-    const pendingDue = Math.max(0, netFee - child.paidAmount);
-    const feeStatus = getFeeStatus(
-      child.annualFee,
-      child.discountAmount,
-      child.paidAmount,
-      child.dueDate,
+    const activeFeeHeads = feeHeads.filter((h) => h.isActive);
+    const {
+      netFee,
+      balance: pendingDue,
+      feeState: feeStatus,
+    } = resolveStudentFeeSnapshot(
+      child,
+      feeStructures,
+      activeFeeHeads,
+      academicSessions,
+      branches,
     );
-    const presentCount = childAtt.filter(
-      (a) => a.status === 'Present' || a.status === 'Half-Day',
-    ).length;
+    const presentCount = childAtt.filter((a) => a.status !== 'Absent').length;
     const attRate = childAtt.length ? Math.round((presentCount / childAtt.length) * 100) : 100;
 
     return (
@@ -130,7 +137,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           }
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
           <KpiCard
             tone="emerald"
             icon={CalendarCheck2}
@@ -274,9 +281,10 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         a.className === teacherScope.className &&
         a.divisionName === teacherScope.divisionName,
     );
-    const presentToday = todayRecs.filter(
-      (a) => a.status === 'Present' || a.status === 'Half-Day',
-    ).length;
+    const absentTodayIds = new Set(
+      todayRecs.filter((a) => a.status === 'Absent').map((a) => a.studentId),
+    );
+    const presentToday = classStudents.filter((s) => !absentTodayIds.has(s.id)).length;
 
     return (
       <div>
@@ -296,7 +304,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           }
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
           <KpiCard
             tone="lavender"
             icon={UsersRound}
@@ -360,8 +368,8 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                       )}
                   </div>
                   <StatusLabel
-                    label={rec?.status || 'Not Marked'}
-                    tone={getToneForStatus(rec?.status || 'Pending')}
+                    label={rec?.status || 'Present'}
+                    tone={getToneForStatus(rec?.status || 'Present')}
                   />
                 </div>
               );
@@ -421,16 +429,25 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     [enquiries, selectedBranchId],
   );
 
-  const presentCount = scopedAttendance.filter(
-    (a) => a.status === 'Present' || a.status === 'Half-Day',
-  ).length;
+  const absentStudentIds = useMemo(
+    () =>
+      new Set(
+        scopedAttendance.filter((a) => a.status === 'Absent').map((a) => a.studentId),
+      ),
+    [scopedAttendance],
+  );
+  const presentCount = scopedStudents.filter((s) => !absentStudentIds.has(s.id)).length;
   const attendancePct = scopedStudents.length
     ? Math.round((presentCount / scopedStudents.length) * 100)
     : 0;
 
+  const activeFeeHeads = useMemo(() => feeHeads.filter((h) => h.isActive), [feeHeads]);
   const monthlyCollected = scopedTransactions.reduce((sum, t) => sum + t.amount, 0);
   const pendingDues = scopedStudents.reduce(
-    (sum, s) => sum + Math.max(0, s.annualFee - s.discountAmount - s.paidAmount),
+    (sum, s) =>
+      sum +
+      resolveStudentFeeSnapshot(s, feeStructures, activeFeeHeads, academicSessions, branches)
+        .balance,
     0,
   );
   const monthlyExpenses = scopedExpenses.reduce((sum, e) => sum + e.amount, 0);
@@ -468,7 +485,6 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
   const pendingExpenses = expenses.filter(
     (e) => e.approvalStatus === 'Pending Super Admin Approval',
   );
-  const pendingCancellations = transactions.filter((t) => t.status === 'Pending Cancellation');
 
   return (
     <div>
@@ -477,7 +493,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         <div className="h-[4px] w-full pastel-ribbon" />
         <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/90 border border-[#FECDD6] px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#BE123C] mb-2 shadow-2xs">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/90 border border-[#FECDD6] px-3 py-1 text-[11px] font-bold tracking-wide text-[#BE123C] mb-2 shadow-2xs">
               <Sparkles className="w-3.5 h-3.5 text-[#FB7185]" />
               <span>
                 {role === 'super_admin'
@@ -491,7 +507,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                 : getGreeting(profile?.displayName || 'Suresh Nair')}
             </h1>
             <p className="mt-1 text-xs sm:text-[13px] text-slate-600 font-medium">
-              {role === 'admin' ? 'School Overview · ' : ''}
+              {isAdminTierRole(role) ? 'School Overview · ' : ''}
               {getBranchName(selectedBranchId)} · Year 2026-27 ·{' '}
               {formatShortDate(TODAY_ISO)}
             </p>
@@ -519,7 +535,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
       </section>
 
       {/* Multicolor Pastel KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4 mb-6">
+      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4 mb-6">
         <KpiCard
           tone="rose"
           icon={UsersRound}
@@ -573,94 +589,6 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           onClick={() => onNavigate('admissions')}
         />
       </div>
-
-      {/* Super Admin Approval Queue */}
-      {role === 'super_admin' && (pendingExpenses.length > 0 || pendingCancellations.length > 0) && (
-        <div className="mb-6 luxury-card rounded-3xl overflow-hidden">
-          <div className="h-[3px] w-full pastel-ribbon" />
-          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFFDF8] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#FFE4E8] text-[#BE123C] flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Waiting for Your Approval</h2>
-                <p className="text-xs text-slate-500">
-                  Expenses over ₹10,000 and requests to cancel fee receipts
-                </p>
-              </div>
-            </div>
-            <StatusLabel
-              label={`${pendingExpenses.length + pendingCancellations.length} pending`}
-              tone="amber"
-            />
-          </div>
-
-          <div className="divide-y divide-[#F2EEF7]">
-            {pendingExpenses.map((exp) => (
-              <div
-                key={exp.id}
-                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900">{exp.description}</p>
-                  <p className="text-xs text-slate-500">
-                    {getBranchName(exp.branchId)} · {exp.category} · {formatShortDate(exp.date)} ·{' '}
-                    <span className="tabular-nums font-bold text-slate-900">
-                      {formatINR(exp.amount)}
-                    </span>
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => decideExpenseApproval(exp.id, 'Rejected')}
-                    className={secondaryButtonClassName}
-                  >
-                    Reject
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => decideExpenseApproval(exp.id, 'Approved')}
-                    className={primaryButtonClassName}
-                  >
-                    Approve Expense
-                  </button>
-                </div>
-              </div>
-            ))}
-
-            {pendingCancellations.map((tx) => {
-              const stu = students.find((s) => s.id === tx.studentId);
-              return (
-                <div
-                  key={tx.id}
-                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900">
-                      Receipt Cancellation · {tx.receiptNo} ({stu?.name || 'Student'})
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {getBranchName(tx.branchId)} · {tx.remarks} ·{' '}
-                      <span className="tabular-nums font-bold text-slate-900">
-                        {formatINR(tx.amount)}
-                      </span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => requestOrApproveReceiptCancel(tx.id)}
-                    className={primaryButtonClassName}
-                  >
-                    Approve Cancellation
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
@@ -873,11 +801,11 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         </div>
       </div>
 
-      {role === 'admin' && (
+      {isAdminTierRole(role) && (
         <p className="mt-4 text-xs text-slate-500 flex items-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 text-[#047857] shrink-0" />
           <span>
-            Admin View — use the branch dropdown at the top to switch between branches.
+            {ROLE_LABELS[role]} View — use the branch dropdown at the top to switch between branches.
           </span>
         </p>
       )}

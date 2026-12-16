@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Clock, Edit3, GraduationCap, Plus, ReceiptIndianRupee, Trash2 } from 'lucide-react';
+import { ArrowRight, Building2, Clock, Edit3, GraduationCap, Plus, ReceiptIndianRupee, Trash2 } from 'lucide-react';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
   CLASS_NAMES,
@@ -8,6 +8,7 @@ import {
   NavSection,
   ShiftTiming,
 } from '../../../shared/types/erp';
+import { formatTime12 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
   FieldLabel,
@@ -17,18 +18,10 @@ import {
   PageHeader,
   PastelSelect,
   StatusLabel,
+  TimePicker12,
   primaryButtonClassName,
   secondaryButtonClassName,
 } from '../../../shared/components/SharedUI';
-
-function formatTime12(time24: string): string {
-  if (!time24 || !time24.includes(':')) return '9:00 AM';
-  const [hhStr, mmStr] = time24.split(':');
-  const hh = Number(hhStr);
-  const suffix = hh >= 12 ? 'PM' : 'AM';
-  const h12 = hh % 12 === 0 ? 12 : hh % 12;
-  return `${h12}:${mmStr} ${suffix}`;
-}
 
 function parseTime12To24(time12: string): string {
   const m = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(time12.trim());
@@ -210,11 +203,7 @@ export const ClassesView: React.FC<{
       <PageHeader
         eyebrow="School Setup"
         title="Classes & Divisions"
-        subtitle={
-          canManageClasses
-            ? 'Select a branch and add classes (Playgroup to Sr. KG) — Division is optional and teachers are assigned from Staff & Roles'
-            : 'View classes in your branch (only Super Admin and Admin can add new classes)'
-        }
+        subtitle="Preschool classes, divisions, and assigned teachers by branch"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {onNavigate && (
@@ -265,6 +254,8 @@ export const ClassesView: React.FC<{
             value={activeBranchId}
             onChange={(val) => setSelectedSetupBranchId(val)}
             tone="sky"
+            highlighted
+            icon={Building2}
             options={visibleBranches.map((b) => ({
               value: b.id,
               label: `${b.name} (${b.code})`,
@@ -558,28 +549,24 @@ export const ClassesView: React.FC<{
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <FieldLabel label="From Time" required />
-                <input
-                  type="time"
-                  required
+                <TimePicker12
+                  ariaLabel="From Time"
                   value={dFromTime}
-                  onChange={(e) => {
-                    setDFromTime(e.target.value);
+                  onChange={(v) => {
+                    setDFromTime(v);
                     setTimeError('');
                   }}
-                  className={inputClassName}
                 />
               </div>
               <div>
                 <FieldLabel label="To Time" required />
-                <input
-                  type="time"
-                  required
+                <TimePicker12
+                  ariaLabel="To Time"
                   value={dToTime}
-                  onChange={(e) => {
-                    setDToTime(e.target.value);
+                  onChange={(v) => {
+                    setDToTime(v);
                     setTimeError('');
                   }}
-                  className={inputClassName}
                 />
               </div>
             </div>

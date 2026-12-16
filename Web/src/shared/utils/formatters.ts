@@ -26,6 +26,47 @@ export function formatShortDate(iso: string): string {
   });
 }
 
+export function formatTime12(timeStr?: string | null): string {
+  const raw = (timeStr || '').trim();
+  if (!raw) return '—';
+  const amPmMatch = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(raw);
+  if (amPmMatch) {
+    const h = Number(amPmMatch[1]);
+    const h12 = h === 0 ? 12 : h > 12 ? h % 12 : h;
+    return `${h12}:${amPmMatch[2]} ${amPmMatch[3].toUpperCase()}`;
+  }
+  const m24 = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(raw);
+  if (!m24) return raw;
+  const hh = Number(m24[1]);
+  const mm = m24[2];
+  if (Number.isNaN(hh) || hh < 0 || hh > 23) return raw;
+  const suffix = hh >= 12 ? 'PM' : 'AM';
+  const h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${h12}:${mm} ${suffix}`;
+}
+
+export function formatTimestamp12(ts?: string | null): string {
+  const raw = (ts || '').trim();
+  if (!raw) return '—';
+  const spaceMatch = /^(\d{4}-\d{2}-\d{2})[T\s](\d{1,2}:\d{2})(?::\d{2})?/.exec(raw);
+  if (spaceMatch) {
+    return `${formatShortDate(spaceMatch[1])} · ${formatTime12(spaceMatch[2])}`;
+  }
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const datePart = parsed.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = parsed.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} · ${timePart}`;
+}
+
 export function daysOverdue(dueDateIso: string, referenceIso = TODAY_ISO): number {
   const due = new Date(`${dueDateIso}T00:00:00`).getTime();
   const ref = new Date(`${referenceIso}T00:00:00`).getTime();
@@ -94,7 +135,6 @@ const MALE_FIRST_NAMES = new Set([
 export function inferParentRelation(student?: {
   parentName?: string;
   parentRelation?: string;
-  authorizedPickups?: {name: string; relation: string}[];
 }): 'Father' | 'Mother' | '' {
   if (!student) return '';
   const explicitRel = (student.parentRelation || '').trim().toLowerCase();
@@ -109,24 +149,9 @@ export function inferParentRelation(student?: {
   if (/^(mrs|ms|miss|smt)\.?$/.test(firstToken)) return 'Mother';
   if (/^(mr|shri)\.?$/.test(firstToken)) return 'Father';
 
-  const matchingPickup = (student.authorizedPickups || []).find(
-    (p) => p.name.trim().toLowerCase() === normalizedName,
-  );
-  if (matchingPickup) {
-    const rel = matchingPickup.relation.trim().toLowerCase();
-    if (/mother|mom|grandmother|aunt|sister/.test(rel)) return 'Mother';
-    if (/father|dad|grandfather|uncle|brother/.test(rel)) return 'Father';
-  }
-
   const firstNameClean = firstToken.replace(/[^a-z]/g, '');
   if (FEMALE_FIRST_NAMES.has(firstNameClean)) return 'Mother';
   if (MALE_FIRST_NAMES.has(firstNameClean)) return 'Father';
-
-  const pickups = student.authorizedPickups || [];
-  const hasMotherPickup = pickups.some((p) => /mother|mom/i.test(p.relation));
-  const hasFatherPickup = pickups.some((p) => /father|dad/i.test(p.relation));
-  if (hasMotherPickup && !hasFatherPickup) return 'Father';
-  if (hasFatherPickup && !hasMotherPickup) return 'Mother';
 
   return '';
 }
@@ -136,7 +161,6 @@ export function getParentHonorific(
   student?: {
     parentName?: string;
     parentRelation?: string;
-    authorizedPickups?: {name: string; relation: string}[];
   },
 ): 'Sir' | 'Mam' | 'Sir/Mam' {
   const effectiveStudent = student
@@ -216,19 +240,29 @@ export function getStructureHeadAmount(
     return Number(fs.headAmounts[headId]) || 0;
   }
   switch (headId) {
-    case 'fh-admission':
-      return fs.admissionFee || 0;
-    case 'fh-tuition':
+    case 'fh-academic':
       return fs.tuitionFee || 0;
-    case 'fh-term':
-      return fs.termFee || 0;
-    case 'fh-kit':
-      return fs.kitActivityFee || 0;
-    case 'fh-transport':
+    case 'fh-fitkids':
       return fs.transportFee || 0;
     default:
       return 0;
   }
+}
+
+export function splitFullName(fullName: string): {first: string; middle: string; surname: string} {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return {first: '', middle: '', surname: ''};
+  if (parts.length === 1) return {first: parts[0], middle: '', surname: ''};
+  if (parts.length === 2) return {first: parts[0], middle: '', surname: parts[1]};
+  return {
+    first: parts[0],
+    middle: parts.slice(1, -1).join(' '),
+    surname: parts[parts.length - 1],
+  };
+}
+
+export function joinFullName(first: string, middle: string, surname: string): string {
+  return [first.trim(), middle.trim(), surname.trim()].filter(Boolean).join(' ');
 }
 
 export function getStructureTotal(
@@ -255,4 +289,144 @@ export function getStructureTotal(
     (fs.kitActivityFee || 0) +
     (fs.transportFee || 0)
   );
+}
+
+export function computeFeeHeadDiscountRupees(
+  headAmount: number,
+  rule?: {type: 'percent' | 'fixed'; value: number} | null,
+): number {
+  const safeAmt = Math.max(0, Math.round(Number(headAmount) || 0));
+  if (!rule || safeAmt <= 0) return 0;
+  const rawVal = Math.max(0, Number(rule.value) || 0);
+  if (rawVal <= 0) return 0;
+  if (rule.type === 'percent') {
+    const pct = Math.min(100, rawVal);
+    return Math.min(safeAmt, Math.round((safeAmt * pct) / 100));
+  }
+  return Math.min(safeAmt, Math.round(rawVal));
+}
+
+export const DEFAULT_ANNUAL_DUE_DATE = '2027-03-31';
+
+export function getAcademicYearEndDate(
+  branchAcademicYear?: string | null,
+  academicSessions: Array<{name: string; endDate: string; isActive?: boolean}> = [],
+): string {
+  if (branchAcademicYear) {
+    const matched = academicSessions.find(
+      (s) => s.name.trim().toLowerCase() === branchAcademicYear.trim().toLowerCase(),
+    );
+    if (matched?.endDate) return matched.endDate;
+  }
+  const active = academicSessions.find((s) => s.isActive);
+  return active?.endDate || academicSessions[0]?.endDate || DEFAULT_ANNUAL_DUE_DATE;
+}
+
+export function resolveStudentFeeSnapshot<
+  TFs extends {
+    id: string;
+    branchId: string;
+    className: string;
+    admissionFee: number;
+    tuitionFee: number;
+    termFee: number;
+    kitActivityFee: number;
+    transportFee: number;
+    headAmounts?: Record<string, number>;
+  },
+>(
+  stu: {
+    branchId: string;
+    className: string;
+    feeStructureId?: string | null;
+    feeOverride?: boolean;
+    feeHeadAmounts?: Record<string, number>;
+    feeHeadDiscounts?: Record<string, {type: 'percent' | 'fixed'; value: number}>;
+    annualFee: number;
+    discountAmount: number;
+    paidAmount: number;
+    dueDate: string;
+  },
+  feeStructures: TFs[],
+  activeHeads: Array<{id: string; frequency?: string}>,
+  academicSessions: Array<{name: string; endDate: string; isActive?: boolean}> = [],
+  branches: Array<{id: string; academicYear?: string}> = [],
+) {
+  const mappedStructure =
+    (stu.feeStructureId
+      ? feeStructures.find((f) => f.id === stu.feeStructureId)
+      : undefined) ||
+    feeStructures.find(
+      (f) =>
+        f.branchId === stu.branchId &&
+        f.className.trim().toLowerCase() === stu.className.trim().toLowerCase(),
+    ) ||
+    null;
+
+  const useCustomHeads =
+    Boolean(stu.feeOverride) &&
+    Boolean(stu.feeHeadAmounts && Object.keys(stu.feeHeadAmounts).length > 0);
+
+  const grossAnnualFee =
+    !stu.feeOverride && mappedStructure
+      ? getStructureTotal(mappedStructure, activeHeads)
+      : useCustomHeads && activeHeads.length > 0
+        ? activeHeads.reduce(
+            (sum, h) => sum + Math.max(0, Math.round(Number(stu.feeHeadAmounts?.[h.id]) || 0)),
+            0,
+          )
+        : Math.max(0, Math.round(Number(stu.annualFee) || 0));
+
+  const hasHeadDiscounts = Boolean(
+    stu.feeHeadDiscounts &&
+      Object.values(stu.feeHeadDiscounts).some((d) => Number(d?.value) > 0),
+  );
+
+  const discountAmount = hasHeadDiscounts
+    ? activeHeads.reduce((sum, h) => {
+        const headAmt = useCustomHeads
+          ? Math.max(0, Math.round(Number(stu.feeHeadAmounts?.[h.id]) || 0))
+          : mappedStructure
+            ? getStructureHeadAmount(mappedStructure, h.id)
+            : 0;
+        return sum + computeFeeHeadDiscountRupees(headAmt, stu.feeHeadDiscounts?.[h.id]);
+      }, 0)
+    : Math.max(0, Math.round(Number(stu.discountAmount) || 0));
+
+  const netFee = Math.max(0, grossAnnualFee - discountAmount);
+  const paidAmount = Math.max(0, Math.round(Number(stu.paidAmount) || 0));
+  const balance = Math.max(0, netFee - paidAmount);
+
+  const hasAnnualFrequency = activeHeads.some((h) => {
+    if (h.frequency !== 'Annual') return false;
+    if (mappedStructure && !stu.feeOverride) {
+      return getStructureHeadAmount(mappedStructure, h.id) > 0;
+    }
+    if (useCustomHeads) {
+      return (Number(stu.feeHeadAmounts?.[h.id]) || 0) > 0;
+    }
+    return true;
+  });
+
+  const branchObj = branches.find((b) => b.id === stu.branchId);
+  const sessionEndDate = getAcademicYearEndDate(branchObj?.academicYear, academicSessions);
+  const effectiveDueDate = hasAnnualFrequency
+    ? stu.dueDate && stu.dueDate > sessionEndDate
+      ? stu.dueDate
+      : sessionEndDate
+    : stu.dueDate;
+
+  const feeState = getFeeStatus(grossAnnualFee, discountAmount, paidAmount, effectiveDueDate);
+
+  return {
+    mappedStructure,
+    grossAnnualFee,
+    discountAmount,
+    netFee,
+    paidAmount,
+    balance,
+    feeState,
+    effectiveDueDate,
+    isAnnualDueWholeYear: hasAnnualFrequency,
+  };
 }

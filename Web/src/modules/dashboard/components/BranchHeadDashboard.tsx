@@ -5,13 +5,11 @@ import {
   BookOpenCheck,
   Building2,
   CalendarCheck2,
-  CheckCircle2,
   Package,
   Phone,
   ReceiptIndianRupee,
   ShieldAlert,
   Sparkles,
-  UserCheck,
   UserPlus,
   UsersRound,
 } from 'lucide-react';
@@ -22,6 +20,7 @@ import {
   formatINR,
   formatShortDate,
   getGreeting,
+  resolveStudentFeeSnapshot,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
 import {
@@ -40,16 +39,18 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
     hasRole,
     branchHeadBranchId,
     teacherScope,
+    academicSessions,
     branches,
     divisions,
     students,
     attendance,
+    feeHeads,
+    feeStructures,
     transactions,
     expenses,
     enquiries,
     staff,
     inventory,
-    updateStaffLeave,
   } = useERP();
 
   const isAlsoClassTeacher = hasRole('teacher');
@@ -62,9 +63,10 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
   const todayAtt = attendance.filter(
     (a) => a.date === TODAY_ISO && a.branchId === branchHeadBranchId,
   );
-  const presentToday = todayAtt.filter(
-    (a) => a.status === 'Present' || a.status === 'Half-Day',
-  ).length;
+  const todayAbsentIds = new Set(
+    todayAtt.filter((a) => a.status === 'Absent').map((a) => a.studentId),
+  );
+  const presentToday = branchStudents.filter((s) => !todayAbsentIds.has(s.id)).length;
   const attPct = branchStudents.length
     ? Math.round((presentToday / branchStudents.length) * 100)
     : 0;
@@ -73,11 +75,21 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
     .filter((t) => t.branchId === branchHeadBranchId && t.status !== 'Cancelled')
     .reduce((sum, t) => sum + t.amount, 0);
 
+  const activeFeeHeads = feeHeads.filter((h) => h.isActive);
   const overdueStudents = branchStudents
     .map((s) => {
-      const net = Math.max(0, s.annualFee - s.discountAmount);
-      const balance = Math.max(0, net - s.paidAmount);
-      return {...s, balance, overdueDays: balance > 0 ? daysOverdue(s.dueDate) : 0};
+      const snap = resolveStudentFeeSnapshot(
+        s,
+        feeStructures,
+        activeFeeHeads,
+        academicSessions,
+        branches,
+      );
+      return {
+        ...s,
+        balance: snap.balance,
+        overdueDays: snap.balance > 0 ? daysOverdue(snap.effectiveDueDate) : 0,
+      };
     })
     .filter((s) => s.balance > 0)
     .sort((a, b) => b.overdueDays - a.overdueDays);
@@ -120,9 +132,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
           a.className === teacherScope.className && a.divisionName === teacherScope.divisionName,
       )
     : [];
-  const myClassPresent = myClassTodayAtt.filter(
-    (a) => a.status === 'Present' || a.status === 'Half-Day',
-  ).length;
+  const myClassPresent = myClassStudents.filter((s) => !todayAbsentIds.has(s.id)).length;
 
   return (
     <div className="space-y-5">
@@ -131,7 +141,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
         <div className="h-[4px] w-full pastel-ribbon" />
         <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
           <div className="min-w-0">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/85 border border-[#FED3B8] px-3 py-1 text-[11px] font-bold tracking-wider uppercase text-[#C2410C] mb-2 shadow-2xs">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/85 border border-[#FED3B8] px-3 py-1 text-[11px] font-bold tracking-wide text-[#C2410C] mb-2 shadow-2xs">
               <Sparkles className="w-3.5 h-3.5 text-[#F97316]" />
               <span>
                 {isAlsoClassTeacher ? 'Branch Head & Class Teacher' : 'Branch Head View'}
@@ -227,6 +237,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
             </span>
           }
           compact
+          onClick={() => onNavigate('notifications')}
         />
       </section>
 
@@ -235,7 +246,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
         <section className="luxury-card rounded-3xl overflow-hidden border-t-[3px] border-t-[#86EFAC]">
           <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#F4FBF7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#047857]">
+              <span className="text-[11px] font-bold text-[#047857]">
                 My Class (Class Teacher Role)
               </span>
               <h2 className="text-sm font-bold text-slate-900">
@@ -271,7 +282,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
             <div className="divide-y divide-[#F2EEF7]">
               {myClassStudents.slice(0, 5).map((stu) => {
                 const rec = myClassTodayAtt.find((a) => a.studentId === stu.id);
-                const statusText = rec?.status || 'Not Marked';
+                const statusText = rec?.status || 'Present';
                 return (
                   <div
                     key={stu.id}
@@ -285,13 +296,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                     </div>
                     <StatusLabel
                       label={statusText}
-                      tone={
-                        statusText === 'Present' || statusText === 'Half-Day'
-                          ? 'emerald'
-                          : statusText === 'Absent'
-                            ? 'rose'
-                            : 'amber'
-                      }
+                      tone={statusText === 'Absent' ? 'rose' : 'emerald'}
                     />
                   </div>
                 );
@@ -301,68 +306,8 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
         </section>
       )}
 
-      {/* Main Mobile-First Cards Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Pending Staff Leave Approvals */}
-        <div className="luxury-card rounded-3xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFFDF8] flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">Staff Leave Requests</h2>
-              <p className="text-xs text-slate-500">Approve or reject leave for {branch?.name}</p>
-            </div>
-            <StatusLabel
-              label={`${pendingLeaves.length} pending`}
-              tone={pendingLeaves.length > 0 ? 'amber' : 'emerald'}
-            />
-          </div>
-          <div className="divide-y divide-[#F2EEF7]">
-            {pendingLeaves.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-500 flex flex-col items-center gap-2">
-                <span className="w-10 h-10 rounded-full bg-[#ECFDF5] text-[#047857] flex items-center justify-center">
-                  <CheckCircle2 className="w-5 h-5" />
-                </span>
-                <span>No pending leave requests right now.</span>
-              </div>
-            ) : (
-              pendingLeaves.map((st) => (
-                <div key={st.id} className="p-4 sm:p-5 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">{st.name}</p>
-                      <p className="text-xs text-slate-500">{st.designation}</p>
-                    </div>
-                    <span className="text-xs font-semibold text-[#6D28D9] bg-[#F5F3FF] px-2.5 py-0.5 rounded-full">
-                      {st.employeeCode}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#92400E] bg-[#FEF9E7] border border-[#FDE68A] rounded-2xl px-3.5 py-2.5">
-                    {st.leaveReason}
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateStaffLeave(st.id, 'Rejected')}
-                      className={secondaryButtonClassName}
-                    >
-                      Reject
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateStaffLeave(st.id, 'Approved')}
-                      className={primaryButtonClassName}
-                    >
-                      <UserCheck className="w-4 h-4" />
-                      <span>Approve</span>
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Division-Wise Attendance Progress */}
-        <div className="luxury-card rounded-3xl overflow-hidden">
+      {/* Division-Wise Attendance Progress */}
+      <div className="luxury-card rounded-3xl overflow-hidden">
           <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#F6FCF9] flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Today&apos;s Class Attendance</h2>
@@ -384,12 +329,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                   s.className === div.className &&
                   (!div.divisionName || s.divisionName === div.divisionName),
               );
-              const divPresent = todayAtt.filter(
-                (a) =>
-                  a.className === div.className &&
-                  (!div.divisionName || a.divisionName === div.divisionName) &&
-                  (a.status === 'Present' || a.status === 'Half-Day'),
-              ).length;
+              const divPresent = divStudents.filter((s) => !todayAbsentIds.has(s.id)).length;
               const pct = divStudents.length
                 ? Math.round((divPresent / divStudents.length) * 100)
                 : 0;
@@ -428,6 +368,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
         </div>
 
         {/* Overdue Fee Follow-Ups */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="luxury-card rounded-3xl overflow-hidden">
           <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFF6F7] flex items-center justify-between gap-2">
             <div>
@@ -452,7 +393,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                   </p>
                   <p className="text-xs tabular-nums font-bold text-[#BE123C] mt-0.5">
                     {formatINR(stu.balance)}
-                    {stu.overdueDays > 0 ? ` · ${stu.overdueDays}d overdue` : ''}
+                    {stu.overdueDays > 0 ? ` · ${stu.overdueDays}d overdue` : ' · Full Year'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

@@ -10,16 +10,28 @@ declare global {
   }
 }
 
-const VALID_ROLES: UserRole[] = ['super_admin', 'admin', 'branch_head', 'teacher', 'parent'];
+const VALID_ROLES: UserRole[] = [
+  'super_admin',
+  'admin',
+  'principal',
+  'vice_principal',
+  'branch_head',
+  'teacher',
+  'parent',
+];
 
 function defaultActorName(role: UserRole): string {
   switch (role) {
     case 'super_admin':
       return 'Dr. Radhika Deshmukh';
-    case 'branch_head':
-      return 'Meera Kulkarni';
     case 'admin':
       return 'Suresh Nair';
+    case 'principal':
+      return 'Dr. Kavita Joshi';
+    case 'vice_principal':
+      return 'Rajeshwari Patwardhan';
+    case 'branch_head':
+      return 'Meera Kulkarni';
     case 'teacher':
       return 'Ananya Deshmukh';
     case 'parent':

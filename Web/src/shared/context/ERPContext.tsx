@@ -1,5 +1,6 @@
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useState} from 'react';
 import {apiRequest, setApiActorHeaders} from '../api/client';
+import {formatTime12} from '../utils/formatters';
 import {
   AcademicSession,
   AttendanceRecord,
@@ -12,6 +13,7 @@ import {
   DaycareBillingType,
   DaycareChild,
   DaycarePayment,
+  DaycareWeekday,
   DiaryEntry,
   DivisionName,
   Enquiry,
@@ -20,11 +22,13 @@ import {
   EXPENSE_APPROVAL_THRESHOLD,
   Expense,
   FeeHead,
+  FeeHeadDiscount,
   FeeHeadFrequency,
   FeeStructure,
   FeeTransaction,
   InventoryItem,
   PaymentMode,
+  StaffAttendanceRegularizationRequest,
   StaffAttendanceStatus,
   StaffEmailDispatch,
   StaffMember,
@@ -53,6 +57,7 @@ interface ERPState {
   auditLogs: AuditLog[];
   daycareChildren: DaycareChild[];
   daycarePayments: DaycarePayment[];
+  staffRegularizations: StaffAttendanceRegularizationRequest[];
 }
 
 const EMPTY_STATE: ERPState = {
@@ -74,6 +79,7 @@ const EMPTY_STATE: ERPState = {
   auditLogs: [],
   daycareChildren: [],
   daycarePayments: [],
+  staffRegularizations: [],
 };
 
 export interface UserProfile {
@@ -81,6 +87,7 @@ export interface UserProfile {
   displayName: string;
   email: string;
   phone: string;
+  photoUrl?: string | null;
   role: UserRole;
   roleLabel: string;
   hasCustomPassword: boolean;
@@ -97,6 +104,72 @@ interface BootstrapResponse extends ERPState {
   profile?: UserProfile;
 }
 
+export interface BulkStudentDryRunRowInput {
+  rowKey: string;
+  sheetName: string;
+  rowNum: number;
+  name: string;
+  dob: string;
+  gender: string;
+  branchId: string;
+  branchInput: string;
+  className: string;
+  divisionName: string;
+  parentName: string;
+  parentRelation: string;
+  parentPhone: string;
+  parentEmail: string;
+  secondaryParentName: string;
+  secondaryParentRelation: string;
+  secondaryParentPhone: string;
+  secondaryParentEmail: string;
+  address: string;
+  bloodGroup: string;
+  medicalNotes: string;
+  annualFeeRaw: string;
+  discountRaw: string;
+  dueDate: string;
+}
+
+export interface BulkStudentDryRunRowResult {
+  rowKey: string;
+  sheetName: string;
+  rowNum: number;
+  valid: boolean;
+  errors: string[];
+  predictedAdmissionNo: string;
+  resolved: {
+    name: string;
+    dob: string;
+    gender: 'Female' | 'Male' | 'Other';
+    branchId: string;
+    branchName: string;
+    className: ClassName;
+    divisionName: DivisionName;
+    parentName: string;
+    parentRelation: 'Father' | 'Mother' | 'Guardian' | '';
+    parentPhone: string;
+    parentEmail: string;
+    secondaryParentName: string;
+    secondaryParentRelation: 'Father' | 'Mother' | 'Guardian' | '';
+    secondaryParentPhone: string;
+    secondaryParentEmail: string;
+    address: string;
+    bloodGroup: string;
+    medicalNotes: string;
+    annualFee: number;
+    discountAmount: number;
+    dueDate: string;
+  };
+}
+
+export interface BulkStudentDryRunResponse {
+  totalCount: number;
+  validCount: number;
+  errorCount: number;
+  results: BulkStudentDryRunRowResult[];
+}
+
 interface ERPContextValue extends ERPState {
   loading: boolean;
   error: string | null;
@@ -108,6 +181,7 @@ interface ERPContextValue extends ERPState {
     displayName: string;
     email?: string;
     phone?: string;
+    photoUrl?: string | null;
     currentPassword?: string;
     newPassword?: string;
   }) => Promise<UserProfile>;
@@ -157,6 +231,11 @@ interface ERPContextValue extends ERPState {
   updateBranch: (branchId: string, branch: Omit<Branch, 'id' | 'ownerId'>) => Promise<Branch>;
   toggleBranchStatus: (branchId: string) => Promise<void>;
   toggleBranchDaycare: (branchId: string) => Promise<void>;
+  regenerateBranchAttendanceQr: (branchId: string) => Promise<Branch>;
+  updateBranchAttendanceGeolocation: (
+    branchId: string,
+    input: {latitude: number | null; longitude: number | null},
+  ) => Promise<Branch>;
   deleteBranch: (branchId: string) => Promise<void>;
   addDivision: (div: Omit<ClassDivision, 'id' | 'ownerId'>) => Promise<void>;
   updateDivision: (id: string, div: Omit<ClassDivision, 'id' | 'ownerId'>) => Promise<void>;
@@ -170,8 +249,18 @@ interface ERPContextValue extends ERPState {
     assignedClass?: ClassName | null;
     assignedDivision?: DivisionName | null;
     designation?: string;
-    basicSalary?: number;
+    photoUrl?: string | null;
   }) => Promise<StaffEmailDispatch>;
+  updateStaffProfile: (
+    staffId: string,
+    input: {
+      name: string;
+      email: string;
+      phone: string;
+      designation?: string;
+      photoUrl?: string | null;
+    },
+  ) => Promise<StaffMember>;
   updateStaffRoles: (
     staffId: string,
     input: {
@@ -220,10 +309,50 @@ interface ERPContextValue extends ERPState {
     student: Omit<Student, 'id' | 'ownerId' | 'admissionNo'>,
     sourceEnquiryId?: string,
   ) => Promise<Student>;
+  dryRunBulkStudents: (
+    rows: BulkStudentDryRunRowInput[],
+  ) => Promise<BulkStudentDryRunResponse>;
+  bulkUploadStudents: (
+    rows: Array<{
+      name: string;
+      dob: string;
+      gender: 'Female' | 'Male' | 'Other';
+      branchId: string;
+      className: ClassName;
+      divisionName: DivisionName;
+      parentName: string;
+      parentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      parentPhone: string;
+      parentEmail: string;
+      secondaryParentName?: string;
+      secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      secondaryParentPhone?: string;
+      secondaryParentEmail?: string;
+      address?: string;
+      bloodGroup?: string;
+      medicalNotes?: string;
+      annualFee?: number;
+      discountAmount?: number;
+      dueDate?: string;
+    }>,
+  ) => Promise<{createdCount: number; students: Student[]}>;
   updateStudent: (
     studentId: string,
     student: Omit<Student, 'id' | 'ownerId' | 'admissionNo' | 'paidAmount'>,
   ) => Promise<Student>;
+  updateStudentFee: (
+    studentId: string,
+    input: {
+      feeMode: 'structure' | 'custom';
+      feeStructureId?: string | null;
+      feeHeadAmounts?: Record<string, number>;
+      feeHeadDiscounts?: Record<string, FeeHeadDiscount>;
+      annualFee: number;
+      discountAmount: number;
+      dueDate: string;
+    },
+  ) => Promise<Student>;
+  fetchStudentFeeDetails: (studentId: string) => Promise<void>;
   deleteStudent: (studentId: string) => Promise<void>;
   markAttendance: (params: {
     student: Student;
@@ -262,8 +391,10 @@ interface ERPContextValue extends ERPState {
     paymentMode: PaymentMode;
     feeHead: string;
     remarks: string;
+    screenshotUrl?: string | null;
   }) => Promise<FeeTransaction | null>;
   requestOrApproveReceiptCancel: (txId: string) => Promise<void>;
+  rejectReceiptCancel: (txId: string, reason?: string) => Promise<void>;
   addDiaryEntry: (entry: Omit<DiaryEntry, 'id' | 'ownerId'>) => Promise<void>;
   deleteDiaryEntry: (entryId: string) => Promise<void>;
   toggleSyllabusItem: (itemId: string) => Promise<void>;
@@ -272,9 +403,22 @@ interface ERPContextValue extends ERPState {
   addCircular: (circular: Omit<Circular, 'id' | 'ownerId' | 'publishedDate'>) => Promise<void>;
   deleteCircular: (circularId: string) => Promise<void>;
   updateStaffAttendance: (staffId: string, status: StaffAttendanceStatus) => Promise<void>;
-  updateStaffLeave: (staffId: string, decision: 'Approved' | 'Rejected') => Promise<void>;
+  updateStaffLeave: (
+    staffId: string,
+    decision: 'Approved' | 'Rejected',
+    reason?: string,
+  ) => Promise<void>;
   addExpense: (exp: Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'>) => Promise<void>;
-  decideExpenseApproval: (expenseId: string, decision: 'Approved' | 'Rejected') => Promise<void>;
+  decideExpenseApproval: (
+    expenseId: string,
+    decision: 'Approved' | 'Rejected',
+    reason?: string,
+  ) => Promise<void>;
+  decideStaffRegularization: (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    reviewNote?: string,
+  ) => Promise<void>;
   deleteExpense: (expenseId: string) => Promise<void>;
   adjustInventoryStock: (itemId: string, delta: number) => Promise<void>;
   addInventoryItem: (item: Omit<InventoryItem, 'id' | 'ownerId'>) => Promise<void>;
@@ -289,6 +433,7 @@ interface ERPContextValue extends ERPState {
     medicalNotes?: string;
     scheduledInTime: string;
     scheduledOutTime: string;
+    daysOfWeek?: DaycareWeekday[];
     billingType: DaycareBillingType;
     hourlyRate?: number;
     monthlyFee?: number;
@@ -308,6 +453,7 @@ interface ERPContextValue extends ERPState {
       medicalNotes?: string;
       scheduledInTime: string;
       scheduledOutTime: string;
+      daysOfWeek?: DaycareWeekday[];
       billingType: DaycareBillingType;
       hourlyRate: number;
       monthlyFee: number;
@@ -356,7 +502,12 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return [role];
   }, [role, branchHeadAlsoTeacher]);
 
-  const hasRole = useCallback((r: UserRole) => roles.includes(r), [roles]);
+  const hasRole = useCallback(
+    (r: UserRole) =>
+      roles.includes(r) ||
+      (r === 'admin' && (roles.includes('principal') || roles.includes('vice_principal'))),
+    [roles],
+  );
 
   const teacherScope = useMemo(() => {
     if (role === 'branch_head' && branchHeadAlsoTeacher) {
@@ -445,6 +596,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         auditLogs: data.auditLogs,
         daycareChildren: data.daycareChildren || [],
         daycarePayments: data.daycarePayments || [],
+        staffRegularizations: data.staffRegularizations || [],
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not connect to the school server.');
@@ -521,6 +673,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     displayName: string;
     email?: string;
     phone?: string;
+    photoUrl?: string | null;
     currentPassword?: string;
     newPassword?: string;
   }): Promise<UserProfile> => {
@@ -646,6 +799,44 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast(`${res.branch.name} is now ${res.branch.status}`);
   };
 
+  const regenerateBranchAttendanceQr = async (branchId: string): Promise<Branch> => {
+    const res = await apiRequest<{branch: Branch; auditLog?: AuditLog}>(
+      `/branches/${branchId}/attendance-qr/regenerate`,
+      {method: 'POST'},
+    );
+    setState((prev) => ({
+      ...prev,
+      branches: prev.branches.map((b) => (b.id === branchId ? res.branch : b)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Attendance QR regenerated for ${res.branch.name}`);
+    return res.branch;
+  };
+
+  const updateBranchAttendanceGeolocation = async (
+    branchId: string,
+    input: {latitude: number | null; longitude: number | null},
+  ): Promise<Branch> => {
+    const res = await apiRequest<{branch: Branch; auditLog?: AuditLog}>(
+      `/branches/${branchId}/attendance-geolocation`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    setState((prev) => ({
+      ...prev,
+      branches: prev.branches.map((b) => (b.id === branchId ? res.branch : b)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      input.latitude === null || input.longitude === null
+        ? `Cleared campus geolocation for ${res.branch.name}`
+        : `Saved campus geolocation for ${res.branch.name}`,
+    );
+    return res.branch;
+  };
+
   const toggleBranchDaycare = async (branchId: string) => {
     const res = await apiRequest<{branch: Branch; auditLog?: AuditLog}>(
       `/branches/${branchId}/toggle-daycare`,
@@ -692,7 +883,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     assignedClass?: ClassName | null;
     assignedDivision?: DivisionName | null;
     designation?: string;
-    basicSalary?: number;
+    photoUrl?: string | null;
   }): Promise<StaffEmailDispatch> => {
     const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const res = await apiRequest<{
@@ -710,6 +901,32 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
     showToast(`Added ${res.staff.name} & prepared login invite for ${res.staff.email}`);
     return res.emailDispatch;
+  };
+
+  const updateStaffProfile = async (
+    staffId: string,
+    input: {
+      name: string;
+      email: string;
+      phone: string;
+      designation?: string;
+      photoUrl?: string | null;
+    },
+  ): Promise<StaffMember> => {
+    const res = await apiRequest<{staff: StaffMember; auditLog?: AuditLog}>(
+      `/operations/staff/${staffId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    setState((prev) => ({
+      ...prev,
+      staff: prev.staff.map((s) => (s.id === staffId ? res.staff : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated profile for ${res.staff.name}`);
+    return res.staff;
   };
 
   const updateStaffRoles = async (
@@ -875,6 +1092,59 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.student;
   };
 
+  const dryRunBulkStudents = async (
+    rows: BulkStudentDryRunRowInput[],
+  ): Promise<BulkStudentDryRunResponse> => {
+    return apiRequest<BulkStudentDryRunResponse>('/students/bulk-dry-run', {
+      method: 'POST',
+      body: JSON.stringify({rows}),
+    });
+  };
+
+  const bulkUploadStudents = async (
+    rows: Array<{
+      name: string;
+      dob: string;
+      gender: 'Female' | 'Male' | 'Other';
+      branchId: string;
+      className: ClassName;
+      divisionName: DivisionName;
+      parentName: string;
+      parentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      parentPhone: string;
+      parentEmail: string;
+      secondaryParentName?: string;
+      secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      secondaryParentPhone?: string;
+      secondaryParentEmail?: string;
+      address?: string;
+      bloodGroup?: string;
+      medicalNotes?: string;
+      annualFee?: number;
+      discountAmount?: number;
+      dueDate?: string;
+    }>,
+  ) => {
+    const res = await apiRequest<{
+      createdCount: number;
+      students: Student[];
+      auditLog?: AuditLog;
+    }>('/students/bulk', {
+      method: 'POST',
+      body: JSON.stringify({rows}),
+    });
+    setState((prev) => ({
+      ...prev,
+      students: [...res.students, ...prev.students],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`${res.createdCount} student(s) added from Excel`);
+    return {
+      createdCount: res.createdCount,
+      students: res.students,
+    };
+  };
+
   const updateStudent = async (
     studentId: string,
     studentInput: Omit<Student, 'id' | 'ownerId' | 'admissionNo' | 'paidAmount'>,
@@ -895,6 +1165,62 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.student;
   };
 
+  const mergeUpdatedStudents = (prevStudents: Student[], updatedStudents?: Student[]): Student[] => {
+    if (!updatedStudents || updatedStudents.length === 0) return prevStudents;
+    const byId = new Map(updatedStudents.map((s) => [s.id, s]));
+    return prevStudents.map((s) => byId.get(s.id) || s);
+  };
+
+  const updateStudentFee: ERPContextValue['updateStudentFee'] = async (studentId, input) => {
+    const res = await apiRequest<{
+      student: Student;
+      auditLog?: AuditLog;
+    }>(`/students/${studentId}/fee`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === studentId ? res.student : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      `Fee updated for ${res.student.name} (${res.student.feeOverride ? 'Custom Override' : 'Class Structure Synced'})`,
+    );
+    return res.student;
+  };
+
+  const fetchStudentFeeDetails = useCallback(async (studentId: string) => {
+    const res = await apiRequest<{
+      student: Student;
+      feeStructure: FeeStructure | null;
+      feeHeads: FeeHead[];
+      transactions: FeeTransaction[];
+    }>(`/students/${encodeURIComponent(studentId)}/fees`);
+
+    setState((prev) => {
+      const nextStructures = res.feeStructure
+        ? prev.feeStructures.some((f) => f.id === res.feeStructure!.id)
+          ? prev.feeStructures.map((f) =>
+              f.id === res.feeStructure!.id ? res.feeStructure! : f,
+            )
+          : [...prev.feeStructures, res.feeStructure]
+        : prev.feeStructures;
+
+      const otherTransactions = prev.transactions.filter((t) => t.studentId !== studentId);
+
+      return {
+        ...prev,
+        students: prev.students.some((s) => s.id === res.student.id)
+          ? prev.students.map((s) => (s.id === res.student.id ? res.student : s))
+          : [res.student, ...prev.students],
+        feeHeads: res.feeHeads.length > 0 ? res.feeHeads : prev.feeHeads,
+        feeStructures: nextStructures,
+        transactions: [...res.transactions, ...otherTransactions],
+      };
+    });
+  }, []);
+
   const markAttendance = async ({
     student,
     date,
@@ -910,13 +1236,40 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     setState((prev) => {
       const exists = prev.attendance.some((a) => a.studentId === student.id && a.date === date);
+      const nextAttendance = exists
+        ? prev.attendance.map((a) =>
+            a.studentId === student.id && a.date === date ? updated : a,
+          )
+        : [...prev.attendance, updated];
+
+      const recordedIdsForDate = new Set(
+        nextAttendance.filter((a) => a.date === date).map((a) => a.studentId),
+      );
+      const defaultPresentClassmates: AttendanceRecord[] = prev.students
+        .filter(
+          (s) =>
+            s.status === 'Active' &&
+            s.id !== student.id &&
+            s.branchId === student.branchId &&
+            s.className === student.className &&
+            (s.divisionName || '') === (student.divisionName || '') &&
+            !recordedIdsForDate.has(s.id),
+        )
+        .map((s) => ({
+          id: `att-${s.id}-${date}`,
+          ownerId: s.ownerId,
+          studentId: s.id,
+          branchId: s.branchId,
+          className: s.className,
+          divisionName: s.divisionName,
+          date,
+          status: 'Present',
+          markedBy: updated.markedBy,
+        }));
+
       return {
         ...prev,
-        attendance: exists
-          ? prev.attendance.map((a) =>
-              a.studentId === student.id && a.date === date ? updated : a,
-            )
-          : [...prev.attendance, updated],
+        attendance: [...nextAttendance, ...defaultPresentClassmates],
       };
     });
   };
@@ -945,7 +1298,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           : [...prev.attendance, res.record],
       };
     });
-    showToast(`${student.name} ${type === 'checkIn' ? 'checked in' : 'checked out'} at ${res.time}`);
+    showToast(
+      `${student.name} ${type === 'checkIn' ? 'checked in' : 'checked out'} at ${formatTime12(res.time)}`,
+    );
   };
 
   const addFeeHead: ERPContextValue['addFeeHead'] = async (input) => {
@@ -963,21 +1318,34 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const updateFeeHead: ERPContextValue['updateFeeHead'] = async (id, input) => {
-    const res = await apiRequest<{feeHead: FeeHead; auditLog?: AuditLog}>(`/fees/heads/${id}`, {
+    const res = await apiRequest<{
+      feeHead: FeeHead;
+      updatedStudents?: Student[];
+      auditLog?: AuditLog;
+    }>(`/fees/heads/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
     });
     setState((prev) => ({
       ...prev,
       feeHeads: prev.feeHeads.map((h) => (h.id === id ? res.feeHead : h)),
+      students: mergeUpdatedStudents(prev.students, res.updatedStudents),
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
-    showToast(`Fee head "${res.feeHead.name}" updated`);
+    const syncNote =
+      res.updatedStudents && res.updatedStudents.length > 0
+        ? ` · synced ${res.updatedStudents.length} tagged student(s)`
+        : '';
+    showToast(`Fee head "${res.feeHead.name}" updated${syncNote}`);
     return res.feeHead;
   };
 
   const updateFeeStructure: ERPContextValue['updateFeeStructure'] = async (structure) => {
-    const res = await apiRequest<{structure: FeeStructure; auditLog?: AuditLog}>('/fees/structures', {
+    const res = await apiRequest<{
+      structure: FeeStructure;
+      updatedStudents?: Student[];
+      auditLog?: AuditLog;
+    }>('/fees/structures', {
       method: 'PUT',
       body: JSON.stringify(structure),
     });
@@ -988,10 +1356,15 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         feeStructures: exists
           ? prev.feeStructures.map((f) => (f.id === res.structure.id ? res.structure : f))
           : [...prev.feeStructures, res.structure],
+        students: mergeUpdatedStudents(prev.students, res.updatedStudents),
         auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
       };
     });
-    showToast(`Fee structure saved for ${res.structure.className}`);
+    const syncNote =
+      res.updatedStudents && res.updatedStudents.length > 0
+        ? ` · synced ${res.updatedStudents.length} student(s)`
+        : '';
+    showToast(`Fee structure saved for ${res.structure.className}${syncNote}`);
     return res.structure;
   };
 
@@ -1002,6 +1375,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     setState((prev) => ({
       ...prev,
       feeStructures: prev.feeStructures.filter((f) => f.id !== res.id),
+      students: prev.students.map((s) =>
+        s.feeStructureId === res.id ? {...s, feeStructureId: null} : s,
+      ),
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
     showToast('Fee structure removed');
@@ -1014,6 +1390,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     paymentMode: PaymentMode;
     feeHead: string;
     remarks: string;
+    screenshotUrl?: string | null;
   }): Promise<FeeTransaction | null> => {
     const res = await apiRequest<{
       transaction: FeeTransaction;
@@ -1072,6 +1449,22 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
   };
 
+  const rejectReceiptCancel = async (txId: string, reason?: string) => {
+    const res = await apiRequest<{
+      transaction: FeeTransaction;
+      auditLog?: AuditLog;
+    }>(`/fees/transactions/${txId}/reject-cancel`, {
+      method: 'POST',
+      body: JSON.stringify({reason}),
+    });
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => (t.id === txId ? res.transaction : t)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Cancellation request for ${res.transaction.receiptNo} rejected`);
+  };
+
   const addDiaryEntry = async (entryInput: Omit<DiaryEntry, 'id' | 'ownerId'>) => {
     const entry = await apiRequest<DiaryEntry>('/diary/entries', {
       method: 'POST',
@@ -1122,12 +1515,16 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
   };
 
-  const updateStaffLeave = async (staffId: string, decision: 'Approved' | 'Rejected') => {
+  const updateStaffLeave = async (
+    staffId: string,
+    decision: 'Approved' | 'Rejected',
+    reason?: string,
+  ) => {
     const res = await apiRequest<{staff: StaffMember; auditLog?: AuditLog}>(
       `/operations/staff/${staffId}/leave`,
       {
         method: 'PATCH',
-        body: JSON.stringify({decision}),
+        body: JSON.stringify({decision, reason}),
       },
     );
     setState((prev) => ({
@@ -1159,12 +1556,16 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
   };
 
-  const decideExpenseApproval = async (expenseId: string, decision: 'Approved' | 'Rejected') => {
+  const decideExpenseApproval = async (
+    expenseId: string,
+    decision: 'Approved' | 'Rejected',
+    reason?: string,
+  ) => {
     const res = await apiRequest<{expense: Expense; auditLog?: AuditLog}>(
       `/operations/expenses/${expenseId}/decision`,
       {
         method: 'PATCH',
-        body: JSON.stringify({decision}),
+        body: JSON.stringify({decision, reason}),
       },
     );
     setState((prev) => ({
@@ -1173,6 +1574,28 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
     showToast(`Expense ${decision.toLowerCase()}`);
+  };
+
+  const decideStaffRegularization = async (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    reviewNote?: string,
+  ) => {
+    const res = await apiRequest<{
+      request: StaffAttendanceRegularizationRequest;
+      auditLog?: AuditLog;
+    }>(`/attendance/staff/regularizations/${requestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({decision, reviewNote: reviewNote || ''}),
+    });
+    setState((prev) => ({
+      ...prev,
+      staffRegularizations: prev.staffRegularizations.map((r) =>
+        r.id === requestId ? res.request : r,
+      ),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Attendance regularisation ${decision.toLowerCase()}`);
   };
 
   const deleteExpense = async (expenseId: string) => {
@@ -1250,15 +1673,30 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const deleteFeeHead = async (headId: string) => {
-    const res = await apiRequest<{id: string; auditLog?: AuditLog}>(`/fees/heads/${headId}`, {
+    const res = await apiRequest<{
+      id: string;
+      updatedStudents?: Student[];
+      auditLog?: AuditLog;
+    }>(`/fees/heads/${headId}`, {
       method: 'DELETE',
     });
     setState((prev) => ({
       ...prev,
       feeHeads: prev.feeHeads.filter((h) => h.id !== res.id),
+      feeStructures: prev.feeStructures.map((fs) => {
+        if (!fs.headAmounts || !(res.id in fs.headAmounts)) return fs;
+        const nextAmounts = {...fs.headAmounts};
+        delete nextAmounts[res.id];
+        return {...fs, headAmounts: nextAmounts};
+      }),
+      students: mergeUpdatedStudents(prev.students, res.updatedStudents),
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
-    showToast('Fee head deleted');
+    const syncNote =
+      res.updatedStudents && res.updatedStudents.length > 0
+        ? ` · synced ${res.updatedStudents.length} tagged student(s)`
+        : '';
+    showToast(`Fee head deleted${syncNote}`);
   };
 
   const deleteStaffMember = async (staffId: string) => {
@@ -1358,6 +1796,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     medicalNotes?: string;
     scheduledInTime: string;
     scheduledOutTime: string;
+    daysOfWeek?: DaycareWeekday[];
     billingType: DaycareBillingType;
     hourlyRate?: number;
     monthlyFee?: number;
@@ -1390,6 +1829,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       medicalNotes?: string;
       scheduledInTime: string;
       scheduledOutTime: string;
+      daysOfWeek?: DaycareWeekday[];
       billingType: DaycareBillingType;
       hourlyRate: number;
       monthlyFee: number;
@@ -1485,11 +1925,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateBranch,
     toggleBranchStatus,
     toggleBranchDaycare,
+    regenerateBranchAttendanceQr,
+    updateBranchAttendanceGeolocation,
     deleteBranch,
     addDivision,
     updateDivision,
     deleteDivision,
     addStaffMember,
+    updateStaffProfile,
     updateStaffRoles,
     resendStaffCredentials,
     deleteStaffMember,
@@ -1500,7 +1943,11 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     addEnquiryFollowUp,
     deleteEnquiryFollowUp,
     addStudent,
+    dryRunBulkStudents,
+    bulkUploadStudents,
     updateStudent,
+    updateStudentFee,
+    fetchStudentFeeDetails,
     deleteStudent,
     markAttendance,
     logDaycareTime,
@@ -1511,6 +1958,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteFeeStructure,
     collectFeePayment,
     requestOrApproveReceiptCancel,
+    rejectReceiptCancel,
     addDiaryEntry,
     deleteDiaryEntry,
     toggleSyllabusItem,
@@ -1522,6 +1970,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateStaffLeave,
     addExpense,
     decideExpenseApproval,
+    decideStaffRegularization,
     deleteExpense,
     adjustInventoryStock,
     addInventoryItem,

@@ -116,7 +116,7 @@ export const AcademicSessionsView: React.FC<{
       <PageHeader
         eyebrow="School Setup"
         title="Academic Sessions"
-        subtitle="Create and choose your school year first before adding branches, classes, and staff (Super Admin & Admin only)"
+        subtitle="School academic years and session schedules"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {onNavigate && (

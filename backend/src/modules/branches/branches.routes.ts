@@ -4,6 +4,7 @@ import {
   branchesService,
   createBranchSchema,
   createDivisionSchema,
+  updateAttendanceGeolocationSchema,
 } from './branches.service.js';
 import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
 
@@ -48,6 +49,37 @@ branchesRouter.patch(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await branchesService.toggleBranchDaycare(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.post(
+  '/:id/attendance-qr/regenerate',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.regenerateAttendanceQr(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/:id/attendance-geolocation',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateAttendanceGeolocationSchema.parse(req.body);
+      res.json(
+        await branchesService.updateAttendanceGeolocation(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
     } catch (err) {
       next(err);
     }

@@ -12,9 +12,11 @@ import {
   ExternalLink,
   FileSpreadsheet,
   GraduationCap,
+  KeyRound,
   LayoutGrid,
   Mail,
   MailCheck,
+  Pencil,
   Phone,
   Plus,
   Save,
@@ -25,6 +27,7 @@ import {
   UserCog,
 } from 'lucide-react';
 import { apiDownloadBlob } from '../../../shared/api/client';
+import { ProfilePhotoPicker } from '../../../shared/components/ProfilePhotoPicker';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
   CLASS_NAMES,
@@ -37,7 +40,11 @@ import {
   StaffMember,
   StaffRoleAssignment,
 } from '../../../shared/types/erp';
-import { getDistinctClasses, getInitials } from '../../../shared/utils/formatters';
+import {
+  formatTimestamp12,
+  getDistinctClasses,
+  getInitials,
+} from '../../../shared/utils/formatters';
 import {
   BadgeTone,
   EmptyState,
@@ -55,7 +62,51 @@ import {
 } from '../../../shared/components/SharedUI';
 
 const STAFF_STATUSES: StaffAttendanceStatus[] = ['Present', 'Half-Day', 'Absent', 'On Leave'];
-const MULTI_ALLOWED_ROLES: StaffRoleAssignment[] = ['branch_head', 'class_teacher'];
+const MULTI_ALLOWED_ROLES: StaffRoleAssignment[] = [
+  'principal',
+  'vice_principal',
+  'branch_head',
+  'class_teacher',
+];
+const DESIGNATION_SUGGESTIONS = [
+  'Principal',
+  'Vice Principal',
+  'Branch Head',
+  'Branch Head & Class Teacher',
+  'Senior Class Teacher',
+  'Class Teacher',
+  'Assistant Teacher',
+  'Daycare Coordinator',
+  'Activity Teacher',
+  'Caregiver',
+  'Center Administrator',
+];
+
+function inferRolesFromDesignation(designation: string): StaffRoleAssignment[] | null {
+  const normalized = designation.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized.includes('assistant teacher')) {
+    return ['assistant_teacher'];
+  }
+  if (normalized.includes('vice principal')) {
+    return ['vice_principal'];
+  }
+  if (normalized.includes('principal')) {
+    return ['principal'];
+  }
+  const hasBranchHead = normalized.includes('branch head');
+  const hasClassTeacher = normalized.includes('class teacher');
+  if (hasBranchHead && hasClassTeacher) {
+    return ['branch_head', 'class_teacher'];
+  }
+  if (hasBranchHead) {
+    return ['branch_head'];
+  }
+  if (hasClassTeacher) {
+    return ['class_teacher'];
+  }
+  return null;
+}
 
 const CARD_TOP_ACCENTS = [
   'border-t-[#A7F3D0]',
@@ -65,6 +116,8 @@ const CARD_TOP_ACCENTS = [
 ];
 
 const ROLE_TONE: Record<StaffRoleAssignment, BadgeTone> = {
+  principal: 'rose',
+  vice_principal: 'amber',
   branch_head: 'peach',
   class_teacher: 'lavender',
   assistant_teacher: 'sky',
@@ -142,8 +195,8 @@ const RoleAssignmentPicker: React.FC<{
       </button>
 
       <p className="text-[11px] text-slate-500">
-        You can combine <strong>Branch Head + Class Teacher</strong> for multi-role.{' '}
-        <strong>Assistant Teacher</strong> works as a standalone role only.
+        Principal &amp; Vice Principal have Admin-level access. You can combine Branch Head + Class
+        Teacher for multi-role, while Assistant Teacher is independent and does not require a class.
       </p>
     </div>
   );
@@ -164,6 +217,7 @@ export const StaffView: React.FC<{
     staff,
     getBranchName,
     addStaffMember,
+    updateStaffProfile,
     updateStaffRoles,
     resendStaffCredentials,
     deleteStaffMember,
@@ -194,13 +248,29 @@ export const StaffView: React.FC<{
   // Add Staff Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
   const [fName, setFName] = useState('');
   const [fEmail, setFEmail] = useState('');
   const [fPhone, setFPhone] = useState('');
+  const [fDesignation, setFDesignation] = useState('');
   const [fBranchId, setFBranchId] = useState(branches[0]?.id || 'br-main');
   const [fRoles, setFRoles] = useState<StaffRoleAssignment[]>(['class_teacher']);
   const [fClass, setFClass] = useState<ClassName>('Nursery');
   const [fDivision, setFDivision] = useState<string>('Division A');
+  const [fPhotoUrl, setFPhotoUrl] = useState<string | null>(null);
+  const [fPhotoError, setFPhotoError] = useState<string | null>(null);
+
+  // Edit Staff Profile Modal state
+  const [editProfileModalOpen, setEditProfileModalOpen] = useState(false);
+  const [editTargetStaff, setEditTargetStaff] = useState<StaffMember | null>(null);
+  const [epName, setEpName] = useState('');
+  const [epEmail, setEpEmail] = useState('');
+  const [epPhone, setEpPhone] = useState('');
+  const [epDesignation, setEpDesignation] = useState('');
+  const [epPhotoUrl, setEpPhotoUrl] = useState<string | null>(null);
+  const [epPhotoError, setEpPhotoError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   // Detail page Role Edit state
   const [eBranchId, setEBranchId] = useState('');
@@ -208,6 +278,7 @@ export const StaffView: React.FC<{
   const [eClass, setEClass] = useState<ClassName>('Nursery');
   const [eDivision, setEDivision] = useState<string>('Division A');
   const [savingRoles, setSavingRoles] = useState(false);
+  const [detailPhotoError, setDetailPhotoError] = useState<string | null>(null);
 
   // Email Invite Preview Modal
   const [emailDispatch, setEmailDispatch] = useState<StaffEmailDispatch | null>(null);
@@ -242,11 +313,21 @@ export const StaffView: React.FC<{
   const [bulkCopied, setBulkCopied] = useState(false);
 
   useEffect(() => {
+    setDetailPhotoError(null);
     if (!activeStaff) return;
     setEBranchId(activeStaff.branchId);
-    setERoles(activeStaff.roles?.length ? activeStaff.roles : ['class_teacher']);
-    setEClass(activeStaff.assignedClass || 'Nursery');
-    setEDivision(activeStaff.assignedDivision || 'Division A');
+    const nextRoles: StaffRoleAssignment[] = activeStaff.roles?.length
+      ? activeStaff.roles
+      : ['class_teacher'];
+    setERoles(nextRoles);
+    setEClass(
+      activeStaff.assignedClass || (nextRoles.includes('class_teacher') ? 'Nursery' : ''),
+    );
+    setEDivision(
+      activeStaff.assignedClass
+        ? activeStaff.assignedDivision || (nextRoles.includes('class_teacher') ? 'Division A' : '')
+        : '',
+    );
   }, [activeStaff]);
 
   const scopedStaff = useMemo(() => {
@@ -279,8 +360,93 @@ export const StaffView: React.FC<{
     return [...withoutAssistant, targetRole];
   };
 
-  const needsClassSelection = (rolesList: StaffRoleAssignment[]) =>
+  const showsClassPlacement = (rolesList: StaffRoleAssignment[]) =>
     rolesList.includes('class_teacher') || rolesList.includes('assistant_teacher');
+
+  const isClassRequired = (rolesList: StaffRoleAssignment[]) =>
+    rolesList.includes('class_teacher');
+
+  const syncClassFieldsForRoles = (
+    nextRoles: StaffRoleAssignment[],
+    currentClass: string,
+    setClassFn: (v: string) => void,
+    setDivFn: (v: string) => void,
+  ) => {
+    if (nextRoles.includes('assistant_teacher')) {
+      // Independent role: leave class unassigned by default
+      setClassFn('');
+      setDivFn('');
+    } else if (nextRoles.includes('class_teacher') && !currentClass) {
+      setClassFn('Nursery');
+      setDivFn('Division A');
+    }
+  };
+
+  const renderClassPlacementFields = (opts: {
+    rolesList: StaffRoleAssignment[];
+    branchId: string;
+    classValue: string;
+    divisionValue: string;
+    onChangeClass: (v: string) => void;
+    onChangeDivision: (v: string) => void;
+    className?: string;
+  }) => {
+    if (!showsClassPlacement(opts.rolesList)) return null;
+    const requiredClass = isClassRequired(opts.rolesList);
+    const branchClasses = getDistinctClasses(divisions, opts.branchId, CLASS_NAMES).map((c) => ({
+      value: c,
+      label: c,
+    }));
+    const classOptions = requiredClass
+      ? branchClasses
+      : [{ value: '', label: 'Independent (No Class Assigned)' }, ...branchClasses];
+
+    return (
+      <div
+        className={
+          opts.className ||
+          'grid grid-cols-1 sm:grid-cols-2 gap-3.5 bg-[#FAF8FF] border border-[#EAE6F0] rounded-2xl p-3.5'
+        }
+      >
+        <div>
+          <FieldLabel
+            label={requiredClass ? 'Assigned Class' : 'Assigned Class (Optional)'}
+            required={requiredClass}
+          />
+          <PastelSelect
+            ariaLabel="Assigned Class"
+            value={opts.classValue}
+            onChange={(v) => {
+              opts.onChangeClass(v);
+              if (!v) opts.onChangeDivision('');
+            }}
+            options={classOptions}
+          />
+        </div>
+        {(requiredClass || Boolean(opts.classValue)) && (
+          <div>
+            <FieldLabel label="Assigned Division (Optional)" />
+            <PastelSelect
+              ariaLabel="Assigned Division"
+              value={opts.divisionValue}
+              onChange={opts.onChangeDivision}
+              options={[
+                { value: '', label: 'No Division' },
+                ...Array.from(
+                  new Set([
+                    ...DIVISION_NAMES,
+                    ...divisions
+                      .filter((d) => d.branchId === opts.branchId && d.divisionName)
+                      .map((d) => d.divisionName),
+                  ]),
+                ).map((d) => ({ value: d, label: d })),
+              ]}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const openStaffDetail = (staffId: string) => {
     if (onSelectStaff) {
@@ -301,44 +467,111 @@ export const StaffView: React.FC<{
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fName.trim() || !fEmail.trim() || !fPhone.trim() || fRoles.length === 0 || submitting) {
+    if (!fName.trim() || !fEmail.trim() || !fPhone.trim() || !fDesignation.trim() || fRoles.length === 0 || submitting) {
       return;
     }
+    setAddError(null);
     setSubmitting(true);
     try {
-      const assignClass = needsClassSelection(fRoles);
+      const allowsClass = showsClassPlacement(fRoles);
+      const cleanClass = allowsClass && fClass.trim() ? fClass.trim() : null;
+      const cleanDiv = cleanClass && fDivision.trim() ? fDivision.trim() : null;
       const dispatch = await addStaffMember({
         name: fName.trim(),
         email: fEmail.trim(),
         phone: fPhone.trim(),
+        designation: fDesignation.trim() || undefined,
         branchId: fBranchId || branches[0]?.id || 'br-main',
         roles: fRoles,
-        assignedClass: assignClass ? fClass : null,
-        assignedDivision: assignClass ? fDivision : null,
+        assignedClass: cleanClass,
+        assignedDivision: cleanDiv,
+        photoUrl: fPhotoUrl,
       });
       setFName('');
       setFEmail('');
       setFPhone('');
+      setFDesignation('');
       setFRoles(['class_teacher']);
+      setFClass('Nursery');
+      setFDivision('Division A');
+      setFPhotoUrl(null);
+      setFPhotoError(null);
       setAddModalOpen(false);
       setEmailDispatch(dispatch);
       setCopied(false);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Unable to add staff member.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const openEditStaffProfile = (stf: StaffMember) => {
+    setEditTargetStaff(stf);
+    setEpName(stf.name);
+    setEpEmail(stf.email || '');
+    setEpPhone(stf.phone);
+    setEpDesignation(stf.designation || '');
+    setEpPhotoUrl(stf.photoUrl || null);
+    setEpPhotoError(null);
+    setProfileError(null);
+    setEditProfileModalOpen(true);
+  };
+
+  const handleSaveStaffProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTargetStaff || savingProfile) return;
+    setProfileError(null);
+    if (!epName.trim() || !epEmail.trim() || !epPhone.trim()) {
+      setProfileError('Name, email ID, and mobile number are required.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await updateStaffProfile(editTargetStaff.id, {
+        name: epName.trim(),
+        email: epEmail.trim(),
+        phone: epPhone.trim(),
+        designation: epDesignation.trim() || undefined,
+        photoUrl: epPhotoUrl,
+      });
+      setEditProfileModalOpen(false);
+      setEditTargetStaff(null);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to update staff profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const renderStaffAvatar = (stf: Pick<StaffMember, 'id' | 'name' | 'photoUrl'>, sizeCls = 'w-10 h-10', textCls = 'text-xs') =>
+    stf.photoUrl ? (
+      <img
+        src={stf.photoUrl}
+        alt={stf.name}
+        className={`${sizeCls} rounded-full object-cover object-top border border-[#EAE6F0] shrink-0 bg-white`}
+      />
+    ) : (
+      <div
+        className={`${sizeCls} rounded-full border font-bold ${textCls} flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
+      >
+        {getInitials(stf.name)}
+      </div>
+    );
 
   const handleSaveRoles = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeStaff || eRoles.length === 0 || savingRoles) return;
     setSavingRoles(true);
     try {
-      const assignClass = needsClassSelection(eRoles);
+      const allowsClass = showsClassPlacement(eRoles);
+      const cleanClass = allowsClass && eClass.trim() ? eClass.trim() : null;
+      const cleanDiv = cleanClass && eDivision.trim() ? eDivision.trim() : null;
       await updateStaffRoles(activeStaff.id, {
         branchId: eBranchId,
         roles: eRoles,
-        assignedClass: assignClass ? eClass : null,
-        assignedDivision: assignClass ? eDivision : null,
+        assignedClass: cleanClass,
+        assignedDivision: cleanDiv,
       });
     } finally {
       setSavingRoles(false);
@@ -410,9 +643,13 @@ export const StaffView: React.FC<{
     for (const token of tokens) {
       if (token.includes('assistant') || token === 'assistant_teacher') {
         matched.add('assistant_teacher');
-      } else if (token.includes('branch') && token.includes('head') || token === 'branch_head') {
+      } else if ((token.includes('vice') && token.includes('principal')) || token === 'vice_principal') {
+        matched.add('vice_principal');
+      } else if (token.includes('principal')) {
+        matched.add('principal');
+      } else if ((token.includes('branch') && token.includes('head')) || token === 'branch_head') {
         matched.add('branch_head');
-      } else if (token.includes('class') && token.includes('teacher') || token === 'class_teacher') {
+      } else if ((token.includes('class') && token.includes('teacher')) || token === 'class_teacher') {
         matched.add('class_teacher');
       }
     }
@@ -421,7 +658,7 @@ export const StaffView: React.FC<{
     if (list.length === 0) {
       return {
         roles: [],
-        error: 'Role must be Branch Head, Class Teacher, Branch Head + Class Teacher, or Assistant Teacher',
+        error: 'Role must be Principal, Vice Principal, Branch Head, Class Teacher, or Assistant Teacher',
       };
     }
     if (list.includes('assistant_teacher') && list.length > 1) {
@@ -648,11 +885,136 @@ export const StaffView: React.FC<{
     </Modal>
   );
 
+  const designationDatalist = (
+    <datalist id="staff-designation-suggestions">
+      {DESIGNATION_SUGGESTIONS.map((item) => (
+        <option key={item} value={item} />
+      ))}
+    </datalist>
+  );
+
+  const editProfileModal = (
+    <Modal
+      open={editProfileModalOpen && Boolean(editTargetStaff)}
+      onClose={() => {
+        if (!savingProfile) {
+          setEditProfileModalOpen(false);
+          setEditTargetStaff(null);
+          setProfileError(null);
+        }
+      }}
+      title="Edit Staff Profile"
+      subtitle={
+        editTargetStaff
+          ? `${editTargetStaff.employeeCode} · ${getBranchName(editTargetStaff.branchId)}`
+          : undefined
+      }
+      maxWidth="max-w-2xl"
+    >
+      <form onSubmit={handleSaveStaffProfile} className="space-y-4">
+        {profileError && (
+          <div className="rounded-xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-semibold text-[#BE123C] flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{profileError}</span>
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-[#EAE6F0] bg-gradient-to-br from-[#FCFBFD] via-white to-[#F8F5FF] p-4 sm:p-5">
+          <div className="grid grid-cols-1 sm:grid-cols-[152px_1fr] gap-5 items-center">
+            <div className="flex justify-center sm:justify-start">
+              <ProfilePhotoPicker
+                idPrefix="edit-staff-photo"
+                avatarKey={editTargetStaff?.id || 'staff'}
+                displayName={epName || 'S'}
+                photoUrl={epPhotoUrl}
+                error={epPhotoError}
+                folder="staff"
+                variant="portrait-slot"
+                uploadImmediately
+                onChangePhoto={setEpPhotoUrl}
+                onError={setEpPhotoError}
+              />
+            </div>
+
+            <div className="space-y-3 min-w-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel label="Staff Full Name" required />
+                  <input
+                    required
+                    value={epName}
+                    onChange={(e) => setEpName(e.target.value)}
+                    placeholder="Staff full name"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Designation" />
+                  <input
+                    list="staff-designation-suggestions"
+                    value={epDesignation}
+                    onChange={(e) => setEpDesignation(e.target.value)}
+                    placeholder="e.g. Senior Class Teacher"
+                    className={inputClassName}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <FieldLabel label="Email ID (App Login)" required />
+                <input
+                  type="email"
+                  data-no-autocase="true"
+                  required
+                  value={epEmail}
+                  onChange={(e) => setEpEmail(e.target.value)}
+                  placeholder="name@sanskarpreschool.in"
+                  className={inputClassName}
+                />
+              </div>
+
+              <div>
+                <FieldLabel label="Mobile Number" required />
+                <input
+                  required
+                  value={epPhone}
+                  onChange={(e) => setEpPhone(e.target.value)}
+                  placeholder="+91 98220 41288"
+                  className={inputClassName}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EFEBF5]">
+          <button
+            type="button"
+            disabled={savingProfile}
+            onClick={() => {
+              setEditProfileModalOpen(false);
+              setEditTargetStaff(null);
+            }}
+            className={secondaryButtonClassName}
+          >
+            <span>Cancel</span>
+          </button>
+          <button type="submit" disabled={savingProfile} className={primaryButtonClassName}>
+            <Save className="w-4 h-4" />
+            <span>{savingProfile ? 'Saving...' : 'Save Profile'}</span>
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+
   // ==========================================================
   // DETAILED PAGE VIEW FOR ONE STAFF MEMBER
   // ==========================================================
   if (activeStaff) {
     const roleList = activeStaff.roles?.length ? activeStaff.roles : [];
+    const canEditActiveStaff =
+      canManageStaff || (hasRole('branch_head') && activeStaff.branchId === branchHeadBranchId);
     return (
       <div className="space-y-5">
         <PageHeader
@@ -669,6 +1031,16 @@ export const StaffView: React.FC<{
                 <ArrowLeft className="w-4 h-4 text-slate-600" />
                 <span>Back to Staff List</span>
               </button>
+              {canEditActiveStaff && (
+                <button
+                  type="button"
+                  onClick={() => openEditStaffProfile(activeStaff)}
+                  className={secondaryButtonClassName}
+                >
+                  <Pencil className="w-4 h-4 text-[#6D28D9]" />
+                  <span>Edit Profile</span>
+                </button>
+              )}
               {canManageStaff && (
                 <>
                   <button
@@ -701,21 +1073,132 @@ export const StaffView: React.FC<{
           }
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Left Column: Profile + Daily Attendance & Leave */}
-          <div className="space-y-5">
-            <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#BFDBFE] space-y-4">
-              <div className="flex items-center justify-between gap-3 border-b border-[#EFEBF5] pb-3.5">
-                <div className="flex items-center gap-3">
-                  <div
-                    className={`w-11 h-11 rounded-full border font-bold text-sm flex items-center justify-center shrink-0 ${getPastelAvatarClass(activeStaff.id)}`}
-                  >
-                    {getInitials(activeStaff.name)}
+        {/* Top Row: Staff Profile Showcase + Today's Attendance & Leave */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          {/* Profile Showcase */}
+          <div className="xl:col-span-8 luxury-card rounded-3xl overflow-hidden border border-[#EAE6F0] border-t-[3px] border-t-[#DDD6FE] bg-gradient-to-br from-[#FCFBFD] via-white to-[#F8F5FF] p-5 flex items-center">
+            <div className="w-full grid grid-cols-1 sm:grid-cols-[152px_1fr] gap-5 items-center">
+              <div className="flex justify-center sm:justify-start">
+                <ProfilePhotoPicker
+                  idPrefix={`detail-staff-photo-${activeStaff.id}`}
+                  avatarKey={activeStaff.id}
+                  displayName={activeStaff.name}
+                  photoUrl={activeStaff.photoUrl || null}
+                  error={detailPhotoError}
+                  folder="staff"
+                  variant="portrait-slot"
+                  uploadImmediately
+                  readOnly={!canEditActiveStaff}
+                  onChangePhoto={async (nextUrl) => {
+                    setDetailPhotoError(null);
+                    try {
+                      await updateStaffProfile(activeStaff.id, {
+                        name: activeStaff.name,
+                        email: activeStaff.email,
+                        phone: activeStaff.phone,
+                        photoUrl: nextUrl,
+                      });
+                    } catch (err) {
+                      setDetailPhotoError(
+                        err instanceof Error ? err.message : 'Unable to update staff photo.',
+                      );
+                    }
+                  }}
+                  onError={setDetailPhotoError}
+                />
+              </div>
+
+              <div className="space-y-4 min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFEBF5] pb-3.5">
+                  <div className="min-w-0 space-y-1.5">
+                    <h3 className="text-lg font-semibold text-slate-900 truncate">
+                      {activeStaff.name}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {activeStaff.employeeCode} · {activeStaff.designation}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {roleList.length > 0 ? (
+                        roleList.map((r) => (
+                          <StatusLabel key={r} label={STAFF_ROLE_LABELS[r]} tone={ROLE_TONE[r]} />
+                        ))
+                      ) : (
+                        <StatusLabel label={activeStaff.designation} tone="slate" />
+                      )}
+                      {roleList.length > 1 && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#BE123C] bg-[#FFF1F3] border border-[#FECDD6] px-2.5 py-0.5 rounded-full">
+                          <BadgeCheck className="w-3 h-3" />
+                          <span>Multi-Role</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">{activeStaff.name}</h3>
-                    <p className="text-xs text-slate-500">{activeStaff.employeeCode}</p>
+
+                  <StatusLabel
+                    label={activeStaff.todayStatus}
+                    tone={getToneForStatus(activeStaff.todayStatus)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3">
+                    <span className="text-[11px] font-medium text-slate-400 block">
+                      Email ID
+                    </span>
+                    <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5 break-all">
+                      <Mail className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                      <span>{activeStaff.email || 'Not set'}</span>
+                    </span>
                   </div>
+                  <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3">
+                    <span className="text-[11px] font-medium text-slate-400 block">
+                      Mobile Number
+                    </span>
+                    <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{activeStaff.phone || 'Not set'}</span>
+                    </span>
+                  </div>
+                  <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3">
+                    <span className="text-[11px] font-medium text-slate-400 block">Branch</span>
+                    <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-[#C2410C] shrink-0" />
+                      <span>{getBranchName(activeStaff.branchId)}</span>
+                    </span>
+                  </div>
+                  <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3">
+                    <span className="text-[11px] font-medium text-slate-400 block">
+                      Assigned Class
+                    </span>
+                    <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5 flex-wrap">
+                      <GraduationCap className="w-3.5 h-3.5 text-[#047857] shrink-0" />
+                      {activeStaff.assignedClass ? (
+                        <>
+                          <span>{activeStaff.assignedClass}</span>
+                          {activeStaff.assignedDivision && (
+                            <StatusLabel
+                              label={activeStaff.assignedDivision}
+                              tone={getDivisionTone(activeStaff.assignedDivision)}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <span>Not assigned</span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Today Attendance & Leave */}
+          <div className="xl:col-span-4 luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#A7F3D0] flex flex-col justify-between gap-4">
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-2 border-b border-[#EFEBF5] pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Today&apos;s Attendance</h3>
+                  <p className="text-xs text-slate-500">Presence status and leave review</p>
                 </div>
                 <StatusLabel
                   label={activeStaff.todayStatus}
@@ -723,68 +1206,9 @@ export const StaffView: React.FC<{
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3">
-                  <span className="text-[11px] font-semibold text-slate-400 block">
-                    Email ID (App Login)
-                  </span>
-                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5 break-all">
-                    <Mail className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                    {activeStaff.email || 'Not set'}
-                  </span>
-                </div>
-                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3">
-                  <span className="text-[11px] font-semibold text-slate-400 block">
-                    Mobile Number
-                  </span>
-                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    {activeStaff.phone}
-                  </span>
-                </div>
-                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3">
-                  <span className="text-[11px] font-semibold text-slate-400 block">Branch</span>
-                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-[#C2410C] shrink-0" />
-                    {getBranchName(activeStaff.branchId)}
-                  </span>
-                </div>
-                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3">
-                  <span className="text-[11px] font-semibold text-slate-400 block">
-                    Assigned Class
-                  </span>
-                  <span className="mt-1 font-semibold text-slate-800 inline-flex items-center gap-1.5 flex-wrap">
-                    <GraduationCap className="w-3.5 h-3.5 text-[#047857] shrink-0" />
-                    {activeStaff.assignedClass ? (
-                      <>
-                        <span>{activeStaff.assignedClass}</span>
-                        {activeStaff.assignedDivision && (
-                          <StatusLabel
-                            label={activeStaff.assignedDivision}
-                            tone={getDivisionTone(activeStaff.assignedDivision)}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      'No class assigned'
-                    )}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Today Attendance & Leave */}
-            <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#A7F3D0] space-y-4">
-              <div className="border-b border-[#EFEBF5] pb-3">
-                <h3 className="text-sm font-bold text-slate-900">Today&apos;s Attendance &amp; Leave</h3>
-                <p className="text-xs text-slate-500">
-                  Update daily presence or approve pending leave requests
-                </p>
-              </div>
-
               <div>
                 <FieldLabel label="Mark Today's Status" />
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {STAFF_STATUSES.map((st) => {
                     const active = activeStaff.todayStatus === st;
                     return (
@@ -792,7 +1216,7 @@ export const StaffView: React.FC<{
                         key={st}
                         type="button"
                         onClick={() => updateStaffAttendance(activeStaff.id, st)}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-semibold transition-all ${
+                        className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-medium transition-all cursor-pointer ${
                           active
                             ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#047857] shadow-2xs'
                             : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
@@ -804,144 +1228,223 @@ export const StaffView: React.FC<{
                   })}
                 </div>
               </div>
-
-              {activeStaff.leaveStatus !== 'None' && (
-                <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#92400E]">Leave Request</span>
-                    <StatusLabel
-                      label={activeStaff.leaveStatus}
-                      tone={getToneForStatus(activeStaff.leaveStatus)}
-                    />
-                  </div>
-                  {activeStaff.leaveReason && (
-                    <p className="text-xs text-slate-700">{activeStaff.leaveReason}</p>
-                  )}
-                  {activeStaff.leaveStatus === 'Pending' && canDecideLeaves && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => updateStaffLeave(activeStaff.id, 'Approved')}
-                        className="min-h-[34px] px-3.5 py-1.5 rounded-2xl bg-[#D1FAE5] border border-[#86EFAC] text-[#065F46] text-xs font-semibold hover:bg-[#A7F3D0]"
-                      >
-                        Approve Leave
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateStaffLeave(activeStaff.id, 'Rejected')}
-                        className="min-h-[34px] px-3.5 py-1.5 rounded-2xl bg-[#FFE4E8] border border-[#FECDD6] text-[#9F1239] text-xs font-semibold hover:bg-[#FECDD6]"
-                      >
-                        Reject Leave
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
-          </div>
 
-          {/* Right Column: Roles & Branch Assignment */}
-          <div className="luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#DDD6FE] space-y-4 h-fit">
-            <div className="flex items-center justify-between gap-2 border-b border-[#EFEBF5] pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Assigned Roles &amp; Branch</h3>
-                <p className="text-xs text-slate-500">
-                  {canManageStaff
-                    ? 'Branch Head + Class Teacher can be combined; Assistant Teacher is standalone'
-                    : 'Only Super Admin and Admin can modify staff roles'}
-                </p>
+            {activeStaff.leaveStatus !== 'None' ? (
+              <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#92400E]">Leave Request</span>
+                  <StatusLabel
+                    label={activeStaff.leaveStatus}
+                    tone={getToneForStatus(activeStaff.leaveStatus)}
+                  />
+                </div>
+                {activeStaff.leaveReason && (
+                  <p className="text-xs text-slate-700">{activeStaff.leaveReason}</p>
+                )}
+                {activeStaff.leaveStatus === 'Pending' && canDecideLeaves && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => updateStaffLeave(activeStaff.id, 'Approved')}
+                      className="min-h-[34px] px-3.5 py-1.5 rounded-2xl bg-[#D1FAE5] border border-[#86EFAC] text-[#065F46] text-xs font-medium hover:bg-[#A7F3D0]"
+                    >
+                      Approve Leave
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateStaffLeave(activeStaff.id, 'Rejected')}
+                      className="min-h-[34px] px-3.5 py-1.5 rounded-2xl bg-[#FFE4E8] border border-[#FECDD6] text-[#9F1239] text-xs font-medium hover:bg-[#FECDD6]"
+                    >
+                      Reject Leave
+                    </button>
+                  </div>
+                )}
               </div>
-              {roleList.length > 1 && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#BE123C] bg-[#FFF1F3] border border-[#FECDD6] px-2.5 py-0.5 rounded-full">
-                  <BadgeCheck className="w-3 h-3" />
-                  <span>Multi-Role</span>
-                </span>
-              )}
-            </div>
-
-            {canManageStaff ? (
-              <form onSubmit={handleSaveRoles} className="space-y-4">
-                <div>
-                  <FieldLabel label="Branch" required />
-                  <PastelSelect
-                    ariaLabel="Branch"
-                    value={eBranchId}
-                    onChange={setEBranchId}
-                    options={branches.map((b) => ({ value: b.id, label: b.name }))}
-                  />
-                </div>
-
-                <div>
-                  <FieldLabel label="Assigned Role(s)" required />
-                  <RoleAssignmentPicker
-                    selectedRoles={eRoles}
-                    onToggleRole={(r) => setERoles((prev) => toggleRoleInList(prev, r))}
-                    tone="lavender"
-                  />
-                </div>
-
-                {needsClassSelection(eRoles) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#FAF8FF] border border-[#EAE6F0] rounded-2xl p-3.5">
-                    <div>
-                      <FieldLabel label="Assigned Class" required />
-                      <PastelSelect
-                        ariaLabel="Assigned Class"
-                        value={eClass}
-                        onChange={(v) => setEClass(v as ClassName)}
-                        options={getDistinctClasses(divisions, eBranchId, CLASS_NAMES).map((c) => ({
-                          value: c,
-                          label: c,
-                        }))}
-                      />
-                    </div>
-                    <div>
-                      <FieldLabel label="Assigned Division (Optional)" />
-                      <PastelSelect
-                        ariaLabel="Assigned Division"
-                        value={eDivision}
-                        onChange={(v) => setEDivision(v)}
-                        options={[
-                          { value: '', label: 'No Division' },
-                          ...Array.from(
-                            new Set([
-                              ...DIVISION_NAMES,
-                              ...divisions
-                                .filter((d) => d.branchId === eBranchId && d.divisionName)
-                                .map((d) => d.divisionName),
-                            ]),
-                          ).map((d) => ({ value: d, label: d })),
-                        ]}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="submit"
-                    disabled={savingRoles}
-                    className={primaryButtonClassName}
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{savingRoles ? 'Saving...' : 'Save Role Changes'}</span>
-                  </button>
-                </div>
-              </form>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {roleList.length > 0 ? (
-                  roleList.map((r) => (
-                    <StatusLabel key={r} label={STAFF_ROLE_LABELS[r]} tone={ROLE_TONE[r]} />
-                  ))
-                ) : (
-                  <StatusLabel label={activeStaff.designation} tone="slate" />
-                )}
+              <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] px-3.5 py-3 flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500">Leave Status</span>
+                <span className="font-medium text-slate-700">No pending requests</span>
               </div>
             )}
           </div>
         </div>
 
+        {/* Bottom Row: Assigned Roles & Branch + App Login & Credentials */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          {/* Assigned Roles & Branch */}
+          <div className="xl:col-span-8 luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#BFDBFE] flex flex-col justify-between gap-4">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-[#EFEBF5] pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Assigned Roles &amp; Branch</h3>
+                  <p className="text-xs text-slate-500">
+                    Campus placement and role responsibilities
+                  </p>
+                </div>
+                {roleList.length > 1 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#BE123C] bg-[#FFF1F3] border border-[#FECDD6] px-2.5 py-0.5 rounded-full">
+                    <BadgeCheck className="w-3 h-3" />
+                    <span>Multi-Role</span>
+                  </span>
+                )}
+              </div>
+
+              {canManageStaff ? (
+                <form onSubmit={handleSaveRoles} className="space-y-4">
+                  <div>
+                    <FieldLabel label="Branch" required />
+                    <PastelSelect
+                      ariaLabel="Branch"
+                      value={eBranchId}
+                      onChange={setEBranchId}
+                      options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                    />
+                  </div>
+
+                  <div>
+                    <FieldLabel label="Assigned Role(s)" required />
+                    <RoleAssignmentPicker
+                      selectedRoles={eRoles}
+                      onToggleRole={(r) => {
+                        const next = toggleRoleInList(eRoles, r);
+                        setERoles(next);
+                        syncClassFieldsForRoles(next, eClass, setEClass, setEDivision);
+                      }}
+                      tone="lavender"
+                    />
+                  </div>
+
+                  {renderClassPlacementFields({
+                    rolesList: eRoles,
+                    branchId: eBranchId,
+                    classValue: eClass,
+                    divisionValue: eDivision,
+                    onChangeClass: setEClass,
+                    onChangeDivision: setEDivision,
+                  })}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingRoles}
+                      className={primaryButtonClassName}
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{savingRoles ? 'Saving...' : 'Save Role Changes'}</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
+                      <span className="text-[11px] font-medium text-slate-400 block">Campus</span>
+                      <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 text-[#C2410C]" />
+                        <span>{getBranchName(activeStaff.branchId)}</span>
+                      </span>
+                    </div>
+                    <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
+                      <span className="text-[11px] font-medium text-slate-400 block">
+                        Class &amp; Division
+                      </span>
+                      <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5 flex-wrap">
+                        <GraduationCap className="w-3.5 h-3.5 text-[#047857]" />
+                        <span>
+                          {activeStaff.assignedClass
+                            ? `${activeStaff.assignedClass}${
+                                activeStaff.assignedDivision ? ` · ${activeStaff.assignedDivision}` : ''
+                              }`
+                            : 'No class assigned'}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-400 block mb-2">
+                      Active Roles
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {roleList.length > 0 ? (
+                        roleList.map((r) => (
+                          <StatusLabel key={r} label={STAFF_ROLE_LABELS[r]} tone={ROLE_TONE[r]} />
+                        ))
+                      ) : (
+                        <StatusLabel label={activeStaff.designation} tone="slate" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* App Login & Credentials */}
+          <div className="xl:col-span-4 luxury-card rounded-3xl p-5 border-t-[3px] border-t-[#FED3B8] flex flex-col justify-between gap-4">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-[#EFEBF5] pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">App Login &amp; Access</h3>
+                  <p className="text-xs text-slate-500">Account credentials and invite status</p>
+                </div>
+                <span className="w-8 h-8 rounded-xl bg-[#F5F3FF] text-[#6D28D9] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </span>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-400">Login Email / Username</span>
+                    <StatusLabel
+                      label={activeStaff.credentialsSentAt ? 'Invite Sent' : 'Not Sent'}
+                      tone={activeStaff.credentialsSentAt ? 'emerald' : 'peach'}
+                    />
+                  </div>
+                  <p className="font-medium text-slate-800 break-all pt-0.5">
+                    {activeStaff.loginUsername || activeStaff.email || 'Not set'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
+                    <span className="text-[11px] font-medium text-slate-400 block">Last Invite</span>
+                    <span className="font-medium text-slate-800 mt-1 block">
+                      {activeStaff.credentialsSentAt
+                        ? formatTimestamp12(activeStaff.credentialsSentAt)
+                        : 'Pending dispatch'}
+                    </span>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
+                    <span className="text-[11px] font-medium text-slate-400 block">Designation</span>
+                    <span className="font-medium text-slate-800 mt-1 block">
+                      {activeStaff.designation}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {canManageStaff && (
+              <button
+                type="button"
+                disabled={resendingId === activeStaff.id}
+                onClick={() => handleResendCredentials(activeStaff.id)}
+                className={`${secondaryButtonClassName} w-full`}
+              >
+                <MailCheck className="w-4 h-4 text-[#6D28D9]" />
+                <span>
+                  {resendingId === activeStaff.id ? 'Preparing...' : 'View / Resend Login Invite'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
         {emailModal}
+        {editProfileModal}
+        {designationDatalist}
       </div>
     );
   }
@@ -954,7 +1457,7 @@ export const StaffView: React.FC<{
       <PageHeader
         eyebrow="School Setup"
         title="Staff & Roles"
-        subtitle="Tap any staff card to open their full profile, manage roles, mark attendance, approve leave, or send their login invite"
+        subtitle="Teaching and support staff profiles, roles, attendance, and leave"
         actions={
           canManageStaff ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -975,6 +1478,7 @@ export const StaffView: React.FC<{
               <button
                 type="button"
                 onClick={() => {
+                  setAddError(null);
                   setFBranchId(
                     effectiveBranch !== 'ALL' ? effectiveBranch : branches[0]?.id || 'br-main',
                   );
@@ -1055,7 +1559,10 @@ export const StaffView: React.FC<{
             canManageStaff ? (
               <button
                 type="button"
-                onClick={() => setAddModalOpen(true)}
+                onClick={() => {
+                  setAddError(null);
+                  setAddModalOpen(true);
+                }}
                 className={primaryButtonClassName}
               >
                 <Plus className="w-4 h-4" />
@@ -1093,11 +1600,7 @@ export const StaffView: React.FC<{
                     >
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-3.5 min-w-0">
-                          <div
-                            className={`w-9 h-9 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
-                          >
-                            {getInitials(stf.name)}
-                          </div>
+                          {renderStaffAvatar(stf, 'w-9 h-9', 'text-xs')}
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900 truncate">{stf.name}</p>
                             <p className="text-xs text-slate-500">{stf.employeeCode}</p>
@@ -1156,6 +1659,17 @@ export const StaffView: React.FC<{
                             <span>View</span>
                             <ArrowRight className="w-3.5 h-3.5" />
                           </button>
+                          {(canManageStaff || (hasRole('branch_head') && stf.branchId === branchHeadBranchId)) && (
+                            <button
+                              type="button"
+                              onClick={() => openEditStaffProfile(stf)}
+                              aria-label={`Edit ${stf.name}`}
+                              className="min-h-[36px] inline-flex items-center gap-1 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                          )}
                           {canManageStaff && (
                             <button
                               type="button"
@@ -1196,11 +1710,7 @@ export const StaffView: React.FC<{
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
-                      >
-                        {getInitials(stf.name)}
-                      </div>
+                      {renderStaffAvatar(stf, 'w-10 h-10', 'text-xs')}
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-slate-900 truncate">{stf.name}</p>
                         <p className="text-xs text-slate-500 truncate">
@@ -1245,14 +1755,12 @@ export const StaffView: React.FC<{
                 <div className="space-y-3 w-full">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stf.id)}`}
-                      >
-                        {getInitials(stf.name)}
-                      </div>
+                      {renderStaffAvatar(stf, 'w-10 h-10', 'text-xs')}
                       <div className="min-w-0">
                         <h3 className="text-sm font-bold text-slate-900 truncate">{stf.name}</h3>
-                        <p className="text-xs text-slate-500 font-medium">{stf.employeeCode}</p>
+                        <p className="text-xs text-slate-500 font-medium truncate">
+                          {stf.employeeCode} · {stf.designation}
+                        </p>
                       </div>
                     </div>
                     <StatusLabel label={stf.todayStatus} tone={getToneForStatus(stf.todayStatus)} />
@@ -1331,104 +1839,142 @@ export const StaffView: React.FC<{
       <Modal
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
-        title="Add Staff & Assign Roles"
-        subtitle="Combine Branch Head + Class Teacher for multi-role, or choose Assistant Teacher as an independent role"
+        title="Add Staff Member"
+        subtitle="Enter staff details, campus placement, and role assignments"
+        maxWidth="max-w-3xl"
       >
         <form onSubmit={handleCreateStaff} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Staff Full Name" required />
-              <input
-                required
-                value={fName}
-                onChange={(e) => setFName(e.target.value)}
-                placeholder="e.g. Sneha Deshmukh"
-                className={inputClassName}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Mobile Number" required />
-              <input
-                required
-                value={fPhone}
-                onChange={(e) => setFPhone(e.target.value)}
-                placeholder="+91 98220 41288"
-                className={inputClassName}
-              />
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] p-3.5 space-y-2">
-            <FieldLabel label="Email ID (Very Important — Login & App Link)" required />
-            <input
-              type="email"
-              required
-              value={fEmail}
-              onChange={(e) => setFEmail(e.target.value)}
-              placeholder="name@sanskarpreschool.in"
-              className={inputClassName}
-            />
-            <p className="text-[11px] text-[#1E40AF] font-medium">
-              The staff member receives the school app link and login password for this email address.
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel label="Branch" required />
-            <PastelSelect
-              ariaLabel="Branch"
-              value={fBranchId}
-              onChange={setFBranchId}
-              options={branches.map((b) => ({ value: b.id, label: b.name }))}
-            />
-          </div>
-
-          <div>
-            <FieldLabel label="Assign Role(s)" required />
-            <RoleAssignmentPicker
-              selectedRoles={fRoles}
-              onToggleRole={(r) => setFRoles((prev) => toggleRoleInList(prev, r))}
-              tone="emerald"
-            />
-          </div>
-
-          {needsClassSelection(fRoles) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#FAF8FF] border border-[#EAE6F0] rounded-2xl p-3.5">
-              <div>
-                <FieldLabel label="Assigned Class" required />
-                <PastelSelect
-                  ariaLabel="Assigned Class"
-                  value={fClass}
-                  onChange={(v) => setFClass(v as ClassName)}
-                  options={getDistinctClasses(divisions, fBranchId, CLASS_NAMES).map((c) => ({
-                    value: c,
-                    label: c,
-                  }))}
-                />
-              </div>
-              <div>
-                <FieldLabel label="Assigned Division (Optional)" />
-                <PastelSelect
-                  ariaLabel="Assigned Division"
-                  value={fDivision}
-                  onChange={(v) => setFDivision(v)}
-                  options={[
-                    { value: '', label: 'No Division' },
-                    ...Array.from(
-                      new Set([
-                        ...DIVISION_NAMES,
-                        ...divisions
-                          .filter((d) => d.branchId === fBranchId && d.divisionName)
-                          .map((d) => d.divisionName),
-                      ]),
-                    ).map((d) => ({ value: d, label: d })),
-                  ]}
-                />
-              </div>
+          {addError && (
+            <div className="rounded-xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-medium text-[#BE123C] flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{addError}</span>
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          {/* Top Identity & Contact Card */}
+          <div className="rounded-2xl border border-[#EAE6F0] bg-gradient-to-br from-[#FCFBFD] via-white to-[#F8F5FF] p-4 sm:p-5">
+            <div className="grid grid-cols-1 md:grid-cols-[152px_1fr] gap-5 items-center">
+              <div className="flex justify-center md:justify-start">
+                <ProfilePhotoPicker
+                  idPrefix="add-staff-photo"
+                  avatarKey={fEmail || fName || 'new-staff'}
+                  displayName={fName || 'S'}
+                  photoUrl={fPhotoUrl}
+                  error={fPhotoError}
+                  folder="staff"
+                  variant="portrait-slot"
+                  uploadImmediately
+                  onChangePhoto={setFPhotoUrl}
+                  onError={setFPhotoError}
+                />
+              </div>
+
+              <div className="space-y-3 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel label="Staff Full Name" required />
+                    <input
+                      required
+                      value={fName}
+                      onChange={(e) => setFName(e.target.value)}
+                      placeholder="e.g. Sneha Deshmukh"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Mobile Number" required />
+                    <input
+                      required
+                      value={fPhone}
+                      onChange={(e) => setFPhone(e.target.value)}
+                      placeholder="+91 98220 41288"
+                      className={inputClassName}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel label="Designation" required />
+                    <input
+                      required
+                      list="staff-designation-suggestions"
+                      value={fDesignation}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setFDesignation(next);
+                        const inferred = inferRolesFromDesignation(next);
+                        if (inferred) {
+                          setFRoles(inferred);
+                          syncClassFieldsForRoles(inferred, fClass, setFClass, setFDivision);
+                        }
+                      }}
+                      placeholder="e.g. Senior Class Teacher"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Branch" required />
+                    <PastelSelect
+                      ariaLabel="Branch"
+                      value={fBranchId}
+                      onChange={setFBranchId}
+                      options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel label="Email ID (Login & App Link)" required />
+                  <div className="relative">
+                    <Mail className="w-3.5 h-3.5 text-[#1D4ED8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      data-no-autocase="true"
+                      required
+                      value={fEmail}
+                      onChange={(e) => setFEmail(e.target.value)}
+                      placeholder="name@sanskarpreschool.in"
+                      className={`${inputClassName} pl-9`}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    App access invite and login credentials will be prepared for this email address.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {designationDatalist}
+
+          {/* Roles & Class Assignment Section */}
+          <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-4 sm:p-5 space-y-3.5">
+            <div>
+              <FieldLabel label="Assign Role(s)" required />
+              <RoleAssignmentPicker
+                selectedRoles={fRoles}
+                onToggleRole={(r) => {
+                  const next = toggleRoleInList(fRoles, r);
+                  setFRoles(next);
+                  syncClassFieldsForRoles(next, fClass, setFClass, setFDivision);
+                }}
+                tone="emerald"
+              />
+            </div>
+
+            {renderClassPlacementFields({
+              rolesList: fRoles,
+              branchId: fBranchId,
+              classValue: fClass,
+              divisionValue: fDivision,
+              onChangeClass: setFClass,
+              onChangeDivision: setFDivision,
+              className: 'grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-[#EFEBF5]',
+            })}
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EFEBF5]">
             <button
               type="button"
               onClick={() => setAddModalOpen(false)}
@@ -1663,6 +2209,7 @@ export const StaffView: React.FC<{
           )}
         </div>
       </Modal>
+      {editProfileModal}
     </div>
   );
 };

@@ -121,3 +121,16 @@ feesRouter.post(
     }
   },
 );
+
+feesRouter.post(
+  '/transactions/:id/reject-cancel',
+  requireRoles('super_admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      res.json(await feesService.rejectCancelRequest(String(req.params.id), req.actor, reason));
+    } catch (err) {
+      next(err);
+    }
+  },
+);

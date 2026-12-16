@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -7,12 +7,16 @@ import {
   Building2,
   CalendarCheck2,
   CalendarDays,
+  CalendarOff,
   ChevronDown,
   GraduationCap,
   History,
-  LayoutDashboard,
+  Home,
+  LayoutGrid,
   Menu,
+  QrCode,
   ReceiptIndianRupee,
+  ScanLine,
   SlidersHorizontal,
   UserCog,
   UserPlus,
@@ -24,22 +28,37 @@ import { useERP } from '../context/ERPContext';
 import { NavSection, UserRole } from '../types/erp';
 import { OfflineIndicator, PWAInstallButton } from '../components/PWAInstallButton';
 import { LoadingSkeleton, primaryButtonClassName } from '../components/SharedUI';
+import { StaffLocationGateModal } from '../components/StaffLocationGateModal';
+import {
+  checkGeoPermissionState,
+  detectMobilePlatform,
+  GeoPermissionState,
+  GeoRequestError,
+  getLocationSettingsHelp,
+  requestCurrentCoords,
+  subscribeGeoPermission,
+  verifyLocationAccessible,
+} from '../utils/locationPermission';
 import { LoginScreen, ProfileMenu } from './ProfileMenu';
+import { NotificationMenu } from './NotificationMenu';
 import { BranchScopeControl, ViewAsRoleToggle } from './TempRoleSwitcher';
 import { UniversalSearch } from './UniversalSearch';
 
-type NavGroup = 'overview' | 'setup' | 'daycare' | 'daily';
+type NavGroup = 'overview' | 'setup' | 'daycare' | 'daily' | 'operations';
 
 interface NavItem {
   id: NavSection;
   group: NavGroup;
+  parentMenu?: 'students';
   label: string;
   shortLabel: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   roles: UserRole[];
   pastelActive: string;
   pastelIconBg: string;
   pastelIconText: string;
+  androidGradient: string;
+  androidShadow: string;
 }
 
 const NAV_GROUPS: { key: NavGroup; label?: string }[] = [
@@ -47,6 +66,7 @@ const NAV_GROUPS: { key: NavGroup; label?: string }[] = [
   { key: 'setup', label: 'School Setup' },
   { key: 'daycare' },
   { key: 'daily', label: 'Academic & School' },
+  { key: 'operations', label: 'Operations' },
 ];
 
 const NAV_ITEMS: NavItem[] = [
@@ -55,11 +75,13 @@ const NAV_ITEMS: NavItem[] = [
     group: 'overview',
     label: 'Home',
     shortLabel: 'Home',
-    icon: LayoutDashboard,
-    roles: ['super_admin', 'admin', 'branch_head', 'teacher', 'parent'],
+    icon: Home,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
     pastelActive: 'bg-[#FFF1F3] text-[#9F1239] border-[#FECDD6]',
     pastelIconBg: 'bg-[#FFE4E8]',
     pastelIconText: 'text-[#BE123C]',
+    androidGradient: 'from-[#FB7185] to-[#E11D48]',
+    androidShadow: 'shadow-rose-200/80',
   },
   {
     id: 'sessions',
@@ -67,10 +89,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Academic Sessions',
     shortLabel: 'Sessions',
     icon: CalendarDays,
-    roles: ['super_admin', 'admin'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
     pastelIconBg: 'bg-[#EDE9FE]',
     pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
   },
   {
     id: 'branches',
@@ -78,10 +102,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Branches',
     shortLabel: 'Branches',
     icon: Building2,
-    roles: ['super_admin', 'admin'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
   },
   {
     id: 'classes',
@@ -89,10 +115,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Classes & Divisions',
     shortLabel: 'Classes',
     icon: GraduationCap,
-    roles: ['super_admin', 'admin'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]',
     pastelIconBg: 'bg-[#DBEAFE]',
     pastelIconText: 'text-[#1D4ED8]',
+    androidGradient: 'from-[#60A5FA] to-[#2563EB]',
+    androidShadow: 'shadow-blue-200/80',
   },
   {
     id: 'fee-setup',
@@ -100,10 +128,25 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Fee Management',
     shortLabel: 'Fee Setup',
     icon: ReceiptIndianRupee,
-    roles: ['super_admin', 'admin'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#FEF9E7] text-[#92400E] border-[#FDE68A]',
     pastelIconBg: 'bg-[#FEF0C7]',
     pastelIconText: 'text-[#B45309]',
+    androidGradient: 'from-[#FBBF24] to-[#D97706]',
+    androidShadow: 'shadow-amber-200/80',
+  },
+  {
+    id: 'attendance-setup',
+    group: 'setup',
+    label: 'Staff Attendance',
+    shortLabel: 'Staff Att.',
+    icon: QrCode,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
+    pastelActive: 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]',
+    pastelIconBg: 'bg-[#DCFCE7]',
+    pastelIconText: 'text-[#15803D]',
+    androidGradient: 'from-[#4ADE80] to-[#16A34A]',
+    androidShadow: 'shadow-emerald-200/80',
   },
   {
     id: 'staff',
@@ -111,10 +154,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Staff & Roles',
     shortLabel: 'Staff',
     icon: UserCog,
-    roles: ['super_admin', 'admin'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
     pastelIconBg: 'bg-[#D1FAE5]',
     pastelIconText: 'text-[#047857]',
+    androidGradient: 'from-[#34D399] to-[#059669]',
+    androidShadow: 'shadow-emerald-200/80',
   },
   {
     id: 'daycare',
@@ -122,10 +167,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Daycare',
     shortLabel: 'Daycare',
     icon: Baby,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
   },
   {
     id: 'admissions',
@@ -133,10 +180,12 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Enquiries & Admissions',
     shortLabel: 'Admissions',
     icon: UserPlus,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
     pastelActive: 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]',
     pastelIconBg: 'bg-[#DBEAFE]',
     pastelIconText: 'text-[#1D4ED8]',
+    androidGradient: 'from-[#60A5FA] to-[#2563EB]',
+    androidShadow: 'shadow-blue-200/80',
   },
   {
     id: 'students',
@@ -144,65 +193,106 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Students',
     shortLabel: 'Students',
     icon: UsersRound,
-    roles: ['super_admin', 'admin', 'branch_head', 'teacher'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher'],
     pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
     pastelIconBg: 'bg-[#EDE9FE]',
     pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
   },
   {
     id: 'attendance',
     group: 'daily',
+    parentMenu: 'students',
     label: 'Attendance',
     shortLabel: 'Attend',
     icon: CalendarCheck2,
-    roles: ['super_admin', 'admin', 'branch_head', 'teacher', 'parent'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
     pastelActive: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
     pastelIconBg: 'bg-[#D1FAE5]',
     pastelIconText: 'text-[#047857]',
+    androidGradient: 'from-[#34D399] to-[#059669]',
+    androidShadow: 'shadow-emerald-200/80',
   },
   {
     id: 'fees',
     group: 'daily',
+    parentMenu: 'students',
     label: 'Fees & Receipts',
     shortLabel: 'Fees',
     icon: ReceiptIndianRupee,
-    roles: ['super_admin', 'admin', 'branch_head', 'parent'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'parent'],
     pastelActive: 'bg-[#FEF9E7] text-[#92400E] border-[#FDE68A]',
     pastelIconBg: 'bg-[#FEF0C7]',
     pastelIconText: 'text-[#B45309]',
+    androidGradient: 'from-[#FBBF24] to-[#D97706]',
+    androidShadow: 'shadow-amber-200/80',
   },
   {
     id: 'diary',
     group: 'daily',
+    parentMenu: 'students',
     label: 'Diary & Syllabus',
     shortLabel: 'Diary',
     icon: BookOpenCheck,
-    roles: ['super_admin', 'admin', 'branch_head', 'teacher', 'parent'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
     pastelActive: 'bg-[#FFF1F3] text-[#9F1239] border-[#FECDD6]',
     pastelIconBg: 'bg-[#FFE4E8]',
     pastelIconText: 'text-[#BE123C]',
+    androidGradient: 'from-[#FB7185] to-[#E11D48]',
+    androidShadow: 'shadow-rose-200/80',
   },
   {
-    id: 'operations',
-    group: 'daily',
-    label: 'Expenses & Store',
-    shortLabel: 'Expenses',
-    icon: Wallet,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    id: 'my-attendance',
+    group: 'operations',
+    label: 'My Attendance',
+    shortLabel: 'My Attend',
+    icon: ScanLine,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher'],
+    pastelActive: 'bg-[#EEF2FF] text-[#3730A3] border-[#C7D2FE]',
+    pastelIconBg: 'bg-[#E0E7FF]',
+    pastelIconText: 'text-[#4338CA]',
+    androidGradient: 'from-[#818CF8] to-[#4F46E5]',
+    androidShadow: 'shadow-indigo-200/80',
+  },
+  {
+    id: 'leaves',
+    group: 'operations',
+    label: 'Leave Management',
+    shortLabel: 'Leaves',
+    icon: CalendarOff,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
+  },
+  {
+    id: 'operations',
+    group: 'operations',
+    label: 'Expenses & Store',
+    shortLabel: 'Expenses',
+    icon: Wallet,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
+    pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
+    pastelIconBg: 'bg-[#FFE8D9]',
+    pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
   },
   {
     id: 'audit',
-    group: 'daily',
+    group: 'operations',
     label: 'Activity History',
     shortLabel: 'History',
     icon: History,
-    roles: ['super_admin', 'admin', 'branch_head'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
     pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
     pastelIconBg: 'bg-[#EDE9FE]',
     pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
   },
 ];
 
@@ -216,21 +306,140 @@ export const AppShell: React.FC<{
     loading,
     error,
     isLoggedOut,
+    logout,
     role,
     branchHeadBranchId,
     branches,
     toastMessage,
+    showToast,
     refreshData,
   } = useERP();
 
+  const requiresLocationGate = !isLoggedOut && role !== 'super_admin' && role !== 'parent';
+  const [geoPermState, setGeoPermState] = useState<GeoPermissionState>('prompt');
+  const [locationChecking, setLocationChecking] = useState<boolean>(requiresLocationGate);
+  const [locationVerified, setLocationVerified] = useState<boolean>(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationRequesting, setLocationRequesting] = useState<boolean>(false);
+
+  const runLiveLocationCheck = useCallback(async () => {
+    setLocationChecking(true);
+    try {
+      await verifyLocationAccessible();
+      setGeoPermState('granted');
+      setLocationVerified(true);
+      setLocationError(null);
+    } catch (err) {
+      setLocationVerified(false);
+      if (err instanceof GeoRequestError && err.code === 'PERMISSION_DENIED') {
+        setGeoPermState('denied');
+      }
+      setLocationError(
+        err instanceof Error ? err.message : 'Unable to access device location.',
+      );
+    } finally {
+      setLocationChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!requiresLocationGate) {
+      setLocationChecking(false);
+      setLocationVerified(true);
+      setLocationError(null);
+      return;
+    }
+
+    let active = true;
+    setLocationVerified(false);
+    setLocationChecking(true);
+
+    const unsubscribe = subscribeGeoPermission((state) => {
+      if (!active) return;
+      setGeoPermState(state);
+      if (state === 'denied') {
+        setLocationVerified(false);
+        setLocationChecking(false);
+        setLocationError(getLocationSettingsHelp(detectMobilePlatform()));
+        return;
+      }
+      if (state === 'prompt') {
+        setLocationVerified(false);
+        setLocationChecking(false);
+        setLocationError(null);
+        return;
+      }
+      void runLiveLocationCheck();
+    });
+
+    const handleResumeCheck = () => {
+      if (document.visibilityState !== 'visible') return;
+      void checkGeoPermissionState().then((latestPerm) => {
+        if (!active) return;
+        setGeoPermState(latestPerm);
+        if (latestPerm === 'granted') {
+          void runLiveLocationCheck();
+        } else if (latestPerm === 'denied') {
+          setLocationVerified(false);
+          setLocationChecking(false);
+          setLocationError(getLocationSettingsHelp(detectMobilePlatform()));
+        }
+      });
+    };
+    window.addEventListener('focus', handleResumeCheck);
+    document.addEventListener('visibilitychange', handleResumeCheck);
+
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener('focus', handleResumeCheck);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+    };
+  }, [requiresLocationGate, runLiveLocationCheck]);
+
+  const handleRetryLocationGate = async () => {
+    if (locationRequesting) return;
+    setLocationError(null);
+    setLocationRequesting(true);
+    try {
+      await requestCurrentCoords();
+      setGeoPermState('granted');
+      setLocationVerified(true);
+      setLocationError(null);
+      showToast('Location access verified');
+    } catch (err) {
+      setLocationVerified(false);
+      if (err instanceof GeoRequestError && err.code === 'PERMISSION_DENIED') {
+        setGeoPermState('denied');
+      }
+      setLocationError(
+        err instanceof Error ? err.message : 'Unable to access device location.',
+      );
+    } finally {
+      setLocationRequesting(false);
+    }
+  };
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(() =>
-    ['sessions', 'branches', 'classes', 'fee-setup', 'staff'].includes(activeSection),
+    ['sessions', 'branches', 'classes', 'fee-setup', 'attendance-setup', 'staff'].includes(
+      activeSection,
+    ),
+  );
+  const [studentsOpen, setStudentsOpen] = useState(() =>
+    ['students', 'attendance', 'fees', 'diary'].includes(activeSection),
   );
 
   useEffect(() => {
-    if (['sessions', 'branches', 'classes', 'fee-setup', 'staff'].includes(activeSection)) {
+    if (
+      ['sessions', 'branches', 'classes', 'fee-setup', 'attendance-setup', 'staff'].includes(
+        activeSection,
+      )
+    ) {
       setSetupOpen(true);
+    }
+    if (['students', 'attendance', 'fees', 'diary'].includes(activeSection)) {
+      setStudentsOpen(true);
     }
   }, [activeSection]);
 
@@ -252,7 +461,7 @@ export const AppShell: React.FC<{
 
   useEffect(() => {
     if (loading) return;
-    if (!allowedNav.some((item) => item.id === activeSection)) {
+    if (activeSection !== 'notifications' && !allowedNav.some((item) => item.id === activeSection)) {
       onSelectSection('dashboard');
     }
   }, [loading, allowedNav, activeSection, onSelectSection]);
@@ -313,11 +522,7 @@ export const AppShell: React.FC<{
           if (grp.key === 'setup') {
             const anyChildActive = items.some((item) => item.id === activeSection);
 
-            if (isLoggedOut) {
-    return <LoginScreen />;
-  }
-
-  return (
+            return (
               <div key={grp.key} className="space-y-1">
                 <button
                   type="button"
@@ -361,11 +566,7 @@ export const AppShell: React.FC<{
                         {items.map((item) => {
                           const Icon = item.icon;
                           const active = activeSection === item.id;
-                          if (isLoggedOut) {
-    return <LoginScreen />;
-  }
-
-  return (
+                          return (
                             <button
                               key={item.id}
                               type="button"
@@ -397,10 +598,153 @@ export const AppShell: React.FC<{
             );
           }
 
+          if (grp.key === 'daily') {
+            const hasStudentsNode = items.some((item) => item.id === 'students');
+            const studentSubItems = items.filter((item) => item.parentMenu === 'students');
+            const topItems = hasStudentsNode
+              ? items.filter((item) => item.parentMenu !== 'students')
+              : items;
+
+            return (
+              <div key={grp.key} className="space-y-1">
+                {grp.label && (
+                  <p className="px-3 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400">
+                    {grp.label}
+                  </p>
+                )}
+                {topItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeSection === item.id;
+
+                  if (item.id === 'students' && studentSubItems.length > 0) {
+                    const anySubActive = studentSubItems.some((sub) => sub.id === activeSection);
+                    const studentRowActive = active || anySubActive;
+
+                    return (
+                      <div key={item.id} className="space-y-1">
+                        <div
+                          className={`w-full h-10 flex items-center justify-between gap-1 rounded-2xl border transition-all ${
+                            active
+                              ? `${item.pastelActive} font-semibold shadow-2xs`
+                              : studentRowActive
+                                ? 'bg-[#F5F3FF]/70 text-[#5B21B6] border-[#DDD6FE] font-semibold'
+                                : 'text-slate-600 hover:bg-[#FAF9FC] hover:text-slate-900 border-transparent font-medium'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentsOpen(true);
+                              handleSelectNav(item.id);
+                            }}
+                            className="flex-1 h-full flex items-center gap-3 pl-3 pr-1 text-[13px] text-left min-w-0 whitespace-nowrap"
+                          >
+                            <span
+                              className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                                studentRowActive
+                                  ? `${item.pastelIconBg} ${item.pastelIconText}`
+                                  : 'bg-[#F4F3F8] text-slate-500'
+                              }`}
+                            >
+                              <Icon className="w-3.5 h-3.5" />
+                            </span>
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Toggle student submenus"
+                            aria-expanded={studentsOpen}
+                            onClick={() => setStudentsOpen((prev) => !prev)}
+                            className="h-8 w-8 mr-1 rounded-xl flex items-center justify-center shrink-0 hover:bg-black/5 transition-colors"
+                          >
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform duration-200 ${
+                                studentsOpen ? 'rotate-180' : ''
+                              } ${studentRowActive ? 'text-[#6D28D9]' : 'text-slate-400'}`}
+                            />
+                          </button>
+                        </div>
+
+                        <AnimatePresence initial={false}>
+                          {studentsOpen && (
+                            <motion.div
+                              initial={{ opacity: 0, height: 0 }}
+                              animate={{ opacity: 1, height: 'auto' }}
+                              exit={{ opacity: 0, height: 0 }}
+                              transition={{ duration: 0.18, ease: 'easeOut' }}
+                              className="overflow-hidden"
+                            >
+                              <div className="pl-2.5 ml-3.5 border-l-2 border-[#EFEBF5] space-y-1 py-1">
+                                {studentSubItems.map((sub) => {
+                                  const SubIcon = sub.icon;
+                                  const subActive = activeSection === sub.id;
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      onClick={() => handleSelectNav(sub.id)}
+                                      className={`w-full h-9 flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-[12.5px] transition-all whitespace-nowrap border ${
+                                        subActive
+                                          ? `${sub.pastelActive} font-semibold shadow-2xs`
+                                          : 'text-slate-600 hover:bg-[#FAF9FC] hover:text-slate-900 border-transparent font-medium'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                                          subActive
+                                            ? `${sub.pastelIconBg} ${sub.pastelIconText}`
+                                            : 'bg-[#F4F3F8] text-slate-500'
+                                        }`}
+                                      >
+                                        <SubIcon className="w-3.5 h-3.5" />
+                                      </span>
+                                      <span className="truncate">{sub.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectNav(item.id)}
+                      className={`w-full h-10 flex items-center gap-3 px-3 py-2 rounded-2xl text-[13px] transition-all whitespace-nowrap border ${active
+                        ? `${item.pastelActive} font-semibold shadow-2xs`
+                        : 'text-slate-600 hover:bg-[#FAF9FC] hover:text-slate-900 border-transparent font-medium'
+                        }`}
+                    >
+                      <span
+                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition-colors ${active
+                          ? `${item.pastelIconBg} ${item.pastelIconText}`
+                          : 'bg-[#F4F3F8] text-slate-500'
+                          }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          }
+
           return (
-            <div key={grp.key} className="space-y-1">
+            <div
+              key={grp.key}
+              className={`space-y-1 ${
+                grp.key === 'operations' ? 'pt-2 border-t border-[#EFEBF5]' : ''
+              }`}
+            >
               {grp.label && (
-                <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <p className="px-3 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400">
                   {grp.label}
                 </p>
               )}
@@ -444,6 +788,19 @@ export const AppShell: React.FC<{
 
   if (isLoggedOut) {
     return <LoginScreen />;
+  }
+
+  if (requiresLocationGate && !locationVerified) {
+    return (
+      <StaffLocationGateModal
+        checking={locationChecking}
+        permState={geoPermState}
+        errorMessage={locationError}
+        requesting={locationRequesting}
+        onRetry={() => void handleRetryLocationGate()}
+        onLogout={logout}
+      />
+    );
   }
 
   return (
@@ -510,7 +867,8 @@ export const AppShell: React.FC<{
             />
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <NotificationMenu activeSection={activeSection} onNavigate={onSelectSection} />
             <BranchScopeControl />
             <ProfileMenu />
           </div>
@@ -544,39 +902,83 @@ export const AppShell: React.FC<{
         </main>
       </div>
 
-      {/* Mobile Floating Frosted Quick-Action Bottom Navigation */}
+      {/* Mobile Android Material 3 Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick actions"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 luxury-glass border-t border-[#EAE6F0] pb-safe"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-[#EAE6F0] rounded-t-2xl shadow-[0_-8px_28px_-10px_rgba(109,40,217,0.16)] pb-safe"
       >
-        <div className="grid grid-cols-4 h-15 px-1">
+        <div className="flex items-stretch justify-around h-[66px] px-1.5">
           {mobileQuickTabs.map((item) => {
             const Icon = item.icon;
-            const active = activeSection === item.id;
-            if (isLoggedOut) {
-    return <LoginScreen />;
-  }
-
-  return (
+            const active = activeSection === item.id && !drawerOpen;
+            return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectNav(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-all relative rounded-xl my-1 ${active ? `${item.pastelIconText} font-bold` : 'text-slate-500'
-                  }`}
+                className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
               >
-                {active && (
-                  <span
-                    className={`px-3 py-0.5 rounded-full ${item.pastelIconBg} flex items-center justify-center`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </span>
-                )}
-                {!active && <Icon className="w-5 h-5" />}
-                <span className="text-[10px] leading-tight">{item.shortLabel}</span>
+                <span className="relative w-14 h-8 rounded-full flex items-center justify-center">
+                  {active && (
+                    <motion.span
+                      layoutId="android-bottom-nav-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                      className={`absolute inset-0 rounded-full bg-gradient-to-br ${item.androidGradient} shadow-md ${item.androidShadow}`}
+                    />
+                  )}
+                  <Icon
+                    strokeWidth={active ? 2.4 : 1.85}
+                    className={`relative z-10 w-[19px] h-[19px] transition-all ${
+                      active ? 'text-white scale-105' : 'text-slate-400'
+                    }`}
+                  />
+                </span>
+                <span
+                  className={`text-[10.5px] leading-none tracking-tight transition-colors ${
+                    active ? `${item.pastelIconText} font-bold` : 'text-slate-500 font-medium'
+                  }`}
+                >
+                  {item.shortLabel}
+                </span>
               </button>
             );
           })}
+
+          {allowedNav.length > mobileQuickTabs.length && (() => {
+            const moreActive =
+              drawerOpen || !mobileQuickTabs.some((t) => t.id === activeSection);
+            return (
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="More app sections"
+                className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
+              >
+                <span className="relative w-14 h-8 rounded-full flex items-center justify-center">
+                  {moreActive && (
+                    <motion.span
+                      layoutId="android-bottom-nav-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                      className="absolute inset-0 rounded-full bg-gradient-to-br from-[#A78BFA] to-[#6D28D9] shadow-md shadow-violet-200/80"
+                    />
+                  )}
+                  <LayoutGrid
+                    strokeWidth={moreActive ? 2.4 : 1.85}
+                    className={`relative z-10 w-[19px] h-[19px] transition-all ${
+                      moreActive ? 'text-white scale-105' : 'text-slate-400'
+                    }`}
+                  />
+                </span>
+                <span
+                  className={`text-[10.5px] leading-none tracking-tight transition-colors ${
+                    moreActive ? 'text-[#6D28D9] font-bold' : 'text-slate-500 font-medium'
+                  }`}
+                >
+                  More
+                </span>
+              </button>
+            );
+          })()}
         </div>
       </nav>
 
@@ -588,7 +990,7 @@ export const AppShell: React.FC<{
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
             role="status"
-            className="fixed bottom-18 lg:bottom-6 right-4 z-50 rounded-2xl bg-white text-slate-800 px-4 py-2.5 text-xs font-semibold shadow-xl border border-[#EAE6F0] flex items-center gap-2.5"
+            className="fixed bottom-20 lg:bottom-6 right-4 z-50 rounded-2xl bg-white text-slate-800 px-4 py-2.5 text-xs font-semibold shadow-xl border border-[#EAE6F0] flex items-center gap-2.5"
           >
             <span className="w-2.5 h-2.5 rounded-full pastel-ribbon shrink-0" />
             <span>{toastMessage}</span>

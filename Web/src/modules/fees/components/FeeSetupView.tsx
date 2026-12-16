@@ -51,6 +51,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
   const {
     branches,
     divisions,
+    students,
     feeHeads,
     feeStructures,
     selectedSetupBranchId,
@@ -221,12 +222,13 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
         branchId: sBranchId,
         className: sClassName,
         headAmounts: sHeadAmounts,
-        admissionFee: sHeadAmounts['fh-admission'] ?? 0,
-        tuitionFee: sHeadAmounts['fh-tuition'] ?? 0,
-        termFee: sHeadAmounts['fh-term'] ?? 0,
+        admissionFee: 0,
+        tuitionFee: sHeadAmounts['fh-academic'] ?? 0,
+        termFee: 0,
         daycareFee: 0,
-        kitActivityFee: sHeadAmounts['fh-kit'] ?? 0,
-        transportFee: sHeadAmounts['fh-transport'] ?? 0,
+        kitActivityFee:
+          (sHeadAmounts['fh-books'] ?? 0) + (sHeadAmounts['fh-bag-uniform'] ?? 0),
+        transportFee: sHeadAmounts['fh-fitkids'] ?? 0,
       });
       setStructureModalOpen(false);
     } finally {
@@ -240,12 +242,24 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
     [activeHeads, sHeadAmounts],
   );
 
+  const modalTaggedStudentsCount = useMemo(
+    () =>
+      students.filter(
+        (s) =>
+          !s.feeOverride &&
+          ((sEditingId && s.feeStructureId === sEditingId) ||
+            (s.branchId === sBranchId &&
+              s.className.trim().toLowerCase() === sClassName.trim().toLowerCase())),
+      ).length,
+    [students, sEditingId, sBranchId, sClassName],
+  );
+
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="School Setup"
         title="Fee Management"
-        subtitle="Manage school fee heads and create class-wise fee structures after adding classes under each branch"
+        subtitle="School fee heads and class-wise annual fee structures"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {tab === 'heads' ? (
@@ -328,7 +342,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
               <EmptyState
                 icon={Layers}
                 title="No fee heads configured"
-                description="Add fee heads like Admission Fee, Tuition Fee, Term Fee, or Kit Fee before building class structures."
+                description="Add fee heads like Academic Fee, Books, School Bag and Uniform, or Fitkids before building class structures."
                 action={
                   <button
                     type="button"
@@ -519,6 +533,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                 value={activeBranchId}
                 onChange={setSelectedSetupBranchId}
                 tone="peach"
+                highlighted
+                icon={Building2}
                 options={branches.map((b) => ({
                   value: b.id,
                   label: `${b.name} (${b.code})`,
@@ -569,6 +585,16 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                         (d) => d.branchId === activeBranchId && d.className === cls,
                       ).length;
                       const total = fs ? getStructureTotal(fs, activeHeads) : 0;
+                      const taggedCount = fs
+                        ? students.filter(
+                            (s) =>
+                              !s.feeOverride &&
+                              (s.feeStructureId === fs.id ||
+                                (!s.feeStructureId &&
+                                  s.branchId === activeBranchId &&
+                                  s.className === cls)),
+                          ).length
+                        : 0;
 
                       return (
                         <tr key={cls} className="hover:bg-[#FAF8FF]/70 transition-colors">
@@ -576,7 +602,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                             <p className="font-bold text-slate-900">{cls}</p>
                             <p className="text-xs text-slate-500">
                               {divCount} division{divCount === 1 ? '' : 's'} ·{' '}
-                              {fs ? 'Configured' : 'Pending setup'}
+                              {fs ? `${taggedCount} tagged student${taggedCount === 1 ? '' : 's'}` : 'Pending setup'}
                             </p>
                           </td>
 
@@ -640,6 +666,16 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                 {createdClassesForBranch.map((cls) => {
                   const fs = branchStructures.find((s) => s.className === cls);
                   const total = fs ? getStructureTotal(fs, activeHeads) : 0;
+                  const taggedCount = fs
+                    ? students.filter(
+                        (s) =>
+                          !s.feeOverride &&
+                          (s.feeStructureId === fs.id ||
+                            (!s.feeStructureId &&
+                              s.branchId === activeBranchId &&
+                              s.className === cls)),
+                      ).length
+                    : 0;
                   return (
                     <div
                       key={cls}
@@ -650,6 +686,9 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                           <p className="text-sm font-bold text-slate-900">{cls}</p>
                           <p className="text-xs text-slate-500">
                             {getBranchName(activeBranchId)}
+                            {fs
+                              ? ` · ${taggedCount} tagged student${taggedCount === 1 ? '' : 's'}`
+                              : ''}
                           </p>
                         </div>
                         <StatusLabel
@@ -737,7 +776,10 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                 ariaLabel="Collection Frequency"
                 value={hFrequency}
                 onChange={(v) => setHFrequency(v as FeeHeadFrequency)}
-                options={FREQUENCIES.map((f) => ({value: f, label: f}))}
+                options={FREQUENCIES.map((f) => ({
+                  value: f,
+                  label: f === 'Annual' ? 'Annual (Full Academic Year)' : f,
+                }))}
               />
             </div>
 
@@ -884,9 +926,16 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
             </div>
           )}
 
-          <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] px-4 py-3 flex items-center justify-between">
-            <span className="text-xs font-bold text-[#5B21B6]">Total Annual Fee</span>
-            <span className="text-base font-bold tabular-nums text-[#5B21B6]">
+          <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] px-4 py-3 flex items-center justify-between gap-3">
+            <div>
+              <span className="text-xs font-bold text-[#5B21B6] block">Total Annual Fee</span>
+              <span className="text-[11px] text-slate-600">
+                {modalTaggedStudentsCount > 0
+                  ? `Updates ${modalTaggedStudentsCount} tagged student(s) automatically (excludes custom overrides)`
+                  : 'Will auto-tag to students enrolled in this branch & class'}
+              </span>
+            </div>
+            <span className="text-base font-bold tabular-nums text-[#5B21B6] shrink-0">
               {formatINR(modalTotal)}
             </span>
           </div>

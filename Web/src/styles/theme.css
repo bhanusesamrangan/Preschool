@@ -1,14 +1,15 @@
 @import "@fontsource/poppins/400.css";
 @import "@fontsource/poppins/500.css";
 @import "@fontsource/poppins/600.css";
-@import "@fontsource/poppins/700.css";
-@import "@fontsource/poppins/800.css";
 @import "tailwindcss";
 
 @theme {
   --font-display: "Poppins", system-ui, -apple-system, sans-serif;
   --font-sans: "Poppins", system-ui, -apple-system, sans-serif;
+  --font-serif: "Poppins", system-ui, -apple-system, sans-serif;
   --font-mono: "Poppins", system-ui, -apple-system, sans-serif;
+  --default-font-family: "Poppins", system-ui, -apple-system, sans-serif;
+  --default-mono-font-family: "Poppins", system-ui, -apple-system, sans-serif;
 
   /* Primary Brand Pastel Rose-Coral */
   --color-brand-50: #FFF1F3;
@@ -51,10 +52,32 @@
 
   --color-canvas: #FAF9FC;
   --color-stone-border: #EAE6F0;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 500;
+  --font-weight-bold: 600;
+  --font-weight-extrabold: 600;
+  --font-weight-black: 600;
 }
 
 @layer base {
-  html, body, input, select, textarea, button, code, pre, .font-mono {
+  html,
+  body,
+  input,
+  select,
+  textarea,
+  button,
+  code,
+  pre,
+  kbd,
+  samp,
+  text,
+  tspan,
+  .font-mono,
+  .font-serif,
+  .font-sans,
+  .font-display {
     font-family: "Poppins", system-ui, -apple-system, sans-serif !important;
   }
 
@@ -63,6 +86,15 @@
     color: #1E293B;
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  strong, b {
+    font-weight: 600;
+  }
+
+  th {
+    font-weight: 500;
   }
 
   h1, h2, h3, h4 {
@@ -153,23 +185,59 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Print styling for Luxury Academy Fee Receipts & Salary Slips */
+/* Print & Save-as-PDF styling for Fee Receipts, Salary Slips, and Student Profiles */
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   body * {
     visibility: hidden;
   }
   .printable-document,
   .printable-document * {
     visibility: visible;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .printable-document {
-    position: fixed;
-    inset: 0;
-    width: 100%;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
     background: #ffffff !important;
-    padding: 24px !important;
+    padding: 0 !important;
     box-shadow: none !important;
-    border: none !important;
+  }
+  .printable-document.a4-sheet {
+    min-height: 277mm !important;
+    border-radius: 14px !important;
+  }
+  .id-card-print-stage {
+    width: 100% !important;
+    height: auto !important;
+  }
+  .id-card-print-slot {
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    transform: none !important;
+    opacity: 1 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .no-print {
     display: none !important;

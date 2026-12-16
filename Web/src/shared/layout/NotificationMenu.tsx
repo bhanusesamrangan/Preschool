@@ -1,0 +1,252 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Bell, ChevronRight, Clock, Megaphone, ReceiptIndianRupee, UserCheck, Wallet } from 'lucide-react';
+import { useERP } from '../context/ERPContext';
+import { isSuperOrAdminRole, NavSection } from '../types/erp';
+import { formatINR, formatShortDate, formatTime12 } from '../utils/formatters';
+
+interface ShortNoticeItem {
+  id: string;
+  label: string;
+  title: string;
+  meta: string;
+  badgeClass: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const NotificationMenu: React.FC<{
+  activeSection: NavSection;
+  onNavigate: (section: NavSection) => void;
+}> = ({ activeSection, onNavigate }) => {
+  const {
+    role,
+    selectedBranchId,
+    branchHeadBranchId,
+    expenses,
+    transactions,
+    students,
+    staff,
+    circulars,
+    staffRegularizations,
+    getBranchName,
+  } = useERP();
+
+  const [hovered, setHovered] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
+  const isAdminTier = isSuperOrAdminRole(role);
+  const canSeeRequests = isAdminTier || role === 'branch_head';
+
+  const items = useMemo<ShortNoticeItem[]>(() => {
+    const list: ShortNoticeItem[] = [];
+    if (canSeeRequests) {
+      for (const exp of expenses) {
+        if (
+          exp.approvalStatus === 'Pending Super Admin Approval' &&
+          (effectiveBranch === 'ALL' || exp.branchId === effectiveBranch)
+        ) {
+          list.push({
+            id: `exp-${exp.id}`,
+            label: 'Expense',
+            title: exp.description,
+            meta: `${formatINR(exp.amount)} · ${getBranchName(exp.branchId)}`,
+            badgeClass: 'bg-[#FEF9E7] text-[#B45309]',
+            icon: Wallet,
+          });
+        }
+      }
+      for (const tx of transactions) {
+        if (
+          tx.status === 'Pending Cancellation' &&
+          (effectiveBranch === 'ALL' || tx.branchId === effectiveBranch)
+        ) {
+          const stu = students.find((s) => s.id === tx.studentId);
+          list.push({
+            id: `tx-${tx.id}`,
+            label: 'Cancel Req',
+            title: `${tx.receiptNo} · ${stu?.name || 'Student'}`,
+            meta: `${formatINR(tx.amount)} · ${getBranchName(tx.branchId)}`,
+            badgeClass: 'bg-[#FFF1F3] text-[#BE123C]',
+            icon: ReceiptIndianRupee,
+          });
+        }
+      }
+      for (const st of staff) {
+        if (
+          st.leaveStatus === 'Pending' &&
+          (effectiveBranch === 'ALL' || st.branchId === effectiveBranch)
+        ) {
+          list.push({
+            id: `lv-${st.id}`,
+            label: 'Leave',
+            title: `${st.name} (${st.designation})`,
+            meta: st.leaveReason || getBranchName(st.branchId),
+            badgeClass: 'bg-[#F5F3FF] text-[#6D28D9]',
+            icon: UserCheck,
+          });
+        }
+      }
+      if (isAdminTier) {
+        for (const reg of staffRegularizations) {
+          if (
+            reg.status === 'Pending' &&
+            (effectiveBranch === 'ALL' || reg.branchId === effectiveBranch)
+          ) {
+            list.push({
+              id: `reg-${reg.id}`,
+              label: 'Regularise',
+              title: `${reg.userName} · ${formatShortDate(reg.date)}`,
+              meta: `${formatTime12(reg.requestedInTime)} - ${formatTime12(reg.requestedOutTime)} · ${reg.branchName}`,
+              badgeClass: 'bg-[#E0E7FF] text-[#4338CA]',
+              icon: Clock,
+            });
+          }
+        }
+      }
+    }
+    return list;
+  }, [canSeeRequests, isAdminTier, expenses, transactions, students, staff, staffRegularizations, effectiveBranch, getBranchName]);
+
+  const fallbackNotices = useMemo<ShortNoticeItem[]>(() => {
+    if (items.length > 0) return [];
+    return circulars
+      .filter(
+        (c) =>
+          c.targetBranchId === 'ALL' ||
+          effectiveBranch === 'ALL' ||
+          c.targetBranchId === effectiveBranch,
+      )
+      .slice(0, 3)
+      .map((c) => ({
+        id: `cir-${c.id}`,
+        label: c.priority === 'Important' ? 'Important' : 'Notice',
+        title: c.title,
+        meta: c.body,
+        badgeClass: 'bg-[#EFF6FF] text-[#1D4ED8]',
+        icon: Megaphone,
+      }));
+  }, [items.length, circulars, effectiveBranch]);
+
+  const previewItems = (items.length > 0 ? items : fallbackNotices).slice(0, 4);
+  const pendingCount = items.length;
+  const isActive = activeSection === 'notifications';
+
+  const handleMouseEnter = () => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setHovered(true);
+  };
+
+  const handleMouseLeave = () => {
+    closeTimerRef.current = window.setTimeout(() => {
+      setHovered(false);
+    }, 150);
+  };
+
+  const handleOpenPage = () => {
+    setHovered(false);
+    onNavigate('notifications');
+  };
+
+  return (
+    <div
+      className="relative"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <button
+        type="button"
+        onClick={handleOpenPage}
+        aria-label="Requests and notifications"
+        className={`relative h-9 w-9 rounded-full border inline-flex items-center justify-center transition-all ${
+          isActive
+            ? 'border-[#BE123C] bg-[#FFF1F3] text-[#BE123C] shadow-xs'
+            : 'border-[#EAE6F0] bg-[#FAF9FC] text-slate-600 hover:bg-[#FFF1F3] hover:text-[#BE123C] hover:border-[#FECDD6]'
+        }`}
+      >
+        <Bell className="w-[17px] h-[17px]" />
+        {pendingCount > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs">
+            {pendingCount > 9 ? '9+' : pendingCount}
+          </span>
+        )}
+      </button>
+
+      <AnimatePresence>
+        {hovered && (
+          <motion.div
+            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, scale: 0.98 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+            className="hidden sm:block absolute right-0 mt-2 w-80 rounded-2xl bg-white border border-[#EAE6F0] shadow-xl overflow-hidden z-50"
+          >
+            <div className="px-4 py-2.5 bg-gradient-to-r from-[#FFF5F7] via-[#FAF8FF] to-[#EFFBF6] border-b border-[#EFEBF5] flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                {pendingCount > 0 ? 'Pending Requests' : 'Notifications'}
+              </span>
+              {pendingCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-[#FFE4E8] text-[#BE123C] text-[10px] font-bold">
+                  {pendingCount} pending
+                </span>
+              )}
+            </div>
+
+            {previewItems.length === 0 ? (
+              <p className="px-4 py-4 text-xs text-slate-500 text-center">
+                No pending requests or notices right now.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#F2EEF7]">
+                {previewItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={handleOpenPage}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-[#FAF8FF] flex items-start gap-2.5 transition-colors"
+                    >
+                      <span
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${item.badgeClass}`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <p className="text-xs font-semibold text-slate-900 truncate">
+                            {item.title}
+                          </p>
+                          <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                            {item.label}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate">{item.meta}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleOpenPage}
+              className="w-full px-4 py-2 bg-[#FAF9FC] border-t border-[#EFEBF5] text-[11px] font-bold text-[#6D28D9] hover:bg-[#F5F3FF] flex items-center justify-between"
+            >
+              <span>
+                {items.length > previewItems.length
+                  ? `View all ${items.length} requests`
+                  : 'Open Requests & Notifications'}
+              </span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};

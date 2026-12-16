@@ -12,6 +12,7 @@ import {
   EXPENSE_APPROVAL_THRESHOLD,
   ExpenseCategory,
   InventoryCategory,
+  isSuperOrAdminRole,
   StaffAttendanceStatus,
 } from '../../../shared/types/erp';
 import {
@@ -137,15 +138,14 @@ export const OperationsView: React.FC = () => {
     setInvModalOpen(false);
   };
 
-  const canDecideLeaves =
-    role === 'super_admin' || role === 'admin' || role === 'branch_head';
+  const canDecideLeaves = isSuperOrAdminRole(role) || role === 'branch_head';
 
   return (
     <div>
       <PageHeader
         eyebrow="Expenses & Store"
         title="Branch Expenses & School Store"
-        subtitle="Track branch expenses, approvals, school store stock, and quick staff attendance"
+        subtitle="Branch expenses, approvals, store inventory, and staff attendance"
         actions={
           <>
             {tab === 'expenses' && (

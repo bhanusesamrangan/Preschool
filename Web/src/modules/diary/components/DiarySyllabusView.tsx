@@ -6,7 +6,9 @@ import {
   ClassName,
   DIVISION_NAMES,
   DivisionName,
+  isSuperOrAdminRole,
   MoodOption,
+  ROLE_LABELS,
 } from '../../../shared/types/erp';
 import {
   ACTIVITY_IMAGES,
@@ -202,7 +204,7 @@ export const DiarySyllabusView: React.FC = () => {
           ? 'Super Admin'
           : role === 'branch_head'
             ? 'Branch Head'
-            : 'Admin Operations',
+            : `${ROLE_LABELS[role]} Operations`,
       priority: cPriority,
     });
     setCTitle('');
@@ -237,7 +239,7 @@ export const DiarySyllabusView: React.FC = () => {
         subtitle={
           role === 'parent' && parentChild
             ? `Daily updates and school notices for ${parentChild.name} (${parentChild.className} · ${parentChild.divisionName})`
-            : 'Share daily updates with parents, track learning topics, and send notices'
+            : 'Daily classroom updates, learning syllabus, and school notices'
         }
         actions={
           role !== 'parent' ? (
@@ -263,7 +265,7 @@ export const DiarySyllabusView: React.FC = () => {
                 </button>
               )}
               {tab === 'circulars' &&
-                (role === 'super_admin' || role === 'admin' || role === 'branch_head') && (
+                (isSuperOrAdminRole(role) || role === 'branch_head') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -516,7 +518,7 @@ export const DiarySyllabusView: React.FC = () => {
                       {formatShortDate(cir.publishedDate)}
                     </span>
                     <StatusLabel label={cir.priority} tone={getToneForStatus(cir.priority)} />
-                    {(role === 'super_admin' || role === 'admin' || role === 'branch_head') && (
+                    {(isSuperOrAdminRole(role) || role === 'branch_head') && (
                       <button
                         type="button"
                         onClick={() => {

@@ -1,5 +1,6 @@
 import express, {NextFunction, Request, Response} from 'express';
 import cors from 'cors';
+import {isAdminEquivalentRole} from './shared/types.js';
 import {actorContext} from './middleware/actorContext.js';
 import {errorHandler} from './middleware/errorHandler.js';
 import {authRouter, getActorProfile} from './modules/auth/auth.routes.js';
@@ -23,6 +24,8 @@ import {auditRepository} from './modules/audit/audit.repository.js';
 import {auditRouter} from './modules/audit/audit.routes.js';
 import {daycareService} from './modules/daycare/daycare.service.js';
 import {daycareRouter} from './modules/daycare/daycare.routes.js';
+import {getStorageRoot, storageService} from './modules/storage/storage.service.js';
+import {storageRouter} from './modules/storage/storage.routes.js';
 import {seedDatabase} from './db/seed.js';
 import {pool} from './config/db.js';
 
@@ -30,8 +33,20 @@ export function createApp() {
   const app = express();
 
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({limit: '10mb'}));
   app.use(actorContext);
+  storageService.ensureFolders();
+  app.use(
+    '/api/storage',
+    express.static(getStorageRoot(), {
+      dotfiles: 'deny',
+      fallthrough: true,
+      maxAge: '7d',
+      setHeaders: (res) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    }),
+  );
 
   app.get('/api/health', async (_req: Request, res: Response, next: NextFunction) => {
     try {
@@ -46,9 +61,10 @@ export function createApp() {
   app.get('/api/bootstrap', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const role = req.actor.role;
-      const canSeeCRM = role === 'super_admin' || role === 'admin' || role === 'branch_head';
-      const canSeeOps = role === 'super_admin' || role === 'admin' || role === 'branch_head';
-      const canSeeAudit = role === 'super_admin' || role === 'admin' || role === 'branch_head';
+      const canSeeCRM = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
+      const canSeeOps = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
+      const canSeeAudit = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
+      const canSeeStaffRegularizations = role === 'super_admin' || isAdminEquivalentRole(role);
       const branchScope = role === 'branch_head' ? req.actor.assignedBranchId : undefined;
 
       const [
@@ -70,6 +86,7 @@ export function createApp() {
         auditLogs,
         daycareChildren,
         daycarePayments,
+        staffRegularizations,
         profile,
       ] = await Promise.all([
         sessionsRepository.list(),
@@ -90,6 +107,7 @@ export function createApp() {
         canSeeAudit ? auditRepository.list(branchScope) : Promise.resolve([]),
         canSeeOps ? daycareService.listChildren(req.actor) : Promise.resolve([]),
         canSeeOps ? daycareService.listPayments(req.actor) : Promise.resolve([]),
+        canSeeStaffRegularizations ? attendanceService.listStaffRegularizations(req.actor) : Promise.resolve([]),
         getActorProfile(req.actor),
       ]);
 
@@ -117,6 +135,7 @@ export function createApp() {
         auditLogs,
         daycareChildren,
         daycarePayments,
+        staffRegularizations,
       });
     } catch (err) {
       next(err);
@@ -143,6 +162,7 @@ export function createApp() {
   app.use('/api/diary', diaryRouter);
   app.use('/api/operations', operationsRouter);
   app.use('/api/daycare', daycareRouter);
+  app.use('/api/storage', storageRouter);
   app.use('/api/audit', auditRouter);
 
   app.use(errorHandler);

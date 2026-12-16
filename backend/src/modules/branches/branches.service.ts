@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {z} from 'zod';
 import {pool, withTransaction} from '../../config/db.js';
 import {clampStr, sanitizeId} from '../../shared/utils.js';
@@ -26,10 +27,59 @@ export const createDivisionSchema = z.object({
   roomNumber: z.string().max(32).optional().default(''),
 });
 
+export const FIXED_ATTENDANCE_RADIUS_METERS = 50;
+
+export const updateAttendanceGeolocationSchema = z
+  .object({
+    latitude: z.number().min(-90).max(90).nullable(),
+    longitude: z.number().min(-180).max(180).nullable(),
+  })
+  .refine(
+    (v) => (v.latitude === null && v.longitude === null) || (v.latitude !== null && v.longitude !== null),
+    {message: 'Both latitude and longitude are required when setting geolocation.'},
+  );
+
+const BRANCH_RETURN_COLS = `id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable", attendance_qr_token AS "attendanceQrToken", attendance_qr_generated_at AS "attendanceQrGeneratedAt", attendance_lat AS "attendanceLat", attendance_lng AS "attendanceLng", attendance_radius_meters AS "attendanceRadiusMeters", attendance_geo_updated_at AS "attendanceGeoUpdatedAt"`;
+
+function generateBranchQrToken(branchCode: string): string {
+  const cleanCode = (branchCode || 'BR').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'BR';
+  return `sanskar-att-${cleanCode}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+let branchAttendanceColumnsEnsured = false;
+async function ensureBranchAttendanceColumns(): Promise<void> {
+  if (branchAttendanceColumnsEnsured) return;
+  await pool.query(`
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_qr_token VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_qr_generated_at TIMESTAMPTZ;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_lat DOUBLE PRECISION;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_lng DOUBLE PRECISION;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_radius_meters INTEGER NOT NULL DEFAULT 50;
+    ALTER TABLE branches ADD COLUMN IF NOT EXISTS attendance_geo_updated_at TIMESTAMPTZ;
+    ALTER TABLE branches ALTER COLUMN attendance_radius_meters SET DEFAULT 50;
+    UPDATE branches SET attendance_radius_meters = 50 WHERE attendance_radius_meters IS DISTINCT FROM 50;
+  `);
+  const missingTokens = await pool.query<{id: string; code: string}>(
+    `SELECT id, code FROM branches WHERE COALESCE(attendance_qr_token, '') = ''`,
+  );
+  for (const row of missingTokens.rows) {
+    await pool.query(
+      `UPDATE branches
+       SET attendance_qr_token = $1,
+           attendance_qr_generated_at = COALESCE(attendance_qr_generated_at, NOW()),
+           attendance_radius_meters = ${FIXED_ATTENDANCE_RADIUS_METERS}
+       WHERE id = $2 AND COALESCE(attendance_qr_token, '') = ''`,
+      [generateBranchQrToken(row.code), row.id],
+    );
+  }
+  branchAttendanceColumnsEnsured = true;
+}
+
 export const branchesRepository = {
   async listBranches() {
+    await ensureBranchAttendanceColumns();
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"
+      `SELECT ${BRANCH_RETURN_COLS}
        FROM branches ORDER BY created_at ASC`,
     );
     return res.rows;
@@ -48,17 +98,19 @@ export const branchesRepository = {
 
 export const branchesService = {
   async createBranch(input: z.infer<typeof createBranchSchema>, actor: ActorContext) {
+    await ensureBranchAttendanceColumns();
     const id = sanitizeId(`br-${Date.now()}`);
     const code = clampStr(input.code.toUpperCase().replace(/[^A-Z0-9-]/g, ''), 16);
     const receiptPrefix = clampStr(
       input.receiptPrefix.toUpperCase().replace(/[^A-Z0-9-]/g, ''),
       16,
     );
+    const qrToken = generateBranchQrToken(code);
     return withTransaction(async (client) => {
       const res = await client.query(
-        `INSERT INTO branches (id, owner_id, name, code, address, phone, receipt_prefix, academic_year, status, daycare_available)
-         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"`,
+        `INSERT INTO branches (id, owner_id, name, code, address, phone, receipt_prefix, academic_year, status, daycare_available, attendance_qr_token, attendance_qr_generated_at, attendance_radius_meters)
+         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), ${FIXED_ATTENDANCE_RADIUS_METERS})
+         RETURNING ${BRANCH_RETURN_COLS}`,
         [
           id,
           clampStr(input.name, 100),
@@ -69,6 +121,7 @@ export const branchesService = {
           clampStr(input.academicYear, 20),
           input.status,
           input.daycareAvailable,
+          qrToken,
         ],
       );
       const branch = res.rows[0];
@@ -113,7 +166,7 @@ export const branchesService = {
              status = $7,
              daycare_available = $8
          WHERE id = $9
-         RETURNING id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"`,
+         RETURNING ${BRANCH_RETURN_COLS}`,
         [
           clampStr(input.name, 100),
           code,
@@ -154,7 +207,7 @@ export const branchesService = {
       const nextStatus = current.rows[0].status === 'Active' ? 'Inactive' : 'Active';
       const res = await client.query(
         `UPDATE branches SET status = $1 WHERE id = $2
-         RETURNING id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"`,
+         RETURNING ${BRANCH_RETURN_COLS}`,
         [nextStatus, branchId],
       );
       const auditLog = await auditRepository.append(
@@ -185,7 +238,7 @@ export const branchesService = {
       const nextDaycare = !current.rows[0].daycare_available;
       const res = await client.query(
         `UPDATE branches SET daycare_available = $1 WHERE id = $2
-         RETURNING id, owner_id AS "ownerId", name, code, address, phone, receipt_prefix AS "receiptPrefix", academic_year AS "academicYear", status, daycare_available AS "daycareAvailable"`,
+         RETURNING ${BRANCH_RETURN_COLS}`,
         [nextDaycare, branchId],
       );
       const auditLog = await auditRepository.append(
@@ -196,6 +249,87 @@ export const branchesService = {
           actorRole: actor.roleLabel,
           branchId,
           details: `${current.rows[0].name} Daycare set to ${nextDaycare ? 'Available' : 'Not Available'}.`,
+        },
+        client,
+      );
+      return {branch: res.rows[0], auditLog};
+    });
+  },
+
+  async regenerateAttendanceQr(branchId: string, actor: ActorContext) {
+    await ensureBranchAttendanceColumns();
+    return withTransaction(async (client) => {
+      const current = await client.query<{id: string; name: string; code: string}>(
+        'SELECT id, name, code FROM branches WHERE id = $1',
+        [branchId],
+      );
+      if (!current.rows[0]) {
+        throw new HttpError(404, 'Branch not found');
+      }
+      const nextToken = generateBranchQrToken(current.rows[0].code);
+      const res = await client.query(
+        `UPDATE branches
+         SET attendance_qr_token = $1,
+             attendance_qr_generated_at = NOW()
+         WHERE id = $2
+         RETURNING ${BRANCH_RETURN_COLS}`,
+        [nextToken, branchId],
+      );
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Attendance QR Regenerated',
+          module: 'Staff Attendance',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId,
+          details: `Regenerated attendance QR code for ${current.rows[0].name} (${current.rows[0].code}).`,
+        },
+        client,
+      );
+      return {branch: res.rows[0], auditLog};
+    });
+  },
+
+  async updateAttendanceGeolocation(
+    branchId: string,
+    input: z.infer<typeof updateAttendanceGeolocationSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureBranchAttendanceColumns();
+    return withTransaction(async (client) => {
+      const current = await client.query<{id: string; name: string; code: string}>(
+        'SELECT id, name, code FROM branches WHERE id = $1',
+        [branchId],
+      );
+      if (!current.rows[0]) {
+        throw new HttpError(404, 'Branch not found');
+      }
+      const clearing = input.latitude === null || input.longitude === null;
+      const res = await client.query(
+        `UPDATE branches
+         SET attendance_lat = $1,
+             attendance_lng = $2,
+             attendance_radius_meters = $3,
+             attendance_geo_updated_at = NOW()
+         WHERE id = $4
+         RETURNING ${BRANCH_RETURN_COLS}`,
+        [
+          clearing ? null : input.latitude,
+          clearing ? null : input.longitude,
+          FIXED_ATTENDANCE_RADIUS_METERS,
+          branchId,
+        ],
+      );
+      const auditLog = await auditRepository.append(
+        {
+          action: clearing ? 'Attendance Geolocation Cleared' : 'Attendance Geolocation Updated',
+          module: 'Staff Attendance',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId,
+          details: clearing
+            ? `Cleared campus attendance geolocation for ${current.rows[0].name}.`
+            : `Set campus geolocation for ${current.rows[0].name} (${input.latitude?.toFixed(6)}, ${input.longitude?.toFixed(6)}).`,
         },
         client,
       );

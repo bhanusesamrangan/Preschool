@@ -1,4 +1,19 @@
-export type UserRole = 'super_admin' | 'admin' | 'branch_head' | 'teacher' | 'parent';
+export type UserRole =
+  | 'super_admin'
+  | 'admin'
+  | 'principal'
+  | 'vice_principal'
+  | 'branch_head'
+  | 'teacher'
+  | 'parent';
+
+export function isAdminTierRole(role: UserRole): boolean {
+  return role === 'admin' || role === 'principal' || role === 'vice_principal';
+}
+
+export function isSuperOrAdminRole(role: UserRole): boolean {
+  return role === 'super_admin' || isAdminTierRole(role);
+}
 
 export const CLASS_NAMES = ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG'] as const;
 export type ClassName = string;
@@ -30,6 +45,12 @@ export interface Branch {
   academicYear: string;
   status: BranchStatus;
   daycareAvailable: boolean;
+  attendanceQrToken?: string;
+  attendanceQrGeneratedAt?: string | null;
+  attendanceLat?: number | null;
+  attendanceLng?: number | null;
+  attendanceRadiusMeters?: number;
+  attendanceGeoUpdatedAt?: string | null;
 }
 
 export interface ClassDivision {
@@ -85,13 +106,6 @@ export interface Enquiry {
   followUps?: EnquiryFollowUp[];
 }
 
-export interface AuthorizedPickup {
-  name: string;
-  relation: string;
-  phone: string;
-  idProofLast4: string;
-}
-
 export interface Student {
   id: string;
   ownerId: string;
@@ -113,7 +127,10 @@ export interface Student {
   address: string;
   bloodGroup: string;
   medicalNotes: string;
-  authorizedPickups: AuthorizedPickup[];
+  feeStructureId?: string | null;
+  feeOverride?: boolean;
+  feeHeadAmounts?: Record<string, number>;
+  feeHeadDiscounts?: Record<string, FeeHeadDiscount>;
   annualFee: number;
   discountAmount: number;
   paidAmount: number;
@@ -121,7 +138,7 @@ export interface Student {
   status: 'Active' | 'Withdrawn';
 }
 
-export type AttendanceStatus = 'Present' | 'Absent' | 'Half-Day';
+export type AttendanceStatus = 'Present' | 'Absent';
 
 export interface AttendanceRecord {
   id: string;
@@ -148,6 +165,11 @@ export interface FeeHead {
   isActive: boolean;
   sortOrder: number;
   description: string;
+}
+
+export interface FeeHeadDiscount {
+  type: 'percent' | 'fixed';
+  value: number;
 }
 
 export interface FeeStructure {
@@ -180,6 +202,7 @@ export interface FeeTransaction {
   date: string;
   status: TransactionStatus;
   remarks: string;
+  screenshotUrl?: string | null;
 }
 
 export type MoodOption = 'Cheerful' | 'Calm' | 'Curious' | 'Sleepy' | 'Needs Comfort';
@@ -225,9 +248,16 @@ export interface Circular {
 
 export type StaffAttendanceStatus = 'Present' | 'Absent' | 'Half-Day' | 'On Leave';
 export type LeaveStatus = 'None' | 'Pending' | 'Approved' | 'Rejected';
-export type StaffRoleAssignment = 'branch_head' | 'class_teacher' | 'assistant_teacher';
+export type StaffRoleAssignment =
+  | 'principal'
+  | 'vice_principal'
+  | 'branch_head'
+  | 'class_teacher'
+  | 'assistant_teacher';
 
 export const STAFF_ROLE_LABELS: Record<StaffRoleAssignment, string> = {
+  principal: 'Principal',
+  vice_principal: 'Vice Principal',
   branch_head: 'Branch Head',
   class_teacher: 'Class Teacher',
   assistant_teacher: 'Assistant Teacher',
@@ -262,10 +292,8 @@ export interface StaffMember {
   loginUsername?: string;
   tempPassword?: string;
   credentialsSentAt?: string | null;
+  photoUrl?: string | null;
   todayStatus: StaffAttendanceStatus;
-  basicSalary: number;
-  allowances: number;
-  deductions: number;
   leaveStatus: LeaveStatus;
   leaveReason: string;
 }
@@ -307,9 +335,11 @@ export interface AuditLog {
   actorName: string;
   actorRole:
     | 'Super Admin'
+    | 'Admin'
+    | 'Principal'
+    | 'Vice Principal'
     | 'Branch Head'
     | 'Branch Head & Class Teacher'
-    | 'Admin'
     | 'Class Teacher'
     | 'Parent';
   branchName: string;
@@ -318,6 +348,8 @@ export interface AuditLog {
 }
 
 export type DaycareBillingType = 'hourly' | 'monthly';
+
+export type DaycareWeekday = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
 
 export interface DaycareChild {
   id: string;
@@ -332,6 +364,7 @@ export interface DaycareChild {
   medicalNotes: string;
   scheduledInTime: string;
   scheduledOutTime: string;
+  daysOfWeek?: DaycareWeekday[];
   billingType: DaycareBillingType;
   hourlyRate: number;
   monthlyFee: number;
@@ -357,28 +390,108 @@ export interface DaycarePayment {
   remarks: string;
 }
 
+export interface StaffAttendanceRegularizationRequest {
+  id: string;
+  attendanceLogId: string;
+  userId: string;
+  staffId: string | null;
+  userName: string;
+  userRole: string;
+  branchId: string;
+  branchName: string;
+  date: string;
+  originalInTime: string;
+  originalOutTime: string | null;
+  requestedInTime: string;
+  requestedOutTime: string;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  reviewedById: string | null;
+  reviewedByName: string | null;
+  reviewedByRole: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface StaffSelfAttendanceRecord {
+  id: string;
+  userId: string;
+  staffId: string | null;
+  userName: string;
+  userRole: string;
+  branchId: string;
+  branchName: string;
+  branchCode: string;
+  punchOutBranchId: string | null;
+  punchOutBranchName: string | null;
+  punchOutBranchCode: string | null;
+  date: string;
+  status: 'Present';
+  checkInTime: string;
+  checkOutTime: string | null;
+  verificationMethod: string;
+  createdAt: string;
+  latestRegularization?: StaffAttendanceRegularizationRequest | null;
+  regularizations?: StaffAttendanceRegularizationRequest[];
+}
+
+export type LeaveDurationType = 'Full Day' | 'First Half' | 'Second Half';
+
+export interface StaffLeaveRequestItem {
+  id: string;
+  userId: string | null;
+  staffId: string | null;
+  applicantName: string;
+  applicantRole: string;
+  employeeCode: string;
+  designation: string;
+  branchId: string;
+  branchName: string;
+  leaveType: 'Casual Leave' | 'Sick Leave' | 'Earned Leave' | 'Emergency Leave' | 'Half-Day Leave' | 'Short Leave';
+  durationType: LeaveDurationType;
+  startDate: string;
+  endDate: string;
+  daysCount: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedByName: string | null;
+  reviewedByRole: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
 export type NavSection =
   | 'dashboard'
   | 'sessions'
   | 'branches'
   | 'classes'
   | 'fee-setup'
+  | 'attendance-setup'
   | 'staff'
   | 'daycare'
   | 'admissions'
   | 'students'
   | 'attendance'
+  | 'my-attendance'
   | 'fees'
   | 'diary'
   | 'operations'
-  | 'audit';
+  | 'leaves'
+  | 'audit'
+  | 'notifications';
+
+export type StudentProfileTab = 'profile' | 'id-card' | 'fees';
 
 export const ROLE_LABELS: Record<
   UserRole,
-  'Super Admin' | 'Admin' | 'Branch Head' | 'Class Teacher' | 'Parent'
+  'Super Admin' | 'Admin' | 'Principal' | 'Vice Principal' | 'Branch Head' | 'Class Teacher' | 'Parent'
 > = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  principal: 'Principal',
+  vice_principal: 'Vice Principal',
   branch_head: 'Branch Head',
   teacher: 'Class Teacher',
   parent: 'Parent',

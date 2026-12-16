@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useERP } from '../context/ERPContext';
 import { NavSection } from '../types/erp';
+import { formatTime12 } from '../utils/formatters';
 
 export interface SearchQuickNavItem {
   id: NavSection;
@@ -144,7 +145,7 @@ export const UniversalSearch: React.FC<{
             title: stu.name,
             subtitle: `${stu.admissionNo} · ${stu.className} · ${getBranchName(stu.branchId)}`,
             section: 'students',
-            detailId: null,
+            detailId: stu.id,
             icon: UsersRound,
             badgeClass: 'bg-[#EDE9FE] text-[#6D28D9]',
           });
@@ -235,7 +236,7 @@ export const UniversalSearch: React.FC<{
             uid: `dc-${dc.id}`,
             category: 'Daycare',
             title: dc.childName,
-            subtitle: `${dc.scheduledInTime}–${dc.scheduledOutTime} · ${getBranchName(dc.branchId)}`,
+            subtitle: `${formatTime12(dc.scheduledInTime)} – ${formatTime12(dc.scheduledOutTime)} · ${getBranchName(dc.branchId)}`,
             section: 'daycare',
             detailId: dc.id,
             icon: Baby,
@@ -390,7 +391,7 @@ export const UniversalSearch: React.FC<{
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#F4F2F8] text-slate-600">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F4F2F8] text-slate-600">
                     {hit.category}
                   </span>
                   {isSelected && <CornerDownLeft className="w-3.5 h-3.5 text-[#6D28D9]" />}

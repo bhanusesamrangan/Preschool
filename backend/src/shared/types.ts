@@ -1,15 +1,28 @@
-export type UserRole = 'super_admin' | 'admin' | 'branch_head' | 'teacher' | 'parent';
+export type UserRole =
+  | 'super_admin'
+  | 'admin'
+  | 'principal'
+  | 'vice_principal'
+  | 'branch_head'
+  | 'teacher'
+  | 'parent';
 
 export const ROLE_LABELS: Record<
   UserRole,
-  'Super Admin' | 'Admin' | 'Branch Head' | 'Class Teacher' | 'Parent'
+  'Super Admin' | 'Admin' | 'Principal' | 'Vice Principal' | 'Branch Head' | 'Class Teacher' | 'Parent'
 > = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  principal: 'Principal',
+  vice_principal: 'Vice Principal',
   branch_head: 'Branch Head',
   teacher: 'Class Teacher',
   parent: 'Parent',
 };
+
+export function isAdminEquivalentRole(role: UserRole): boolean {
+  return role === 'admin' || role === 'principal' || role === 'vice_principal';
+}
 
 export interface ActorContext {
   userId: string;

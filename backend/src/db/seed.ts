@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'url';
 import {ensureSchema, pool, withTransaction} from '../config/db.js';
+import {backfillStudentFeeStructureLinks} from '../modules/fees/feeStructureSync.js';
 import {
   SEED_ACADEMIC_SESSIONS,
   SEED_ATTENDANCE,
@@ -90,8 +91,8 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const s of SEED_STUDENTS) {
       await client.query(
-        `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_phone, parent_email, address, blood_group, medical_notes, authorized_pickups, annual_fee, discount_amount, paid_amount, due_date, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21)
+        `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_phone, parent_email, address, blood_group, medical_notes, annual_fee, discount_amount, paid_amount, due_date, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
          ON CONFLICT (id) DO NOTHING`,
         [
           s.id,
@@ -109,7 +110,6 @@ export async function seedDatabase(forceReset = false): Promise<void> {
           s.address,
           s.bloodGroup,
           s.medicalNotes,
-          JSON.stringify(s.authorizedPickups),
           s.annualFee,
           s.discountAmount,
           s.paidAmount,
@@ -150,20 +150,27 @@ export async function seedDatabase(forceReset = false): Promise<void> {
     }
 
     for (const f of SEED_FEE_STRUCTURES) {
-      const headAmounts = {
-        'fh-admission': f.admissionFee,
-        'fh-tuition': f.tuitionFee,
-        'fh-term': f.termFee,
-        'fh-kit': f.kitActivityFee,
-        'fh-transport': f.transportFee,
-      };
       await client.query(
         `INSERT INTO fee_structures (id, owner_id, branch_id, class_name, admission_fee, tuition_fee, term_fee, daycare_fee, kit_activity_fee, transport_fee, head_amounts)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
          ON CONFLICT (id) DO NOTHING`,
-        [f.id, f.ownerId, f.branchId, f.className, f.admissionFee, f.tuitionFee, f.termFee, f.daycareFee, f.kitActivityFee, f.transportFee, JSON.stringify(headAmounts)],
+        [
+          f.id,
+          f.ownerId,
+          f.branchId,
+          f.className,
+          f.admissionFee,
+          f.tuitionFee,
+          f.termFee,
+          f.daycareFee,
+          f.kitActivityFee,
+          f.transportFee,
+          JSON.stringify(f.headAmounts),
+        ],
       );
     }
+
+    await backfillStudentFeeStructureLinks(client);
 
     for (const t of SEED_TRANSACTIONS) {
       await client.query(
@@ -203,9 +210,11 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const stf of SEED_STAFF) {
       await client.query(
-        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, today_status, basic_salary, allowances, deductions, leave_status, leave_reason)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, photo_url, today_status, leave_status, leave_reason)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         ON CONFLICT (id) DO UPDATE SET
+           designation = COALESCE(NULLIF(staff_members.designation, ''), EXCLUDED.designation),
+           photo_url = COALESCE(NULLIF(staff_members.photo_url, ''), EXCLUDED.photo_url)`,
         [
           stf.id,
           stf.ownerId,
@@ -221,10 +230,8 @@ export async function seedDatabase(forceReset = false): Promise<void> {
           stf.loginUsername,
           stf.tempPassword,
           stf.credentialsSentAt || null,
+          stf.photoUrl || null,
           stf.todayStatus,
-          stf.basicSalary,
-          stf.allowances,
-          stf.deductions,
           stf.leaveStatus,
           stf.leaveReason,
         ],
@@ -330,14 +337,129 @@ export async function seedIfEmpty(): Promise<void> {
     return;
   }
 
-  // Ensure academic_sessions and fee_heads are populated on upgraded databases
-  for (const fh of SEED_FEE_HEADS) {
+  // Ensure academic_sessions and current fee_heads are populated / migrated on upgraded databases
+  const legacyCheck = await pool.query<{has_legacy: boolean; has_new: boolean}>(
+    `SELECT
+       EXISTS(SELECT 1 FROM fee_heads WHERE id IN ('fh-admission', 'fh-tuition', 'fh-term', 'fh-kit', 'fh-transport')) AS has_legacy,
+       EXISTS(SELECT 1 FROM fee_heads WHERE id = 'fh-academic') AS has_new`,
+  );
+  if (legacyCheck.rows[0]?.has_legacy && !legacyCheck.rows[0]?.has_new) {
+    await withTransaction(async (client) => {
+      await client.query(
+        `DELETE FROM fee_heads WHERE id IN ('fh-admission', 'fh-tuition', 'fh-term', 'fh-kit', 'fh-transport')`,
+      );
+      for (const fh of SEED_FEE_HEADS) {
+        await client.query(
+          `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (id) DO UPDATE
+           SET name = EXCLUDED.name, frequency = EXCLUDED.frequency, is_optional = EXCLUDED.is_optional, is_active = EXCLUDED.is_active, sort_order = EXCLUDED.sort_order, description = EXCLUDED.description`,
+          [fh.id, fh.ownerId, fh.name, fh.frequency, fh.isOptional, fh.isActive, fh.sortOrder, fh.description],
+        );
+      }
+
+      const seedMap = new Map(SEED_FEE_STRUCTURES.map((s) => [s.id, s]));
+      const structRes = await client.query<{
+        id: string;
+        admission_fee: number;
+        tuition_fee: number;
+        term_fee: number;
+        kit_activity_fee: number;
+        transport_fee: number;
+        head_amounts: Record<string, number> | null;
+      }>(
+        `SELECT id, admission_fee, tuition_fee, term_fee, kit_activity_fee, transport_fee, COALESCE(head_amounts, '{}'::jsonb) AS head_amounts
+         FROM fee_structures`,
+      );
+      for (const row of structRes.rows) {
+        const seedMatch = seedMap.get(row.id);
+        if (seedMatch) {
+          await client.query(
+            `UPDATE fee_structures
+             SET admission_fee = $1, tuition_fee = $2, term_fee = $3, kit_activity_fee = $4, transport_fee = $5, head_amounts = $6::jsonb
+             WHERE id = $7`,
+            [
+              seedMatch.admissionFee,
+              seedMatch.tuitionFee,
+              seedMatch.termFee,
+              seedMatch.kitActivityFee,
+              seedMatch.transportFee,
+              JSON.stringify(seedMatch.headAmounts),
+              row.id,
+            ],
+          );
+        } else {
+          const old = row.head_amounts || {};
+          const academic =
+            (Number(old['fh-academic']) || 0) ||
+            (Number(old['fh-admission'] ?? row.admission_fee) || 0) +
+              (Number(old['fh-tuition'] ?? row.tuition_fee) || 0) +
+              (Number(old['fh-term'] ?? row.term_fee) || 0);
+          const books =
+            Number(old['fh-books'] ?? old['fh-kit'] ?? row.kit_activity_fee) || 0;
+          const bagUniform = Number(old['fh-bag-uniform']) || 0;
+          const fitkids =
+            Number(old['fh-fitkids'] ?? old['fh-transport'] ?? row.transport_fee) || 0;
+          const migratedHeads = {
+            'fh-academic': Math.round(academic),
+            'fh-books': Math.round(books),
+            'fh-bag-uniform': Math.round(bagUniform),
+            'fh-fitkids': Math.round(fitkids),
+          };
+          await client.query(
+            `UPDATE fee_structures
+             SET admission_fee = 0, tuition_fee = $1, term_fee = 0, kit_activity_fee = $2, transport_fee = $3, head_amounts = $4::jsonb
+             WHERE id = $5`,
+            [
+              migratedHeads['fh-academic'],
+              migratedHeads['fh-books'] + migratedHeads['fh-bag-uniform'],
+              migratedHeads['fh-fitkids'],
+              JSON.stringify(migratedHeads),
+              row.id,
+            ],
+          );
+        }
+      }
+
+      for (const tx of SEED_TRANSACTIONS) {
+        await client.query(
+          `UPDATE fee_transactions SET fee_head = $1 WHERE id = $2`,
+          [tx.feeHead, tx.id],
+        );
+      }
+
+      // Align legacy daycare-bundled Playgroup dummy students to Playgroup class fee structure
+      await client.query(
+        `UPDATE students SET annual_fee = 46000, paid_amount = LEAST(paid_amount, 30000), fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-06' AND annual_fee = 78000`,
+      );
+      await client.query(
+        `UPDATE students SET annual_fee = 45000, paid_amount = LEAST(paid_amount, 25000), fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-11' AND annual_fee = 76000`,
+      );
+      await client.query(
+        `UPDATE students SET annual_fee = 44000, paid_amount = LEAST(paid_amount, 44000), fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-16' AND annual_fee = 74000`,
+      );
+
+      await backfillStudentFeeStructureLinks(client);
+    });
+  } else {
+    for (const fh of SEED_FEE_HEADS) {
+      await pool.query(
+        `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO NOTHING`,
+        [fh.id, fh.ownerId, fh.name, fh.frequency, fh.isOptional, fh.isActive, fh.sortOrder, fh.description],
+      );
+    }
     await pool.query(
-      `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       ON CONFLICT (id) DO NOTHING`,
-      [fh.id, fh.ownerId, fh.name, fh.frequency, fh.isOptional, fh.isActive, fh.sortOrder, fh.description],
+      `UPDATE students SET annual_fee = 46000, paid_amount = 30000, fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-06' AND annual_fee = 78000 AND paid_amount = 48000`,
     );
+    await pool.query(
+      `UPDATE students SET annual_fee = 45000, paid_amount = 25000, fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-11' AND annual_fee = 76000 AND paid_amount = 50000`,
+    );
+    await pool.query(
+      `UPDATE students SET annual_fee = 44000, paid_amount = 44000, fee_override = FALSE, fee_head_amounts = '{}'::jsonb WHERE id = 'stu-16' AND annual_fee = 74000 AND paid_amount = 74000`,
+    );
+    await withTransaction(backfillStudentFeeStructureLinks);
   }
 
   for (const ses of SEED_ACADEMIC_SESSIONS) {

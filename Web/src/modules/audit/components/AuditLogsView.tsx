@@ -1,6 +1,7 @@
 import React, {useMemo, useState} from 'react';
 import {FileSearch, Lock, Search} from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
+import {formatTimestamp12} from '../../../shared/utils/formatters';
 import {
   BadgeTone,
   EmptyState,
@@ -15,6 +16,8 @@ function getRoleBadgeTone(actorRole: string): BadgeTone {
     case 'Super Admin':
       return 'rose';
     case 'Admin':
+    case 'Principal':
+    case 'Vice Principal':
       return 'sky';
     case 'Branch Head':
     case 'Branch Head & Class Teacher':
@@ -57,10 +60,8 @@ export const AuditLogsView: React.FC = () => {
         title="Activity History"
         subtitle={
           role === 'branch_head'
-            ? 'Record of all fee changes, leave decisions, receipts, and expenses in your branch'
-            : role === 'admin'
-              ? 'Record of important changes across all branches'
-              : 'Complete record of important changes like fee edits, discounts, cancelled receipts, and expenses'
+            ? 'Branch activity across fees, leave approvals, receipts, and expenses'
+            : 'Activity log across branches, fees, approvals, and expenses'
         }
         actions={
           <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6D28D9] px-3.5 py-2 rounded-full bg-[#F5F3FF] border border-[#DDD6FE]">
@@ -115,7 +116,7 @@ export const AuditLogsView: React.FC = () => {
                 {filtered.map((log) => (
                   <tr key={log.id} className="hover:bg-[#FAF8FF]">
                     <td className="py-3.5 px-5 text-xs font-medium text-slate-500 whitespace-nowrap">
-                      {log.timestamp}
+                      {formatTimestamp12(log.timestamp)}
                     </td>
                     <td className="py-3.5 px-4">
                       <p className="font-bold text-slate-900">{log.action}</p>
@@ -158,7 +159,7 @@ export const AuditLogsView: React.FC = () => {
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed">{log.details}</p>
                 <p className="text-xs text-slate-400 pt-1 border-t border-[#F4F0F9]">
-                  {log.actorName} · {log.timestamp}
+                  {log.actorName} · {formatTimestamp12(log.timestamp)}
                 </p>
               </div>
             ))}

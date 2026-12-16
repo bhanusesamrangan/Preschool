@@ -5,12 +5,258 @@ import {clampStr, sanitizeId} from '../../shared/utils.js';
 import {ActorContext, EXPENSE_APPROVAL_THRESHOLD} from '../../shared/types.js';
 import {auditRepository} from '../audit/audit.repository.js';
 import {HttpError} from '../../middleware/requireRole.js';
+import {storageService} from '../storage/storage.service.js';
 
 export const staffAttendanceSchema = z.object({
   todayStatus: z.enum(['Present', 'Absent', 'Half-Day', 'On Leave']),
 });
 
-export const staffRoleEnum = z.enum(['branch_head', 'class_teacher', 'assistant_teacher']);
+export const createLeaveRequestSchema = z.object({
+  branchId: z.string().optional(),
+  leaveType: z.enum([
+    'Casual Leave',
+    'Sick Leave',
+    'Earned Leave',
+    'Emergency Leave',
+    'Half-Day Leave',
+    'Short Leave',
+  ]),
+  durationType: z.enum(['Full Day', 'First Half', 'Second Half']).default('Full Day'),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid start date is required'),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid end date is required'),
+  reason: z.string().trim().min(3, 'Enter a reason for leave').max(400),
+});
+
+export const leaveDecisionSchema = z.object({
+  decision: z.enum(['Approved', 'Rejected']),
+  reviewNote: z.string().trim().max(300).optional().default(''),
+});
+
+export interface StaffLeaveRequestRow {
+  id: string;
+  userId: string | null;
+  staffId: string | null;
+  applicantName: string;
+  applicantRole: string;
+  employeeCode: string;
+  designation: string;
+  branchId: string;
+  branchName: string;
+  leaveType: string;
+  durationType: 'Full Day' | 'First Half' | 'Second Half';
+  startDate: string;
+  endDate: string;
+  daysCount: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedByName: string | null;
+  reviewedByRole: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+let leaveTableEnsured = false;
+async function ensureLeaveRequestsTable() {
+  if (leaveTableEnsured) return;
+  await pool.query(`
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS staff_leave_requests (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      user_id VARCHAR(64) REFERENCES demo_users(id) ON DELETE SET NULL,
+      staff_id VARCHAR(64) REFERENCES staff_members(id) ON DELETE SET NULL,
+      applicant_name VARCHAR(120) NOT NULL,
+      applicant_role VARCHAR(32) NOT NULL,
+      employee_code VARCHAR(32) NOT NULL DEFAULT '',
+      designation VARCHAR(120) NOT NULL DEFAULT '',
+      branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+      leave_type VARCHAR(32) NOT NULL DEFAULT 'Casual Leave',
+      duration_type VARCHAR(24) NOT NULL DEFAULT 'Full Day',
+      start_date VARCHAR(24) NOT NULL,
+      end_date VARCHAR(24) NOT NULL,
+      days_count NUMERIC(4,1) NOT NULL DEFAULT 1,
+      reason TEXT NOT NULL DEFAULT '',
+      status VARCHAR(24) NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected', 'Cancelled')),
+      reviewed_by_name VARCHAR(120),
+      reviewed_by_role VARCHAR(32),
+      review_note TEXT NOT NULL DEFAULT '',
+      reviewed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE staff_leave_requests ADD COLUMN IF NOT EXISTS duration_type VARCHAR(24) NOT NULL DEFAULT 'Full Day';
+    CREATE INDEX IF NOT EXISTS idx_staff_leave_status ON staff_leave_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_staff_leave_branch ON staff_leave_requests(branch_id, created_at DESC);
+  `);
+
+  const countRes = await pool.query<{cnt: string}>('SELECT COUNT(*) AS cnt FROM staff_leave_requests');
+  if (Number(countRes.rows[0]?.cnt || 0) === 0) {
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const todayIso = `${yyyy}-${mm}-${dd}`;
+    const existingStaffLeaves = await pool.query<{
+      id: string;
+      name: string;
+      employee_code: string;
+      designation: string;
+      branch_id: string;
+      today_status: string;
+      leave_status: string;
+      leave_reason: string;
+    }>(
+      `SELECT id, name, employee_code, designation, branch_id, today_status, leave_status, leave_reason
+       FROM staff_members
+       WHERE leave_status IN ('Pending', 'Approved', 'Rejected')`,
+    );
+    for (const st of existingStaffLeaves.rows) {
+      const leaveId = sanitizeId(`lv-seed-${st.id}`);
+      const isHalfDay =
+        st.today_status === 'Half-Day' ||
+        /afternoon|second half|first half|morning|half/i.test(st.leave_reason || '');
+      const durationType = !isHalfDay
+        ? 'Full Day'
+        : /afternoon|second/i.test(st.leave_reason || '')
+          ? 'Second Half'
+          : 'First Half';
+      await pool.query(
+        `INSERT INTO staff_leave_requests (
+           id, owner_id, staff_id, applicant_name, applicant_role, employee_code, designation, branch_id,
+           leave_type, duration_type, start_date, end_date, days_count, reason, status
+         )
+         VALUES ($1,'demo-owner',$2,$3,'teacher',$4,$5,$6,$7,$8,$9,$9,$10,$11,$12)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          leaveId,
+          st.id,
+          st.name,
+          st.employee_code,
+          st.designation,
+          st.branch_id,
+          isHalfDay ? 'Half-Day Leave' : 'Casual Leave',
+          durationType,
+          todayIso,
+          isHalfDay ? 0.5 : 1,
+          st.leave_reason || 'Leave request',
+          st.leave_status,
+        ],
+      );
+    }
+  }
+  leaveTableEnsured = true;
+}
+
+function normalizeLeaveApplicantRole(rawRole: string, rolesJson?: unknown): string {
+  if (Array.isArray(rolesJson)) {
+    if (rolesJson.includes('principal')) return 'principal';
+    if (rolesJson.includes('vice_principal')) return 'vice_principal';
+    if (rolesJson.includes('admin')) return 'admin';
+    if (rolesJson.includes('branch_head')) return 'branch_head';
+    if (rolesJson.includes('class_teacher') || rolesJson.includes('assistant_teacher')) {
+      return 'teacher';
+    }
+  }
+  const lower = String(rawRole || '').trim().toLowerCase();
+  if (lower === 'super_admin' || lower === 'super admin') return 'super_admin';
+  if (lower === 'vice_principal' || lower.includes('vice principal')) return 'vice_principal';
+  if (lower === 'principal' || lower.includes('principal')) return 'principal';
+  if (lower === 'admin' || lower === 'administrator') return 'admin';
+  if (lower === 'branch_head' || lower.includes('branch head')) return 'branch_head';
+  return 'teacher';
+}
+
+function assertCanDecideLeaveRequest(
+  target: {
+    applicant_role: string;
+    designation: string;
+    user_id: string | null;
+    applicant_name: string;
+    branch_id: string;
+  },
+  actor: ActorContext,
+) {
+  const isSelf =
+    (target.user_id && target.user_id === actor.userId) ||
+    target.applicant_name.trim().toLowerCase() === actor.name.trim().toLowerCase();
+  if (isSelf) {
+    throw new HttpError(403, 'You cannot approve or reject your own leave request.');
+  }
+
+  const applicantKey = normalizeLeaveApplicantRole(target.applicant_role || target.designation);
+  if (applicantKey === 'principal') {
+    if (actor.role !== 'super_admin') {
+      throw new HttpError(403, 'Principal leave requests can only be approved or rejected by Super Admin.');
+    }
+    return;
+  }
+  if (applicantKey === 'admin') {
+    if (actor.role !== 'super_admin' && actor.role !== 'principal') {
+      throw new HttpError(403, 'Admin leave requests can only be approved or rejected by Principal or Super Admin.');
+    }
+    return;
+  }
+  if (applicantKey === 'vice_principal') {
+    if (actor.role !== 'super_admin' && actor.role !== 'principal') {
+      throw new HttpError(403, 'Vice Principal leave requests can only be approved or rejected by Principal or Super Admin.');
+    }
+    return;
+  }
+  if (applicantKey === 'super_admin') {
+    if (actor.role !== 'super_admin') {
+      throw new HttpError(403, 'Super Admin leave requests can only be managed by Super Admin.');
+    }
+    return;
+  }
+  if (applicantKey === 'branch_head') {
+    if (
+      actor.role !== 'super_admin' &&
+      actor.role !== 'admin' &&
+      actor.role !== 'principal' &&
+      actor.role !== 'vice_principal'
+    ) {
+      throw new HttpError(403, 'Branch Head leave requests require Admin, Principal, Vice Principal, or Super Admin approval.');
+    }
+    return;
+  }
+
+  if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
+    throw new HttpError(403, 'Branch Head can only review leaves for their assigned branch.');
+  }
+  if (actor.role === 'teacher' || actor.role === 'parent') {
+    throw new HttpError(403, 'You are not permitted to approve or reject leave requests.');
+  }
+}
+
+const LEAVE_SELECT_COLS = `r.id,
+  r.user_id AS "userId",
+  r.staff_id AS "staffId",
+  r.applicant_name AS "applicantName",
+  r.applicant_role AS "applicantRole",
+  r.employee_code AS "employeeCode",
+  r.designation,
+  r.branch_id AS "branchId",
+  b.name AS "branchName",
+  r.leave_type AS "leaveType",
+  COALESCE(NULLIF(r.duration_type, ''), 'Full Day') AS "durationType",
+  r.start_date AS "startDate",
+  r.end_date AS "endDate",
+  r.days_count::float AS "daysCount",
+  r.reason,
+  r.status,
+  r.reviewed_by_name AS "reviewedByName",
+  r.reviewed_by_role AS "reviewedByRole",
+  r.review_note AS "reviewNote",
+  r.reviewed_at::text AS "reviewedAt",
+  r.created_at::text AS "createdAt"`;
+
+export const staffRoleEnum = z.enum([
+  'principal',
+  'vice_principal',
+  'branch_head',
+  'class_teacher',
+  'assistant_teacher',
+]);
 
 const validRolesArraySchema = z
   .array(staffRoleEnum)
@@ -23,6 +269,20 @@ const validRolesArraySchema = z
     'Assistant Teacher is an independent role and cannot be combined with Branch Head or Class Teacher.',
   );
 
+const photoUrlSchema = z
+  .string()
+  .max(2_000_000)
+  .refine(
+    (v) =>
+      v === '' ||
+      v.startsWith('data:image/') ||
+      v.startsWith('/') ||
+      /^https?:\/\//i.test(v),
+    'Invalid profile photo format',
+  )
+  .optional()
+  .nullable();
+
 export const createStaffSchema = z.object({
   name: z.string().min(2).max(100),
   email: z.string().email('Please enter a valid email address'),
@@ -32,10 +292,16 @@ export const createStaffSchema = z.object({
   assignedClass: z.string().optional().nullable(),
   assignedDivision: z.string().optional().nullable(),
   designation: z.string().max(120).optional(),
-  basicSalary: z.number().min(0).default(24000),
-  allowances: z.number().min(0).default(3000),
-  deductions: z.number().min(0).default(1200),
+  photoUrl: photoUrlSchema,
   appBaseUrl: z.string().optional(),
+});
+
+export const updateStaffProfileSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email('Please enter a valid email address'),
+  phone: z.string().trim().min(5).max(24),
+  designation: z.string().trim().max(120).optional(),
+  photoUrl: photoUrlSchema,
 });
 
 export const updateStaffRolesSchema = z.object({
@@ -62,9 +328,25 @@ export const bulkStaffSchema = z.object({
   appBaseUrl: z.string().optional(),
 });
 
-const STAFF_SELECT_SQL = `SELECT id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason" FROM staff_members`;
+const STAFF_RETURNING_COLS = `id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", photo_url AS "photoUrl", today_status AS "todayStatus", leave_status AS "leaveStatus", leave_reason AS "leaveReason"`;
+
+const STAFF_SELECT_SQL = `SELECT ${STAFF_RETURNING_COLS} FROM staff_members`;
+
+let staffColumnsEnsured = false;
+async function ensureStaffColumns() {
+  if (staffColumnsEnsured) return;
+  await pool.query(`
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS photo_url TEXT;
+    ALTER TABLE staff_members DROP COLUMN IF EXISTS basic_salary;
+    ALTER TABLE staff_members DROP COLUMN IF EXISTS allowances;
+    ALTER TABLE staff_members DROP COLUMN IF EXISTS deductions;
+  `);
+  staffColumnsEnsured = true;
+}
 
 const ROLE_TEXT: Record<z.infer<typeof staffRoleEnum>, string> = {
+  principal: 'Principal',
+  vice_principal: 'Vice Principal',
   branch_head: 'Branch Head',
   class_teacher: 'Class Teacher',
   assistant_teacher: 'Assistant Teacher',
@@ -80,6 +362,26 @@ function buildDesignation(
   return assignedClass ? `${roleNames} (${assignedClass})` : roleNames;
 }
 
+function resolveStaffClassPlacement(
+  roles: z.infer<typeof staffRoleEnum>[],
+  rawClass?: string | null,
+  rawDivision?: string | null,
+): {assignedClass: string | null; assignedDivision: string | null} {
+  const allowsClass = roles.includes('class_teacher') || roles.includes('assistant_teacher');
+  const trimmedClass = rawClass ? rawClass.trim() : '';
+  const isNoClass =
+    !trimmedClass ||
+    trimmedClass.toLowerCase() === 'no class' ||
+    trimmedClass.toLowerCase() === 'independent';
+  const assignedClass = allowsClass && !isNoClass ? clampStr(trimmedClass, 32) : null;
+  const trimmedDiv = rawDivision ? rawDivision.trim() : '';
+  const assignedDivision =
+    assignedClass && trimmedDiv && trimmedDiv.toLowerCase() !== 'no division'
+      ? clampStr(trimmedDiv, 32)
+      : null;
+  return {assignedClass, assignedDivision};
+}
+
 function generateTempPassword(): string {
   const num = Math.floor(1000 + Math.random() * 9000);
   return `Sanskar@${num}`;
@@ -87,6 +389,7 @@ function generateTempPassword(): string {
 
 export const staffLeaveSchema = z.object({
   decision: z.enum(['Approved', 'Rejected']),
+  reason: z.string().max(300).optional(),
 });
 
 export const createExpenseSchema = z.object({
@@ -100,6 +403,7 @@ export const createExpenseSchema = z.object({
 
 export const expenseDecisionSchema = z.object({
   decision: z.enum(['Approved', 'Rejected']),
+  reason: z.string().max(300).optional(),
 });
 
 export const adjustInventorySchema = z.object({
@@ -117,6 +421,7 @@ export const createInventorySchema = z.object({
 
 export const operationsService = {
   async listStaff(actor: ActorContext) {
+    await ensureStaffColumns();
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
       `${STAFF_SELECT_SQL} ${isBranchScoped ? 'WHERE branch_id = $1' : ''} ORDER BY employee_code ASC`,
@@ -126,6 +431,7 @@ export const operationsService = {
   },
 
   async createStaff(input: z.infer<typeof createStaffSchema>, actor: ActorContext) {
+    await ensureStaffColumns();
     const id = sanitizeId(`stf-${Date.now()}`);
     const cleanEmail = clampStr(input.email.toLowerCase(), 160);
     const roles = Array.from(new Set(input.roles));
@@ -135,10 +441,11 @@ export const operationsService = {
         'Assistant Teacher is an independent role and cannot be combined with Branch Head or Class Teacher.',
       );
     }
-    const needsClass = roles.includes('class_teacher') || roles.includes('assistant_teacher');
-    const assignedClass = needsClass && input.assignedClass ? clampStr(input.assignedClass, 32) : null;
-    const assignedDivision =
-      needsClass && input.assignedDivision ? clampStr(input.assignedDivision, 32) : null;
+    const {assignedClass, assignedDivision} = resolveStaffClassPlacement(
+      roles,
+      input.assignedClass,
+      input.assignedDivision,
+    );
     const designation = buildDesignation(roles, assignedClass, input.designation);
     const tempPassword = generateTempPassword();
     const sentAt = new Date().toISOString();
@@ -162,10 +469,21 @@ export const operationsService = {
       const nextNum = 101 + Number(countRes.rows[0]?.cnt || 0);
       const employeeCode = `EMP-${nextNum}`;
 
+      const cleanPhotoInput = input.photoUrl?.trim() ? input.photoUrl.trim() : null;
+      const storedPhotoUrl =
+        cleanPhotoInput && cleanPhotoInput.startsWith('data:image/')
+          ? storageService.saveBase64File({
+              category: 'images',
+              folder: 'staff',
+              fileName: `${input.name}-profile`,
+              dataUrl: cleanPhotoInput,
+            }).url
+          : cleanPhotoInput;
+
       const res = await client.query(
-        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, today_status, basic_salary, allowances, deductions, leave_status, leave_reason)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,'Present',$14,$15,$16,'None','')
-         RETURNING id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason"`,
+        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, photo_url, today_status, leave_status, leave_reason)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,'Present','None','')
+         RETURNING ${STAFF_RETURNING_COLS}`,
         [
           id,
           employeeCode,
@@ -180,9 +498,7 @@ export const operationsService = {
           cleanEmail,
           tempPassword,
           sentAt,
-          Math.max(0, Math.round(input.basicSalary)),
-          Math.max(0, Math.round(input.allowances)),
-          Math.max(0, Math.round(input.deductions)),
+          storedPhotoUrl,
         ],
       );
       const staff = res.rows[0];
@@ -218,6 +534,98 @@ export const operationsService = {
     });
   },
 
+  async updateStaffProfile(
+    id: string,
+    input: z.infer<typeof updateStaffProfileSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureStaffColumns();
+    const cleanEmail = clampStr(input.email.toLowerCase(), 160);
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        branch_id: string;
+        name: string;
+        designation: string;
+        photo_url: string | null;
+      }>(
+        'SELECT branch_id, name, designation, photo_url FROM staff_members WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Staff member not found');
+      if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
+        throw new HttpError(403, 'Branch Head can only update staff in their assigned branch.');
+      }
+
+      const dupEmail = await client.query(
+        'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1) AND id <> $2',
+        [cleanEmail, id],
+      );
+      if (dupEmail.rows[0]) {
+        throw new HttpError(409, `Another staff account with email "${cleanEmail}" already exists.`);
+      }
+
+      let nextPhotoUrl: string | null = target.photo_url;
+      if (input.photoUrl !== undefined) {
+        const trimmed = input.photoUrl ? input.photoUrl.trim() : '';
+        if (!trimmed) {
+          nextPhotoUrl = null;
+        } else if (trimmed.startsWith('data:image/')) {
+          nextPhotoUrl = storageService.saveBase64File({
+            category: 'images',
+            folder: 'staff',
+            fileName: `${input.name}-profile`,
+            dataUrl: trimmed,
+          }).url;
+        } else {
+          nextPhotoUrl = trimmed;
+        }
+        if (target.photo_url && target.photo_url !== nextPhotoUrl) {
+          storageService.deleteByUrl(target.photo_url);
+        }
+      }
+
+      const nextDesignation =
+        input.designation !== undefined && input.designation.trim()
+          ? clampStr(input.designation.trim(), 120)
+          : target.designation;
+
+      const res = await client.query(
+        `UPDATE staff_members
+         SET name = $1,
+             email = $2,
+             login_username = $2,
+             phone = $3,
+             designation = $4,
+             photo_url = $5
+         WHERE id = $6
+         RETURNING ${STAFF_RETURNING_COLS}`,
+        [
+          clampStr(input.name, 100),
+          cleanEmail,
+          clampStr(input.phone, 24),
+          nextDesignation,
+          nextPhotoUrl,
+          id,
+        ],
+      );
+      const staff = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Staff Profile Updated',
+          module: 'Staff',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: staff.branchId,
+          details: `Updated profile details for ${staff.name} (${staff.employeeCode}).`,
+        },
+        client,
+      );
+
+      return {staff, auditLog};
+    });
+  },
+
   async updateStaffRoles(
     id: string,
     input: z.infer<typeof updateStaffRolesSchema>,
@@ -230,10 +638,11 @@ export const operationsService = {
         'Assistant Teacher is an independent role and cannot be combined with Branch Head or Class Teacher.',
       );
     }
-    const needsClass = roles.includes('class_teacher') || roles.includes('assistant_teacher');
-    const assignedClass = needsClass && input.assignedClass ? clampStr(input.assignedClass, 32) : null;
-    const assignedDivision =
-      needsClass && input.assignedDivision ? clampStr(input.assignedDivision, 32) : null;
+    const {assignedClass, assignedDivision} = resolveStaffClassPlacement(
+      roles,
+      input.assignedClass,
+      input.assignedDivision,
+    );
     const designation = buildDesignation(roles, assignedClass, input.designation);
 
     return withTransaction(async (client) => {
@@ -247,7 +656,7 @@ export const operationsService = {
         `UPDATE staff_members
          SET branch_id = $1, roles = $2::jsonb, assigned_class = $3, assigned_division = $4, designation = $5
          WHERE id = $6
-         RETURNING id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason"`,
+         RETURNING ${STAFF_RETURNING_COLS}`,
         [input.branchId, JSON.stringify(roles), assignedClass, assignedDivision, designation, id],
       );
       const staff = res.rows[0];
@@ -299,7 +708,7 @@ export const operationsService = {
         `UPDATE staff_members
          SET login_username = $1, temp_password = $2, credentials_sent_at = $3
          WHERE id = $4
-         RETURNING id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason"`,
+         RETURNING ${STAFF_RETURNING_COLS}`,
         [stf.email, tempPassword, sentAt, id],
       );
 
@@ -398,12 +807,11 @@ export const operationsService = {
         }
 
         const cleanEmail = clampStr(row.email.toLowerCase(), 160);
-        const needsClass =
-          roles.includes('class_teacher') || roles.includes('assistant_teacher');
-        const assignedClass =
-          needsClass && row.assignedClass ? clampStr(row.assignedClass, 32) : null;
-        const assignedDivision =
-          needsClass && row.assignedDivision ? clampStr(row.assignedDivision, 32) : null;
+        const {assignedClass, assignedDivision} = resolveStaffClassPlacement(
+          roles,
+          row.assignedClass,
+          row.assignedDivision,
+        );
         const designation = buildDesignation(roles, assignedClass);
 
         const matchId = byEmail.get(cleanEmail);
@@ -446,8 +854,8 @@ export const operationsService = {
           const tempPassword = generateTempPassword();
 
           await client.query(
-            `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, today_status, basic_salary, allowances, deductions, leave_status, leave_reason)
-             VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,'Present',0,0,0,'None','')`,
+            `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, today_status, leave_status, leave_reason)
+             VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,'Present','None','')`,
             [
               id,
               employeeCode,
@@ -521,6 +929,8 @@ export const operationsService = {
     if (branchNames.length === 0) branchNames.push('Main Branch');
 
     const roleOptions = [
+      'Principal',
+      'Vice Principal',
       'Branch Head',
       'Class Teacher',
       'Branch Head + Class Teacher',
@@ -576,8 +986,8 @@ export const operationsService = {
       phone: '+91 98220 55442',
       branchName: branchNames[1] || branchNames[0],
       roles: 'Assistant Teacher',
-      assignedClass: 'Playgroup',
-      assignedDivision: 'No Division',
+      assignedClass: '',
+      assignedDivision: '',
     });
 
     const wsOptions = wb.addWorksheet('Options');
@@ -600,8 +1010,8 @@ export const operationsService = {
     const notes = [
       'Employee Code: Auto-generated by the system (e.g. EMP-101) when adding new staff.',
       'Email ID: Required. Used to match existing staff for updates, or as login & invite email for new staff.',
-      'Role(s): Select from dropdown. Assistant Teacher is independent; Branch Head + Class Teacher can be multi-role.',
-      'Assigned Class & Division: Select from dropdown when assigning Class Teacher or Assistant Teacher.',
+      'Role(s): Select from dropdown. Principal & Vice Principal have Admin access; Assistant Teacher is standalone.',
+      'Assigned Class & Division: Required for Class Teacher; optional for Assistant Teacher (leave blank for independent).',
     ];
 
     const maxRows = Math.max(
@@ -680,13 +1090,13 @@ export const operationsService = {
     }
     const res = await pool.query(
       `UPDATE staff_members SET today_status = $1 WHERE id = $2
-       RETURNING id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason"`,
+       RETURNING ${STAFF_RETURNING_COLS}`,
       [todayStatus, id],
     );
     return res.rows[0];
   },
 
-  async updateStaffLeave(id: string, decision: string, actor: ActorContext) {
+  async updateStaffLeave(id: string, decision: string, actor: ActorContext, reason?: string) {
     return withTransaction(async (client) => {
       const existing = await client.query<{branch_id: string; name: string}>(
         'SELECT branch_id, name FROM staff_members WHERE id = $1',
@@ -698,9 +1108,10 @@ export const operationsService = {
       }
       const res = await client.query(
         `UPDATE staff_members SET leave_status = $1 WHERE id = $2
-         RETURNING id, owner_id AS "ownerId", employee_code AS "employeeCode", name, email, designation, branch_id AS "branchId", phone, roles, assigned_class AS "assignedClass", assigned_division AS "assignedDivision", login_username AS "loginUsername", temp_password AS "tempPassword", credentials_sent_at AS "credentialsSentAt", today_status AS "todayStatus", basic_salary AS "basicSalary", allowances, deductions, leave_status AS "leaveStatus", leave_reason AS "leaveReason"`,
+         RETURNING ${STAFF_RETURNING_COLS}`,
         [decision, id],
       );
+      const cleanReason = reason ? clampStr(reason, 300) : '';
       const auditLog = await auditRepository.append(
         {
           action: `Staff Leave ${decision}`,
@@ -708,7 +1119,7 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: existing.rows[0].branch_id,
-          details: `${actor.roleLabel} ${decision.toLowerCase()} leave request for ${existing.rows[0].name}.`,
+          details: `${actor.roleLabel} ${decision.toLowerCase()} leave request for ${existing.rows[0].name}.${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
         },
         client,
       );
@@ -718,13 +1129,16 @@ export const operationsService = {
 
   async deleteStaff(id: string, actor: ActorContext) {
     return withTransaction(async (client) => {
-      const existing = await client.query<{id: string; name: string; employee_code: string; branch_id: string}>(
-        'SELECT id, name, employee_code, branch_id FROM staff_members WHERE id = $1',
+      const existing = await client.query<{id: string; name: string; employee_code: string; branch_id: string; photo_url: string | null}>(
+        'SELECT id, name, employee_code, branch_id, photo_url FROM staff_members WHERE id = $1',
         [id],
       );
       const target = existing.rows[0];
       if (!target) throw new HttpError(404, 'Staff member not found');
       await client.query('DELETE FROM staff_members WHERE id = $1', [id]);
+      if (target.photo_url) {
+        storageService.deleteByUrl(target.photo_url);
+      }
       const auditLog = await auditRepository.append(
         {
           action: 'Staff Removed',
@@ -792,7 +1206,12 @@ export const operationsService = {
     });
   },
 
-  async decideExpense(id: string, decision: 'Approved' | 'Rejected', actor: ActorContext) {
+  async decideExpense(
+    id: string,
+    decision: 'Approved' | 'Rejected',
+    actor: ActorContext,
+    reason?: string,
+  ) {
     return withTransaction(async (client) => {
       const existing = await client.query<{
         branch_id: string;
@@ -806,6 +1225,7 @@ export const operationsService = {
          RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", category, description, amount, date, payment_mode AS "paymentMode", approval_status AS "approvalStatus", logged_by AS "loggedBy"`,
         [decision, id],
       );
+      const cleanReason = reason ? clampStr(reason, 300) : '';
       const auditLog = await auditRepository.append(
         {
           action: `Expense ${decision}`,
@@ -813,7 +1233,7 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: existing.rows[0].branch_id,
-          details: `Super Admin ${decision.toLowerCase()} ₹${existing.rows[0].amount.toLocaleString('en-IN')} expense (${existing.rows[0].description}).`,
+          details: `Super Admin ${decision.toLowerCase()} ₹${existing.rows[0].amount.toLocaleString('en-IN')} expense (${existing.rows[0].description}).${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
         },
         client,
       );
@@ -910,5 +1330,357 @@ export const operationsService = {
     }
     await pool.query('DELETE FROM inventory_items WHERE id = $1', [id]);
     return {id: target.id};
+  },
+
+  async listLeaveRequests(actor: ActorContext): Promise<StaffLeaveRequestRow[]> {
+    await ensureLeaveRequestsTable();
+    if (actor.role === 'teacher') {
+      const userRes = await pool.query<{email: string; display_name: string}>(
+        `SELECT COALESCE(email, '') AS email, display_name FROM demo_users WHERE id = $1 LIMIT 1`,
+        [actor.userId],
+      );
+      const userEmail = userRes.rows[0]?.email || '';
+      const displayName = userRes.rows[0]?.display_name || actor.name;
+      const res = await pool.query<StaffLeaveRequestRow>(
+        `SELECT ${LEAVE_SELECT_COLS}
+         FROM staff_leave_requests r
+         JOIN branches b ON b.id = r.branch_id
+         LEFT JOIN staff_members sm ON sm.id = r.staff_id
+         WHERE r.user_id = $1
+            OR LOWER(r.applicant_name) = LOWER($2)
+            OR (NULLIF($3, '') IS NOT NULL AND (LOWER(sm.email) = LOWER($3) OR LOWER(sm.login_username) = LOWER($3)))
+         ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at DESC
+         LIMIT 100`,
+        [actor.userId, displayName, userEmail],
+      );
+      return res.rows;
+    }
+
+    if (actor.role === 'branch_head') {
+      const res = await pool.query<StaffLeaveRequestRow>(
+        `SELECT ${LEAVE_SELECT_COLS}
+         FROM staff_leave_requests r
+         JOIN branches b ON b.id = r.branch_id
+         WHERE (r.branch_id = $1 AND r.applicant_role NOT IN ('super_admin', 'admin', 'principal', 'vice_principal'))
+            OR r.user_id = $2
+         ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at DESC
+         LIMIT 150`,
+        [actor.assignedBranchId, actor.userId],
+      );
+      return res.rows;
+    }
+
+    const res = await pool.query<StaffLeaveRequestRow>(
+      `SELECT ${LEAVE_SELECT_COLS}
+       FROM staff_leave_requests r
+       JOIN branches b ON b.id = r.branch_id
+       WHERE r.applicant_role <> 'super_admin' OR $1 = 'super_admin' OR r.user_id = $2
+       ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at DESC
+       LIMIT 200`,
+      [actor.role, actor.userId],
+    );
+    return res.rows;
+  },
+
+  async createLeaveRequest(input: z.infer<typeof createLeaveRequestSchema>, actor: ActorContext) {
+    if (actor.role === 'super_admin') {
+      throw new HttpError(403, 'Super Admin does not need to apply for leave.');
+    }
+    await ensureLeaveRequestsTable();
+    const isHalfDay =
+      input.durationType === 'First Half' || input.durationType === 'Second Half';
+    if (input.leaveType === 'Half-Day Leave' && !isHalfDay) {
+      throw new HttpError(400, 'Select First Half or Second Half for Half-Day Leave.');
+    }
+    const effectiveEndDate = isHalfDay ? input.startDate : input.endDate;
+    if (effectiveEndDate < input.startDate) {
+      throw new HttpError(400, 'End date must be on or after the start date.');
+    }
+    const diffDays =
+      Math.round((Date.parse(effectiveEndDate) - Date.parse(input.startDate)) / 86_400_000) + 1;
+    const daysCount = isHalfDay ? 0.5 : Math.max(1, diffDays);
+
+    return withTransaction(async (client) => {
+      const applicantRole: string = actor.role;
+      const applicantUserId: string = actor.userId;
+
+      const userRes = await client.query<{email: string; display_name: string}>(
+        `SELECT COALESCE(email, '') AS email, display_name FROM demo_users WHERE id = $1 LIMIT 1`,
+        [actor.userId],
+      );
+      const userEmail = userRes.rows[0]?.email || '';
+      const displayName = userRes.rows[0]?.display_name || actor.name;
+      const stRes = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string;
+        designation: string;
+        branch_id: string;
+      }>(
+        `SELECT id, name, employee_code, designation, branch_id
+         FROM staff_members
+         WHERE (NULLIF($1, '') IS NOT NULL AND (LOWER(email) = LOWER($1) OR LOWER(login_username) = LOWER($1)))
+            OR LOWER(name) = LOWER($2)
+         LIMIT 1`,
+        [userEmail, displayName],
+      );
+      const targetStaff = stRes.rows[0] || null;
+
+      let branchId =
+        targetStaff?.branch_id ||
+        input.branchId ||
+        (actor.role === 'branch_head'
+          ? actor.assignedBranchId
+          : actor.role === 'teacher'
+            ? actor.teacherScope.branchId
+            : '');
+      if (!branchId) {
+        const brFallback = await client.query<{id: string}>(
+          `SELECT id FROM branches WHERE status = 'Active' ORDER BY name ASC LIMIT 1`,
+        );
+        branchId = brFallback.rows[0]?.id || 'br-main';
+      }
+
+      const brRes = await client.query<{name: string}>('SELECT name FROM branches WHERE id = $1', [
+        branchId,
+      ]);
+      const branchName = brRes.rows[0]?.name || 'Main Branch';
+
+      const applicantName = targetStaff?.name || actor.name;
+      const employeeCode = targetStaff?.employee_code || '';
+      const designation = targetStaff?.designation || '';
+      const leaveId = sanitizeId(`lv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+
+      const inserted = await client.query<StaffLeaveRequestRow>(
+        `INSERT INTO staff_leave_requests (
+           id, owner_id, user_id, staff_id, applicant_name, applicant_role, employee_code, designation,
+           branch_id, leave_type, duration_type, start_date, end_date, days_count, reason, status
+         )
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'Pending')
+         RETURNING id,
+                   user_id AS "userId",
+                   staff_id AS "staffId",
+                   applicant_name AS "applicantName",
+                   applicant_role AS "applicantRole",
+                   employee_code AS "employeeCode",
+                   designation,
+                   branch_id AS "branchId",
+                   $15::text AS "branchName",
+                   leave_type AS "leaveType",
+                   COALESCE(NULLIF(duration_type, ''), 'Full Day') AS "durationType",
+                   start_date AS "startDate",
+                   end_date AS "endDate",
+                   days_count::float AS "daysCount",
+                   reason,
+                   status,
+                   reviewed_by_name AS "reviewedByName",
+                   reviewed_by_role AS "reviewedByRole",
+                   review_note AS "reviewNote",
+                   reviewed_at::text AS "reviewedAt",
+                   created_at::text AS "createdAt"`,
+        [
+          leaveId,
+          applicantUserId,
+          targetStaff?.id || null,
+          applicantName,
+          applicantRole,
+          employeeCode,
+          designation,
+          branchId,
+          input.leaveType,
+          input.durationType,
+          input.startDate,
+          effectiveEndDate,
+          daysCount,
+          clampStr(input.reason, 400),
+          branchName,
+        ],
+      );
+
+      if (targetStaff?.id) {
+        await client.query(
+          `UPDATE staff_members SET leave_status = 'Pending', leave_reason = $1 WHERE id = $2`,
+          [clampStr(input.reason, 280), targetStaff.id],
+        );
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Staff Leave Applied',
+          module: 'Leave Management',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId,
+          details: `${applicantName} applied for ${input.leaveType} (${input.durationType}, ${input.startDate}${effectiveEndDate !== input.startDate ? ` to ${effectiveEndDate}` : ''}, ${daysCount} day(s)).`,
+        },
+        client,
+      );
+
+      return {
+        leaveRequest: inserted.rows[0],
+        auditLog,
+      };
+    });
+  },
+
+  async decideLeaveRequest(
+    leaveId: string,
+    input: z.infer<typeof leaveDecisionSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureLeaveRequestsTable();
+    return withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        user_id: string | null;
+        staff_id: string | null;
+        applicant_name: string;
+        applicant_role: string;
+        designation: string;
+        branch_id: string;
+        branch_name: string;
+        status: string;
+        leave_type: string;
+        start_date: string;
+        end_date: string;
+      }>(
+        `SELECT r.id, r.user_id, r.staff_id, r.applicant_name, r.applicant_role, r.designation, r.branch_id, b.name AS branch_name, r.status, r.leave_type, r.start_date, r.end_date
+         FROM staff_leave_requests r
+         JOIN branches b ON b.id = r.branch_id
+         WHERE r.id = $1 LIMIT 1`,
+        [leaveId],
+      );
+      const target = existingRes.rows[0];
+      if (!target) throw new HttpError(404, 'Leave request not found.');
+      if (target.status !== 'Pending') {
+        throw new HttpError(409, `This leave request is already ${target.status.toLowerCase()}.`);
+      }
+      assertCanDecideLeaveRequest(target, actor);
+
+      const cleanNote = input.reviewNote ? clampStr(input.reviewNote, 300) : '';
+      const updatedRes = await client.query<StaffLeaveRequestRow>(
+        `UPDATE staff_leave_requests
+         SET status = $1,
+             reviewed_by_name = $2,
+             reviewed_by_role = $3,
+             review_note = $4,
+             reviewed_at = NOW()
+         WHERE id = $5
+         RETURNING id,
+                   user_id AS "userId",
+                   staff_id AS "staffId",
+                   applicant_name AS "applicantName",
+                   applicant_role AS "applicantRole",
+                   employee_code AS "employeeCode",
+                   designation,
+                   branch_id AS "branchId",
+                   $6::text AS "branchName",
+                   leave_type AS "leaveType",
+                   COALESCE(NULLIF(duration_type, ''), 'Full Day') AS "durationType",
+                   start_date AS "startDate",
+                   end_date AS "endDate",
+                   days_count::float AS "daysCount",
+                   reason,
+                   status,
+                   reviewed_by_name AS "reviewedByName",
+                   reviewed_by_role AS "reviewedByRole",
+                   review_note AS "reviewNote",
+                   reviewed_at::text AS "reviewedAt",
+                   created_at::text AS "createdAt"`,
+        [input.decision, actor.name, actor.role, cleanNote, leaveId, target.branch_name],
+      );
+
+      if (target.staff_id) {
+        await client.query(`UPDATE staff_members SET leave_status = $1 WHERE id = $2`, [
+          input.decision,
+          target.staff_id,
+        ]);
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: `Staff Leave ${input.decision}`,
+          module: 'Leave Management',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `${actor.roleLabel} ${input.decision.toLowerCase()} ${target.leave_type} for ${target.applicant_name} (${target.start_date} to ${target.end_date}).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        },
+        client,
+      );
+
+      return {
+        leaveRequest: updatedRes.rows[0],
+        auditLog,
+      };
+    });
+  },
+
+  async cancelLeaveRequest(leaveId: string, actor: ActorContext) {
+    await ensureLeaveRequestsTable();
+    return withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        user_id: string | null;
+        staff_id: string | null;
+        applicant_name: string;
+        branch_id: string;
+        branch_name: string;
+        status: string;
+      }>(
+        `SELECT r.id, r.user_id, r.staff_id, r.applicant_name, r.branch_id, b.name AS branch_name, r.status
+         FROM staff_leave_requests r
+         JOIN branches b ON b.id = r.branch_id
+         WHERE r.id = $1 LIMIT 1`,
+        [leaveId],
+      );
+      const target = existingRes.rows[0];
+      if (!target) throw new HttpError(404, 'Leave request not found.');
+      if (target.status !== 'Pending') {
+        throw new HttpError(409, 'Only pending leave requests can be cancelled.');
+      }
+      const isOwnRequest =
+        target.user_id === actor.userId ||
+        target.applicant_name.trim().toLowerCase() === actor.name.trim().toLowerCase();
+      if (actor.role !== 'super_admin' && !isOwnRequest) {
+        throw new HttpError(403, 'You can only cancel your own pending leave requests.');
+      }
+
+      const updated = await client.query<StaffLeaveRequestRow>(
+        `UPDATE staff_leave_requests
+         SET status = 'Cancelled'
+         WHERE id = $1
+         RETURNING id,
+                   user_id AS "userId",
+                   staff_id AS "staffId",
+                   applicant_name AS "applicantName",
+                   applicant_role AS "applicantRole",
+                   employee_code AS "employeeCode",
+                   designation,
+                   branch_id AS "branchId",
+                   $2::text AS "branchName",
+                   leave_type AS "leaveType",
+                   COALESCE(NULLIF(duration_type, ''), 'Full Day') AS "durationType",
+                   start_date AS "startDate",
+                   end_date AS "endDate",
+                   days_count::float AS "daysCount",
+                   reason,
+                   status,
+                   reviewed_by_name AS "reviewedByName",
+                   reviewed_by_role AS "reviewedByRole",
+                   review_note AS "reviewNote",
+                   reviewed_at::text AS "reviewedAt",
+                   created_at::text AS "createdAt"`,
+        [leaveId, target.branch_name],
+      );
+
+      if (target.staff_id) {
+        await client.query(`UPDATE staff_members SET leave_status = 'None' WHERE id = $1`, [
+          target.staff_id,
+        ]);
+      }
+
+      return {leaveRequest: updated.rows[0]};
+    });
   },
 };

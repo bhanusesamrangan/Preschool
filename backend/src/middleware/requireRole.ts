@@ -10,9 +10,14 @@ export class HttpError extends Error {
 }
 
 export function requireRoles(...allowed: UserRole[]) {
+  const expanded = new Set<UserRole>(allowed);
+  if (allowed.includes('admin')) {
+    expanded.add('principal');
+    expanded.add('vice_principal');
+  }
   return (req: Request, _res: Response, next: NextFunction) => {
     const actorRoles = req.actor.roles?.length ? req.actor.roles : [req.actor.role];
-    if (!actorRoles.some((r) => allowed.includes(r))) {
+    if (!actorRoles.some((r) => expanded.has(r))) {
       return next(new HttpError(403, `Role "${req.actor.roleLabel}" is not permitted for this action.`));
     }
     next();

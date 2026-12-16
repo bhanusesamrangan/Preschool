@@ -93,3 +93,22 @@ export async function apiDownloadBlob(path: string, filename: string): Promise<v
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+export async function uploadStorageFile(input: {
+  category: 'images' | 'documents';
+  folder?: 'staff' | 'students' | 'diary' | 'profiles' | 'fees' | 'general';
+  fileName?: string;
+  dataUrl: string;
+}): Promise<{
+  url: string;
+  category: 'images' | 'documents';
+  folder: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+}> {
+  return apiRequest('/storage/upload', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}

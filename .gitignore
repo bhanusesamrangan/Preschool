@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+storage/images/**/*
+storage/documents/**/*
+!storage/**/.gitkeep

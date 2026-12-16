@@ -4,11 +4,14 @@ import {
   bulkStaffSchema,
   createExpenseSchema,
   createInventorySchema,
+  createLeaveRequestSchema,
   createStaffSchema,
   expenseDecisionSchema,
+  leaveDecisionSchema,
   operationsService,
   staffAttendanceSchema,
   staffLeaveSchema,
+  updateStaffProfileSchema,
   updateStaffRolesSchema,
 } from './operations.service.js';
 import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
@@ -68,6 +71,21 @@ operationsRouter.post(
     try {
       const parsed = bulkStaffSchema.parse(req.body);
       res.status(201).json(await operationsService.bulkUpsertStaff(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/staff/:id',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateStaffProfileSchema.parse(req.body);
+      res.json(
+        await operationsService.updateStaffProfile(String(req.params.id), parsed, req.actor),
+      );
     } catch (err) {
       next(err);
     }
@@ -144,6 +162,7 @@ operationsRouter.patch(
           String(req.params.id),
           parsed.decision,
           req.actor,
+          parsed.reason,
         ),
       );
     } catch (err) {
@@ -185,7 +204,12 @@ operationsRouter.patch(
     try {
       const parsed = expenseDecisionSchema.parse(req.body);
       res.json(
-        await operationsService.decideExpense(String(req.params.id), parsed.decision, req.actor),
+        await operationsService.decideExpense(
+          String(req.params.id),
+          parsed.decision,
+          req.actor,
+          parsed.reason,
+        ),
       );
     } catch (err) {
       next(err);
@@ -252,6 +276,63 @@ operationsRouter.delete(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.deleteInventory(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/leaves',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const requests = await operationsService.listLeaveRequests(req.actor);
+      res.json({requests});
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/leaves',
+  requireRoles('admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createLeaveRequestSchema.parse(req.body);
+      res.status(201).json(await operationsService.createLeaveRequest(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/leaves/:id/decision',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = leaveDecisionSchema.parse(req.body);
+      res.json(
+        await operationsService.decideLeaveRequest(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/leaves/:id/cancel',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await operationsService.cancelLeaveRequest(String(req.params.id), req.actor));
     } catch (err) {
       next(err);
     }

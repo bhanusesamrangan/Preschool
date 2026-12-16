@@ -1,7 +1,7 @@
 import React from 'react';
 import {useERP} from '../context/ERPContext';
 import {PastelSelect} from '../components/SharedUI';
-import {ROLE_LABELS, UserRole} from '../types/erp';
+import {isSuperOrAdminRole, ROLE_LABELS, UserRole} from '../types/erp';
 
 const TEMP_SWITCHER_ENABLED = import.meta.env.VITE_ENABLE_TEMP_ROLE_SWITCHER !== 'false';
 
@@ -30,7 +30,7 @@ export const BranchScopeControl: React.FC<{compact?: boolean}> = ({compact = fal
           : 'flex items-center gap-1.5 shrink-0 flex-wrap justify-end'
       }
     >
-      {(role === 'super_admin' || role === 'admin') && (
+      {isSuperOrAdminRole(role) && (
         <div className={compact ? 'w-full' : 'hidden sm:block'}>
           {compact && (
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">

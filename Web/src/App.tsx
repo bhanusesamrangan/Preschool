@@ -2,22 +2,26 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ERPProvider, useERP} from './shared/context/ERPContext';
 import {ErrorBoundary} from './shared/components/ErrorBoundary';
 import {AppShell} from './shared/layout/AppShell';
-import {NavSection} from './shared/types/erp';
+import {NavSection, StudentProfileTab} from './shared/types/erp';
 import {toTitleCaseInput} from './shared/utils/formatters';
 import {DashboardPage} from './pages/DashboardPage';
 import {SessionsPage} from './pages/SessionsPage';
 import {BranchesPage} from './pages/BranchesPage';
 import {ClassesPage} from './pages/ClassesPage';
 import {FeeSetupPage} from './pages/FeeSetupPage';
+import {AttendanceSetupPage} from './pages/AttendanceSetupPage';
 import {StaffPage} from './pages/StaffPage';
 import {DaycarePage} from './pages/DaycarePage';
 import {AdmissionsPage} from './pages/AdmissionsPage';
 import {StudentsPage} from './pages/StudentsPage';
 import {AttendancePage} from './pages/AttendancePage';
+import {MyAttendancePage} from './pages/MyAttendancePage';
 import {FeesPage} from './pages/FeesPage';
 import {DiarySyllabusPage} from './pages/DiarySyllabusPage';
 import {OperationsPage} from './pages/OperationsPage';
+import {LeaveManagementPage} from './pages/LeaveManagementPage';
 import {AuditLogsPage} from './pages/AuditLogsPage';
+import {NotificationsPage} from './pages/NotificationsPage';
 
 const VALID_SECTIONS = new Set<NavSection>([
   'dashboard',
@@ -25,20 +29,48 @@ const VALID_SECTIONS = new Set<NavSection>([
   'branches',
   'classes',
   'fee-setup',
+  'attendance-setup',
   'staff',
   'daycare',
   'admissions',
   'students',
   'attendance',
+  'my-attendance',
   'fees',
   'diary',
   'operations',
+  'leaves',
   'audit',
+  'notifications',
 ]);
+
+const VALID_STUDENT_TABS = new Set<StudentProfileTab>(['profile', 'id-card', 'fees']);
 
 interface RouteState {
   section: NavSection;
   detailId: string | null;
+  detailTab?: StudentProfileTab | null;
+}
+
+interface HistoryRouteState extends RouteState {
+  depth?: number;
+  fromParentList?: boolean;
+  parentListSteps?: number;
+}
+
+function normalizeStudentDetailTab(route: RouteState): StudentProfileTab | null {
+  if (route.section !== 'students' || !route.detailId || route.detailId === 'bulk-dry-run') {
+    return null;
+  }
+  return route.detailTab && VALID_STUDENT_TABS.has(route.detailTab) ? route.detailTab : 'profile';
+}
+
+function isSameRoute(a: RouteState, b: RouteState): boolean {
+  return (
+    a.section === b.section &&
+    a.detailId === b.detailId &&
+    normalizeStudentDetailTab(a) === normalizeStudentDetailTab(b)
+  );
 }
 
 function parseHashRoute(): RouteState {
@@ -63,14 +95,28 @@ function parseHashRoute(): RouteState {
       return {section, detailId: `adm-form:edit:${decodeURIComponent(parts[2])}`};
     }
   }
+  if (section === 'students') {
+    if (parts[1] === 'bulk-dry-run') {
+      return {section, detailId: 'bulk-dry-run', detailTab: null};
+    }
+    if (parts[1] === 'view' && parts[2]) {
+      const candidateTab = parts[3] as StudentProfileTab | undefined;
+      const detailTab: StudentProfileTab =
+        candidateTab && VALID_STUDENT_TABS.has(candidateTab) ? candidateTab : 'profile';
+      return {section, detailId: decodeURIComponent(parts[2]), detailTab};
+    }
+  }
   const isDetail =
     ((section === 'daycare' && parts[1] === 'edit') ||
       (section === 'branches' && parts[1] === 'view') ||
       (section === 'staff' && parts[1] === 'view') ||
+      (section === 'attendance-setup' && parts[1] === 'view') ||
+      (section === 'my-attendance' && parts[1] === 'view') ||
+      (section === 'fees' && parts[1] === 'view') ||
       (section === 'admissions' && parts[1] === 'view')) &&
     Boolean(parts[2]);
   const detailId = isDetail ? decodeURIComponent(parts[2]) : null;
-  return {section, detailId};
+  return {section, detailId, detailTab: null};
 }
 
 function formatHash(route: RouteState): string {
@@ -82,6 +128,22 @@ function formatHash(route: RouteState): string {
   }
   if (route.section === 'staff' && route.detailId) {
     return `#/staff/view/${encodeURIComponent(route.detailId)}`;
+  }
+  if (route.section === 'attendance-setup' && route.detailId) {
+    return `#/attendance-setup/view/${encodeURIComponent(route.detailId)}`;
+  }
+  if (route.section === 'my-attendance' && route.detailId) {
+    return `#/my-attendance/view/${encodeURIComponent(route.detailId)}`;
+  }
+  if (route.section === 'fees' && route.detailId) {
+    return `#/fees/view/${encodeURIComponent(route.detailId)}`;
+  }
+  if (route.section === 'students' && route.detailId) {
+    if (route.detailId === 'bulk-dry-run') {
+      return '#/students/bulk-dry-run';
+    }
+    const tab = normalizeStudentDetailTab(route) ?? 'profile';
+    return `#/students/view/${encodeURIComponent(route.detailId)}/${tab}`;
   }
   if (route.section === 'admissions' && route.detailId) {
     if (route.detailId === 'adm-form:new') {
@@ -105,6 +167,8 @@ const PageRouter: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(() => parseHashRoute());
   const routeRef = useRef<RouteState>(route);
   const historyDepthRef = useRef(0);
+  const cameFromParentListRef = useRef(false);
+  const parentListStepsRef = useRef(0);
 
   useEffect(() => {
     routeRef.current = route;
@@ -113,17 +177,36 @@ const PageRouter: React.FC = () => {
   useEffect(() => {
     const initial = parseHashRoute();
     routeRef.current = initial;
+    historyDepthRef.current = 0;
+    cameFromParentListRef.current = false;
+    parentListStepsRef.current = 0;
     setRoute(initial);
-    window.history.replaceState(initial, '', formatHash(initial));
+    const initialHistoryState: HistoryRouteState = {
+      ...initial,
+      depth: 0,
+      fromParentList: false,
+      parentListSteps: 0,
+    };
+    window.history.replaceState(initialHistoryState, '', formatHash(initial));
 
     const handlePopState = (event: PopStateEvent) => {
-      const next =
-        event.state && VALID_SECTIONS.has(event.state.section)
+      const state = event.state as Partial<HistoryRouteState> | null;
+      const next: RouteState =
+        state && state.section && VALID_SECTIONS.has(state.section)
           ? {
-              section: event.state.section as NavSection,
-              detailId: (event.state.detailId as string | null) ?? null,
+              section: state.section,
+              detailId: state.detailId ?? null,
+              detailTab: state.detailTab ?? null,
             }
           : parseHashRoute();
+      historyDepthRef.current = typeof state?.depth === 'number' ? state.depth : 0;
+      cameFromParentListRef.current = Boolean(state?.fromParentList);
+      parentListStepsRef.current =
+        typeof state?.parentListSteps === 'number'
+          ? state.parentListSteps
+          : state?.fromParentList
+            ? 1
+            : 0;
       routeRef.current = next;
       setRoute(next);
       window.scrollTo({top: 0, behavior: 'smooth'});
@@ -131,12 +214,11 @@ const PageRouter: React.FC = () => {
 
     const handleHashChange = () => {
       const next = parseHashRoute();
-      if (
-        next.section === routeRef.current.section &&
-        next.detailId === routeRef.current.detailId
-      ) {
+      if (isSameRoute(next, routeRef.current)) {
         return;
       }
+      cameFromParentListRef.current = false;
+      parentListStepsRef.current = 0;
       routeRef.current = next;
       setRoute(next);
       window.scrollTo({top: 0, behavior: 'smooth'});
@@ -150,17 +232,56 @@ const PageRouter: React.FC = () => {
     };
   }, []);
 
-  const navigateTo = useCallback((next: RouteState, replace = false) => {
+  const navigateTo = useCallback((nextInput: RouteState, replace = false) => {
+    const next: RouteState = {
+      ...nextInput,
+      detailTab: normalizeStudentDetailTab(nextInput),
+    };
     const cur = routeRef.current;
-    if (cur.section === next.section && cur.detailId === next.detailId) {
+    if (isSameRoute(cur, next)) {
       return;
     }
     const targetHash = formatHash(next);
+    const fromParentList =
+      !replace &&
+      Boolean(next.detailId) &&
+      cur.section === next.section &&
+      cur.detailId === null;
+    const sameDetailSubPage =
+      !replace &&
+      Boolean(next.detailId) &&
+      cur.section === next.section &&
+      (cur.detailId === next.detailId || cur.section === 'attendance-setup') &&
+      parentListStepsRef.current > 0;
+    const nextParentListSteps = replace
+      ? 0
+      : fromParentList
+        ? 1
+        : sameDetailSubPage
+          ? parentListStepsRef.current + 1
+          : 0;
+
     if (replace) {
-      window.history.replaceState(next, '', targetHash);
+      const nextState: HistoryRouteState = {
+        ...next,
+        depth: historyDepthRef.current,
+        fromParentList: false,
+        parentListSteps: 0,
+      };
+      cameFromParentListRef.current = false;
+      parentListStepsRef.current = 0;
+      window.history.replaceState(nextState, '', targetHash);
     } else {
       historyDepthRef.current += 1;
-      window.history.pushState(next, '', targetHash);
+      cameFromParentListRef.current = fromParentList;
+      parentListStepsRef.current = nextParentListSteps;
+      const nextState: HistoryRouteState = {
+        ...next,
+        depth: historyDepthRef.current,
+        fromParentList,
+        parentListSteps: nextParentListSteps,
+      };
+      window.history.pushState(nextState, '', targetHash);
     }
     routeRef.current = next;
     setRoute(next);
@@ -195,6 +316,27 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const handleOpenMyAttendanceDetail = useCallback(
+    (logId: string) => {
+      navigateTo({section: 'my-attendance', detailId: logId});
+    },
+    [navigateTo],
+  );
+
+  const handleOpenFeeStudentDetail = useCallback(
+    (studentId: string) => {
+      navigateTo({section: 'fees', detailId: studentId});
+    },
+    [navigateTo],
+  );
+
+  const handleOpenAttendanceSetupBranch = useCallback(
+    (branchId: string) => {
+      navigateTo({section: 'attendance-setup', detailId: branchId});
+    },
+    [navigateTo],
+  );
+
   const handleOpenEnquiryDetail = useCallback(
     (enquiryId: string) => {
       navigateTo({section: 'admissions', detailId: enquiryId});
@@ -202,19 +344,50 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const handleOpenStudentDetail = useCallback(
+    (studentId: string, tab: StudentProfileTab = 'profile') => {
+      navigateTo({section: 'students', detailId: studentId, detailTab: tab});
+    },
+    [navigateTo],
+  );
+
+  const handleSelectStudentProfileTab = useCallback(
+    (tab: StudentProfileTab) => {
+      const cur = routeRef.current;
+      if (cur.section !== 'students' || !cur.detailId || cur.detailId === 'bulk-dry-run') {
+        return;
+      }
+      navigateTo({section: 'students', detailId: cur.detailId, detailTab: tab});
+    },
+    [navigateTo],
+  );
+
+  const handleOpenStudentsBulkDryRun = useCallback(() => {
+    navigateTo({section: 'students', detailId: 'bulk-dry-run'});
+  }, [navigateTo]);
+
+  const handleAddSingleStudent = useCallback(() => {
+    navigateTo({section: 'admissions', detailId: 'adm-form:new'});
+  }, [navigateTo]);
+
   const handleCloseDetail = useCallback(
     (fallbackSection: NavSection) => {
-      if (historyDepthRef.current > 0) {
-        historyDepthRef.current -= 1;
+      if (parentListStepsRef.current > 0 && historyDepthRef.current >= parentListStepsRef.current) {
+        window.history.go(-parentListStepsRef.current);
+      } else if (historyDepthRef.current > 0 && cameFromParentListRef.current) {
         window.history.back();
       } else {
-        navigateTo({section: fallbackSection, detailId: null}, true);
+        navigateTo({section: fallbackSection, detailId: null, detailTab: null}, true);
       }
     },
     [navigateTo],
   );
 
-  const canAccessSetup = role === 'super_admin' || role === 'admin';
+  const canAccessSetup =
+    role === 'super_admin' ||
+    role === 'admin' ||
+    role === 'principal' ||
+    role === 'vice_principal';
   const branchHeadDaycareAllowed =
     role === 'branch_head' &&
     (branches.length === 0 ||
@@ -254,6 +427,16 @@ const PageRouter: React.FC = () => {
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );
+      case 'attendance-setup':
+        return canAccessSetup ? (
+          <AttendanceSetupPage
+            selectedBranchId={route.detailId}
+            onSelectBranch={handleOpenAttendanceSetupBranch}
+            onCloseBranch={() => handleCloseDetail('attendance-setup')}
+          />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'staff':
         return canAccessSetup ? (
           <StaffPage
@@ -284,21 +467,59 @@ const PageRouter: React.FC = () => {
           />
         );
       case 'students':
-        return <StudentsPage />;
+        return (
+          <StudentsPage
+            selectedDetailId={route.detailId}
+            selectedProfileTab={normalizeStudentDetailTab(route) ?? 'profile'}
+            onSelectStudent={handleOpenStudentDetail}
+            onSelectProfileTab={handleSelectStudentProfileTab}
+            onOpenBulkDryRun={handleOpenStudentsBulkDryRun}
+            onAddStudent={handleAddSingleStudent}
+            onCloseSubView={() => handleCloseDetail('students')}
+          />
+        );
       case 'attendance':
         return <AttendancePage />;
+      case 'my-attendance':
+        return role !== 'parent' ? (
+          <MyAttendancePage
+            selectedDetailId={route.detailId}
+            onSelectLog={handleOpenMyAttendanceDetail}
+            onCloseSubView={() => handleCloseDetail('my-attendance')}
+          />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'fees':
-        return <FeesPage />;
+        return (
+          <FeesPage
+            selectedStudentId={route.detailId}
+            onSelectStudent={handleOpenFeeStudentDetail}
+            onCloseStudent={() => handleCloseDetail('fees')}
+          />
+        );
       case 'diary':
         return <DiarySyllabusPage />;
       case 'operations':
         return <OperationsPage />;
+      case 'leaves':
+        return role !== 'parent' ? (
+          <LeaveManagementPage />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'audit':
-        return role === 'super_admin' || role === 'admin' || role === 'branch_head' ? (
+        return role === 'super_admin' ||
+          role === 'admin' ||
+          role === 'principal' ||
+          role === 'vice_principal' ||
+          role === 'branch_head' ? (
           <AuditLogsPage />
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );
+      case 'notifications':
+        return <NotificationsPage onNavigate={handleSelectSection} />;
     }
   };
 
