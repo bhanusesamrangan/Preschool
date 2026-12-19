@@ -3,6 +3,7 @@ import path from 'path';
 import {fileURLToPath} from 'url';
 import {Pool, PoolClient} from 'pg';
 import {env} from './env.js';
+import {ensureAllSessionPartitions} from '../db/sessionPartitions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,4 +30,7 @@ export async function ensureSchema(): Promise<void> {
   const schemaPath = path.resolve(__dirname, '../../../db/schema.sql');
   const sql = fs.readFileSync(schemaPath, 'utf-8');
   await pool.query(sql);
+  await withTransaction(async (client) => {
+    await ensureAllSessionPartitions(client);
+  });
 }

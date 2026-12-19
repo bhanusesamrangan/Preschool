@@ -6,6 +6,7 @@ import {
   formatINR,
   getStructureHeadAmount,
   getStructureTotal,
+  splitTermAmount,
 } from '../utils/formatters';
 import {
   inputClassName,
@@ -275,6 +276,14 @@ export const StudentFeeModifyModal: React.FC<StudentFeeModifyModalProps> = ({
                           {head.frequency}
                           {head.isOptional ? ' · Optional' : ''}
                         </p>
+                        {head.frequency === 'Term' && netHead > 0 && (() => {
+                          const ts = splitTermAmount(netHead);
+                          return (
+                            <p className="text-[10px] font-medium text-[#5B21B6] tabular-nums mt-0.5">
+                              1st Term (Till 31 Oct): {formatINR(ts.term1)} · 2nd Term (Nov Onwards): {formatINR(ts.term2)}
+                            </p>
+                          );
+                        })()}
                       </div>
                       <div className="sm:hidden text-right shrink-0 ml-2">
                         <span className="text-[10px] text-slate-500 block">Amount</span>

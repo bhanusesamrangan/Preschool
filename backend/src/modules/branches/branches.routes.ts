@@ -1,9 +1,11 @@
 import {NextFunction, Request, Response, Router} from 'express';
 import {
+  assignSubjectClassesSchema,
   branchesRepository,
   branchesService,
   createBranchSchema,
   createDivisionSchema,
+  createSubjectSchema,
   updateAttendanceGeolocationSchema,
 } from './branches.service.js';
 import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
@@ -159,6 +161,73 @@ branchesRouter.delete(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await branchesService.deleteDivision(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.get('/subjects', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const branchId =
+      req.actor.role === 'branch_head'
+        ? req.actor.assignedBranchId
+        : (req.query.branchId as string | undefined);
+    res.json(await branchesRepository.listSubjects(branchId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+branchesRouter.post(
+  '/subjects',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createSubjectSchema.parse(req.body);
+      res.status(201).json(await branchesService.createSubject(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/subjects/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createSubjectSchema.parse(req.body);
+      res.json(
+        await branchesService.updateSubject(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.patch(
+  '/subjects/:id/classes',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = assignSubjectClassesSchema.parse(req.body);
+      res.json(
+        await branchesService.assignSubjectClasses(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+branchesRouter.delete(
+  '/subjects/:id',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await branchesService.deleteSubject(String(req.params.id), req.actor));
     } catch (err) {
       next(err);
     }

@@ -1104,7 +1104,7 @@ export const KpiCard: React.FC<{
   badge?: React.ReactNode;
   onClick?: () => void;
   compact?: boolean;
-  size?: 'default' | 'compact' | 'xs';
+  size?: 'default' | 'compact' | 'xs' | 'xxs';
   highlighted?: boolean;
   className?: string;
 }> = ({
@@ -1120,49 +1120,64 @@ export const KpiCard: React.FC<{
   highlighted = false,
   className = '',
 }) => {
-    const resolvedSize: 'default' | 'compact' | 'xs' = size ?? (compact ? 'compact' : 'default');
+    const resolvedSize: 'default' | 'compact' | 'xs' | 'xxs' =
+      size ?? (compact ? 'compact' : 'default');
     const theme = KPI_CARD_THEMES[tone];
     const interactiveCls = onClick
       ? 'w-full text-left cursor-pointer hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.99]'
       : 'hover:-translate-y-0.5';
 
     const topBarHeight = highlighted
-      ? 'h-[5px]'
-      : resolvedSize === 'xs'
+      ? resolvedSize === 'xxs'
+        ? 'h-[3px]'
+        : 'h-[5px]'
+      : resolvedSize === 'xxs' || resolvedSize === 'xs'
         ? 'h-[3px]'
         : 'h-[4px]';
     const paddingCls =
-      resolvedSize === 'xs'
-        ? 'p-2.5 sm:p-3'
-        : resolvedSize === 'compact'
-          ? 'p-3 sm:p-4'
-          : 'p-3.5 sm:p-5';
+      resolvedSize === 'xxs'
+        ? 'p-2'
+        : resolvedSize === 'xs'
+          ? 'p-2.5 sm:p-3'
+          : resolvedSize === 'compact'
+            ? 'p-3 sm:p-4'
+            : 'p-3.5 sm:p-5';
     const labelCls =
-      resolvedSize === 'xs'
-        ? 'text-[10.5px] font-semibold leading-tight'
-        : 'text-[10.5px] sm:text-[11px] font-semibold leading-snug';
+      resolvedSize === 'xxs'
+        ? 'text-[10px] font-semibold leading-tight'
+        : resolvedSize === 'xs'
+          ? 'text-[10.5px] font-semibold leading-tight'
+          : 'text-[10.5px] sm:text-[11px] font-semibold leading-snug';
     const iconBoxCls =
-      resolvedSize === 'xs'
-        ? 'w-6 h-6 sm:w-7 sm:h-7 rounded-lg'
-        : resolvedSize === 'compact'
-          ? 'w-7 h-7 sm:w-8 sm:h-8 rounded-xl'
-          : 'w-8 h-8 sm:w-10 sm:h-10 rounded-xl';
+      resolvedSize === 'xxs'
+        ? 'w-5 h-5 rounded-md'
+        : resolvedSize === 'xs'
+          ? 'w-6 h-6 sm:w-7 sm:h-7 rounded-lg'
+          : resolvedSize === 'compact'
+            ? 'w-7 h-7 sm:w-8 sm:h-8 rounded-xl'
+            : 'w-8 h-8 sm:w-10 sm:h-10 rounded-xl';
     const iconCls =
-      resolvedSize === 'xs'
-        ? 'w-3 h-3 sm:w-3.5 sm:h-3.5'
-        : resolvedSize === 'compact'
-          ? 'w-3.5 h-3.5 sm:w-4 sm:h-4'
-          : 'w-4 h-4 sm:w-[18px] sm:h-[18px]';
+      resolvedSize === 'xxs'
+        ? 'w-2.5 h-2.5'
+        : resolvedSize === 'xs'
+          ? 'w-3 h-3 sm:w-3.5 sm:h-3.5'
+          : resolvedSize === 'compact'
+            ? 'w-3.5 h-3.5 sm:w-4 sm:h-4'
+            : 'w-4 h-4 sm:w-[18px] sm:h-[18px]';
     const valueCls =
-      resolvedSize === 'xs'
-        ? 'text-base sm:text-lg'
-        : resolvedSize === 'compact'
-          ? 'text-lg sm:text-2xl'
-          : 'text-lg sm:text-[26px]';
+      resolvedSize === 'xxs'
+        ? 'text-sm sm:text-[15px]'
+        : resolvedSize === 'xs'
+          ? 'text-base sm:text-lg'
+          : resolvedSize === 'compact'
+            ? 'text-lg sm:text-2xl'
+            : 'text-lg sm:text-[26px]';
     const subtitleCls =
-      resolvedSize === 'xs'
-        ? 'mt-1 text-[10.5px]'
-        : 'mt-1 sm:mt-1.5 text-[11px] sm:text-xs';
+      resolvedSize === 'xxs'
+        ? 'mt-0.5 text-[9.5px]'
+        : resolvedSize === 'xs'
+          ? 'mt-1 text-[10.5px]'
+          : 'mt-1 sm:mt-1.5 text-[11px] sm:text-xs';
 
     const content = (
       <>
@@ -1181,7 +1196,13 @@ export const KpiCard: React.FC<{
             )}
           </div>
           <div
-            className={`${resolvedSize === 'xs' ? 'mt-1.5' : 'mt-2 sm:mt-2.5'} flex items-baseline justify-between gap-1.5 flex-wrap`}
+            className={`${
+              resolvedSize === 'xxs'
+                ? 'mt-1'
+                : resolvedSize === 'xs'
+                  ? 'mt-1.5'
+                  : 'mt-2 sm:mt-2.5'
+            } flex items-baseline justify-between gap-1.5 flex-wrap`}
           >
             <div className={`${valueCls} font-bold tabular-nums tracking-tight text-slate-900 truncate`}>
               {value}

@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'url';
 import {ensureSchema, pool, withTransaction} from '../config/db.js';
+import {ensurePartitionsForSession} from './sessionPartitions.js';
 import {backfillStudentFeeStructureLinks} from '../modules/fees/feeStructureSync.js';
 import {
   SEED_ACADEMIC_SESSIONS,
@@ -7,6 +8,7 @@ import {
   SEED_AUDIT_LOGS,
   SEED_BRANCHES,
   SEED_CIRCULARS,
+  SEED_DAYCARE_ATTENDANCE,
   SEED_DAYCARE_CHILDREN,
   SEED_DAYCARE_PAYMENTS,
   SEED_DEMO_USERS,
@@ -31,10 +33,12 @@ export async function seedDatabase(forceReset = false): Promise<void> {
       await client.query(`
         TRUNCATE TABLE
           audit_logs,
+          daycare_attendance_logs,
           daycare_payments,
           daycare_children,
           inventory_items,
           expenses,
+          staff_session_status,
           staff_members,
           circulars,
           syllabus_items,
@@ -60,6 +64,7 @@ export async function seedDatabase(forceReset = false): Promise<void> {
          ON CONFLICT (id) DO NOTHING`,
         [ses.id, ses.ownerId, ses.name, ses.startDate, ses.endDate, ses.isActive],
       );
+      await ensurePartitionsForSession(client, ses.name);
     }
 
     for (const b of SEED_BRANCHES) {
@@ -82,18 +87,18 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const e of SEED_ENQUIRIES) {
       await client.query(
-        `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, source, status, follow_up_date, notes, follow_ups)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, source, status, follow_up_date, notes, follow_ups, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [e.id, e.ownerId, e.childName, e.dob, e.targetClass, e.branchId, e.parentName, e.parentPhone, e.source, e.status, e.followUpDate, e.notes, JSON.stringify(e.followUps || [])],
       );
     }
 
     for (const s of SEED_STUDENTS) {
       await client.query(
-        `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_phone, parent_email, address, blood_group, medical_notes, annual_fee, discount_amount, paid_amount, due_date, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_phone, parent_email, address, blood_group, medical_notes, annual_fee, discount_amount, paid_amount, due_date, status, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           s.id,
           s.ownerId,
@@ -121,9 +126,9 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const a of SEED_ATTENDANCE) {
       await client.query(
-        `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, date, status, check_in_time, check_out_time, marked_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, date, status, check_in_time, check_out_time, marked_by, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           a.id,
           a.ownerId,
@@ -174,44 +179,44 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const t of SEED_TRANSACTIONS) {
       await client.query(
-        `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, amount, discount, payment_mode, fee_head, date, status, remarks)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, amount, discount, payment_mode, fee_head, date, status, remarks, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [t.id, t.ownerId, t.receiptNo, t.studentId, t.branchId, t.amount, t.discount, t.paymentMode, t.feeHead, t.date, t.status, t.remarks],
       );
     }
 
     for (const d of SEED_DIARY) {
       await client.query(
-        `INSERT INTO diary_entries (id, owner_id, branch_id, class_name, division_name, student_id, date, meals, nap_time, mood, activity_note, photo_url, teacher_name)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO diary_entries (id, owner_id, branch_id, class_name, division_name, student_id, date, meals, nap_time, mood, activity_note, photo_url, teacher_name, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [d.id, d.ownerId, d.branchId, d.className, d.divisionName, d.studentId || null, d.date, d.meals, d.napTime, d.mood, d.activityNote, d.photoUrl || null, d.teacherName],
       );
     }
 
     for (const syl of SEED_SYLLABUS) {
       await client.query(
-        `INSERT INTO syllabus_items (id, owner_id, class_name, month, domain, topic, completed)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO syllabus_items (id, owner_id, class_name, month, domain, topic, completed, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [syl.id, syl.ownerId, syl.className, syl.month, syl.domain, syl.topic, syl.completed],
       );
     }
 
     for (const c of SEED_CIRCULARS) {
       await client.query(
-        `INSERT INTO circulars (id, owner_id, title, body, target_branch_id, target_class, target_division, published_by, published_date, priority)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO circulars (id, owner_id, title, body, target_branch_id, target_class, target_division, published_by, published_date, priority, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [c.id, c.ownerId, c.title, c.body, c.targetBranchId, c.targetClass, c.targetDivision, c.publishedBy, c.publishedDate, c.priority],
       );
     }
 
     for (const stf of SEED_STAFF) {
       await client.query(
-        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, photo_url, today_status, leave_status, leave_reason)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, login_username, temp_password, credentials_sent_at, photo_url, today_status, leave_status, leave_reason, joined_session)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,'2026-27')
          ON CONFLICT (id) DO UPDATE SET
            designation = COALESCE(NULLIF(staff_members.designation, ''), EXCLUDED.designation),
            photo_url = COALESCE(NULLIF(staff_members.photo_url, ''), EXCLUDED.photo_url)`,
@@ -236,13 +241,19 @@ export async function seedDatabase(forceReset = false): Promise<void> {
           stf.leaveReason,
         ],
       );
+      await client.query(
+        `INSERT INTO staff_session_status (id, owner_id, staff_id, today_status, leave_status, leave_reason, academic_year)
+         VALUES ($1,$2,$1,$3,$4,$5,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
+        [stf.id, stf.ownerId, stf.todayStatus, stf.leaveStatus, stf.leaveReason],
+      );
     }
 
     for (const ex of SEED_EXPENSES) {
       await client.query(
-        `INSERT INTO expenses (id, owner_id, branch_id, category, description, amount, date, payment_mode, approval_status, logged_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO expenses (id, owner_id, branch_id, category, description, amount, date, payment_mode, approval_status, logged_by, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [ex.id, ex.ownerId, ex.branchId, ex.category, ex.description, ex.amount, ex.date, ex.paymentMode, ex.approvalStatus, ex.loggedBy],
       );
     }
@@ -276,9 +287,9 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const dc of SEED_DAYCARE_CHILDREN) {
       await client.query(
-        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           dc.id,
           dc.ownerId,
@@ -306,9 +317,9 @@ export async function seedDatabase(forceReset = false): Promise<void> {
 
     for (const dp of SEED_DAYCARE_PAYMENTS) {
       await client.query(
-        `INSERT INTO daycare_payments (id, owner_id, receipt_no, child_id, branch_id, billing_type, hours_billed, amount, payment_mode, period_label, date, remarks)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO daycare_payments (id, owner_id, receipt_no, child_id, branch_id, billing_type, hours_billed, amount, payment_mode, period_label, date, remarks, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           dp.id,
           dp.ownerId,
@@ -322,6 +333,28 @@ export async function seedDatabase(forceReset = false): Promise<void> {
           dp.periodLabel,
           dp.date,
           dp.remarks,
+        ],
+      );
+    }
+
+    for (const dca of SEED_DAYCARE_ATTENDANCE) {
+      await client.query(
+        `INSERT INTO daycare_attendance_logs (id, owner_id, child_id, branch_id, date, status, in_time, out_time, duration_hours, hourly_fee, notes, marked_by, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
+        [
+          dca.id,
+          dca.ownerId,
+          dca.childId,
+          dca.branchId,
+          dca.date,
+          dca.status,
+          dca.inTime,
+          dca.outTime,
+          dca.durationHours,
+          dca.hourlyFee,
+          dca.notes,
+          dca.markedBy,
         ],
       );
     }
@@ -495,14 +528,14 @@ export async function seedIfEmpty(): Promise<void> {
   }
 
   const dcCheck = await pool.query<{count: string}>(
-    'SELECT COUNT(*)::text AS count FROM daycare_children',
+    `SELECT COUNT(*)::text AS count FROM daycare_children WHERE academic_year = '2026-27'`,
   );
   if (Number(dcCheck.rows[0]?.count || 0) === 0) {
     for (const dc of SEED_DAYCARE_CHILDREN) {
       await pool.query(
-        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           dc.id,
           dc.ownerId,
@@ -529,9 +562,9 @@ export async function seedIfEmpty(): Promise<void> {
     }
     for (const dp of SEED_DAYCARE_PAYMENTS) {
       await pool.query(
-        `INSERT INTO daycare_payments (id, owner_id, receipt_no, child_id, branch_id, billing_type, hours_billed, amount, payment_mode, period_label, date, remarks)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO daycare_payments (id, owner_id, receipt_no, child_id, branch_id, billing_type, hours_billed, amount, payment_mode, period_label, date, remarks, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (id, academic_year) DO NOTHING`,
         [
           dp.id,
           dp.ownerId,
@@ -545,6 +578,86 @@ export async function seedIfEmpty(): Promise<void> {
           dp.periodLabel,
           dp.date,
           dp.remarks,
+        ],
+      );
+    }
+  }
+
+  const dcaCheck = await pool.query<{count: string}>(
+    `SELECT COUNT(*)::text AS count FROM daycare_attendance_logs WHERE academic_year = '2026-27'`,
+  );
+  if (Number(dcaCheck.rows[0]?.count || 0) === 0) {
+    for (const dca of SEED_DAYCARE_ATTENDANCE) {
+      await pool.query(
+        `INSERT INTO daycare_attendance_logs (id, owner_id, child_id, branch_id, date, status, in_time, out_time, duration_hours, hourly_fee, notes, marked_by, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (child_id, date, academic_year) DO NOTHING`,
+        [
+          dca.id,
+          dca.ownerId,
+          dca.childId,
+          dca.branchId,
+          dca.date,
+          dca.status,
+          dca.inTime,
+          dca.outTime,
+          dca.durationHours,
+          dca.hourlyFee,
+          dca.notes,
+          dca.markedBy,
+        ],
+      );
+    }
+  }
+
+  // Ensure demo parent student (stu-01 / Aarav Kulkarni) daycare enrollment exists in 2026-27 on existing DBs
+  const dc05 = SEED_DAYCARE_CHILDREN.find((c) => c.id === 'dc-05');
+  if (dc05) {
+    await pool.query(
+      `INSERT INTO daycare_children (id, owner_id, enrollment_no, child_name, dob, branch_id, parent_name, parent_phone, emergency_contact, medical_notes, scheduled_in_time, scheduled_out_time, billing_type, hourly_rate, monthly_fee, billing_month, due_date, total_billed, paid_amount, status, academic_year)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'2026-27')
+       ON CONFLICT (id, academic_year) DO NOTHING`,
+      [
+        dc05.id,
+        dc05.ownerId,
+        dc05.enrollmentNo,
+        dc05.childName,
+        dc05.dob,
+        dc05.branchId,
+        dc05.parentName,
+        dc05.parentPhone,
+        dc05.emergencyContact,
+        dc05.medicalNotes,
+        dc05.scheduledInTime,
+        dc05.scheduledOutTime,
+        dc05.billingType,
+        dc05.hourlyRate ?? 0,
+        dc05.monthlyFee ?? 0,
+        dc05.billingMonth,
+        dc05.dueDate,
+        dc05.totalBilled,
+        dc05.paidAmount,
+        dc05.status,
+      ],
+    );
+    for (const dca of SEED_DAYCARE_ATTENDANCE.filter((a) => a.childId === 'dc-05')) {
+      await pool.query(
+        `INSERT INTO daycare_attendance_logs (id, owner_id, child_id, branch_id, date, status, in_time, out_time, duration_hours, hourly_fee, notes, marked_by, academic_year)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'2026-27')
+         ON CONFLICT (child_id, date, academic_year) DO NOTHING`,
+        [
+          dca.id,
+          dca.ownerId,
+          dca.childId,
+          dca.branchId,
+          dca.date,
+          dca.status,
+          dca.inTime,
+          dca.outTime,
+          dca.durationHours,
+          dca.hourlyFee,
+          dca.notes,
+          dca.markedBy,
         ],
       );
     }

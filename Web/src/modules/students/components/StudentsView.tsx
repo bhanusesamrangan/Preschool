@@ -1,21 +1,26 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
   ArrowLeft,
+  Baby,
   BadgeCheck,
   Building2,
   CalendarDays,
   Camera,
   CheckCircle2,
   Download,
+  Eye,
   FileSpreadsheet,
+  GraduationCap,
   HeartPulse,
   Mail,
   MapPin,
   Pencil,
   Phone,
   Plus,
+  QrCode,
   ReceiptIndianRupee,
   RefreshCw,
   Search,
@@ -25,7 +30,8 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { apiDownloadBlob } from '../../../shared/api/client';
+import { apiDownloadBlob, resolveStorageUrl } from '../../../shared/api/client';
+import { readCompressedImageDataUrl } from '../../../shared/utils/media';
 import {
   BulkStudentDryRunResponse,
   BulkStudentDryRunRowInput,
@@ -53,6 +59,7 @@ import {
   joinFullName,
   resolveStudentFeeSnapshot,
   splitFullName,
+  splitTermAmount,
 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
@@ -70,6 +77,7 @@ import {
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
 import { StudentFeeModifyModal } from '../../../shared/components/StudentFeeModifyModal';
+import { StudentDocumentsPanel } from './StudentDocumentsPanel';
 
 function normalizeExcelDate(val: unknown, fallback = ''): string {
   if (typeof val === 'number' && Number.isFinite(val) && val > 20000 && val < 90000) {
@@ -106,6 +114,8 @@ export const StudentsView: React.FC<{
   onOpenBulkDryRun?: () => void;
   onAddStudent?: () => void;
   onCloseSubView?: () => void;
+  onShiftToDaycare?: (studentId: string) => void;
+  onViewDaycareChild?: (daycareChildId: string) => void;
 }> = ({
   selectedDetailId,
   selectedProfileTab,
@@ -114,6 +124,8 @@ export const StudentsView: React.FC<{
   onOpenBulkDryRun,
   onAddStudent,
   onCloseSubView,
+  onShiftToDaycare,
+  onViewDaycareChild,
 }) => {
   const {
     role,
@@ -122,9 +134,12 @@ export const StudentsView: React.FC<{
     branchHeadBranchId,
     teacherScope,
     academicSessions,
+    viewingSession,
+    globalActiveSession,
     branches,
     divisions,
     students,
+    daycareChildren,
     attendance,
     feeHeads,
     feeStructures,
@@ -135,6 +150,9 @@ export const StudentsView: React.FC<{
     updateStudent,
     updateStudentFee,
     fetchStudentFeeDetails,
+    updateStudentPhoto,
+    promoteStudent,
+    fetchPromotableStudents,
     deleteStudent,
   } = useERP();
 
@@ -142,6 +160,15 @@ export const StudentsView: React.FC<{
     () => feeHeads.filter((h) => h.isActive),
     [feeHeads],
   );
+
+  const hasPreviousSession = useMemo(() => {
+    const activeName = (viewingSession || globalActiveSession || '').trim().toLowerCase();
+    const curObj = academicSessions.find(
+      (s) => s.name.trim().toLowerCase() === activeName,
+    );
+    if (!curObj) return false;
+    return academicSessions.some((s) => s.startDate < curObj.startDate);
+  }, [academicSessions, viewingSession, globalActiveSession]);
 
   const findMappedStructure = (branchId: string, className: string, preferredId?: string | null) => {
     if (preferredId) {
@@ -156,9 +183,20 @@ export const StudentsView: React.FC<{
       ) || null
     );
   };
+  const isParentView = role === 'parent';
   const canEditStudent = isSuperOrAdminRole(role) || role === 'branch_head';
   const canDeleteStudent = isSuperOrAdminRole(role) || role === 'branch_head';
   const canBulkUpload = isSuperOrAdminRole(role) || role === 'branch_head';
+  const canUploadStudentPhoto = isParentView || canEditStudent;
+  const canUploadStudentDocs = isParentView || canEditStudent;
+  const canDeleteStudentDocs = isParentView || canEditStudent;
+  const photoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const canManageDaycare =
+    (isSuperOrAdminRole(role) && branches.some((b) => b.daycareAvailable)) ||
+    (role === 'branch_head' &&
+      Boolean(branches.find((b) => b.id === branchHeadBranchId)?.daycareAvailable));
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<string>('ALL');
   const [divFilter, setDivFilter] = useState<string>('ALL');
@@ -183,6 +221,42 @@ export const StudentsView: React.FC<{
     () => (activeStudentId ? students.find((s) => s.id === activeStudentId) || null : null),
     [students, activeStudentId],
   );
+  const [idCardQrUrl, setIdCardQrUrl] = useState<string>('');
+  const idCardPublicProfileUrl = useMemo(() => {
+    if (!selectedStudent) return '';
+    const encodedId = encodeURIComponent(selectedStudent.id);
+    if (typeof window === 'undefined') {
+      return `#/p/${encodedId}`;
+    }
+    const basePath = window.location.pathname === '/' ? '' : window.location.pathname;
+    return `${window.location.origin}${basePath}#/p/${encodedId}`;
+  }, [selectedStudent]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!idCardPublicProfileUrl) {
+      setIdCardQrUrl('');
+      return;
+    }
+    QRCode.toDataURL(idCardPublicProfileUrl, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'L',
+      color: {
+        dark: '#000000',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url) => {
+        if (!cancelled) setIdCardQrUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setIdCardQrUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [idCardPublicProfileUrl]);
 
   useEffect(() => {
     if (!onSelectProfileTab) {
@@ -194,6 +268,8 @@ export const StudentsView: React.FC<{
     setEditError(null);
     setModifyFeeModalOpen(false);
     setFeeEditError(null);
+    setPromoteModalOpen(false);
+    setPromoteError(null);
   }, [activeStudentId, onSelectProfileTab]);
 
   const [feeRefreshing, setFeeRefreshing] = useState(false);
@@ -266,6 +342,7 @@ export const StudentsView: React.FC<{
   const [eParentRelation, setEParentRelation] = useState<'Father' | 'Mother' | 'Guardian'>('Father');
   const [eParentPhone, setEParentPhone] = useState('');
   const [eParentEmail, setEParentEmail] = useState('');
+  const [eParentOccupation, setEParentOccupation] = useState('');
   const [eAddress, setEAddress] = useState('');
   const [eShowSecondParent, setEShowSecondParent] = useState(false);
   const [eSecondParentName, setESecondParentName] = useState('');
@@ -274,6 +351,7 @@ export const StudentsView: React.FC<{
   >('Mother');
   const [eSecondParentPhone, setESecondParentPhone] = useState('');
   const [eSecondParentEmail, setESecondParentEmail] = useState('');
+  const [eSecondParentOccupation, setESecondParentOccupation] = useState('');
   const [eAnnualFee, setEAnnualFee] = useState('0');
   const [eDiscount, setEDiscount] = useState('0');
   const [eDueDate, setEDueDate] = useState(DEFAULT_ANNUAL_DUE_DATE);
@@ -283,6 +361,111 @@ export const StudentsView: React.FC<{
   const [mHeadDiscounts, setMHeadDiscounts] = useState<Record<string, FeeHeadDiscount>>({});
   const [savingFeeEdit, setSavingFeeEdit] = useState(false);
   const [feeEditError, setFeeEditError] = useState<string | null>(null);
+
+  // Promote to Next Class state
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
+  const [promoteTargetOverride, setPromoteTargetOverride] = useState<Student | null>(null);
+  const [prevPromoteModalOpen, setPrevPromoteModalOpen] = useState(false);
+  const [prevPromotableStudents, setPrevPromotableStudents] = useState<Student[]>([]);
+  const [prevPromotableLoading, setPrevPromotableLoading] = useState(false);
+  const [prevPromoteSearch, setPrevPromoteSearch] = useState('');
+  const [pAcademicYear, setPAcademicYear] = useState('');
+  const [pBranchId, setPBranchId] = useState('');
+  const [pClassName, setPClassName] = useState('');
+  const [pDivisionName, setPDivisionName] = useState('');
+  const [pRemarks, setPRemarks] = useState('');
+  const [promoting, setPromoting] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+
+  const getPromotionEligibility = (stu: Student) => {
+    const branchObj = branches.find((b) => b.id === stu.branchId);
+    const curSession = stu.academicYear?.trim() || branchObj?.academicYear || '2026-27';
+    const curSessionObj = academicSessions.find(
+      (s) => s.name.trim().toLowerCase() === curSession.toLowerCase(),
+    );
+    const parseStartYear = (name: string): number => {
+      const m = /^(\d{4})/.exec(name.trim());
+      return m ? Number(m[1]) : 0;
+    };
+    const curStartYear = parseStartYear(curSession);
+    const forwardSessions = academicSessions
+      .filter((s) => {
+        if (s.name.trim().toLowerCase() === curSession.toLowerCase()) return false;
+        if (curSessionObj?.startDate && s.startDate) {
+          return s.startDate > curSessionObj.startDate;
+        }
+        const yr = parseStartYear(s.name);
+        return yr > 0 && curStartYear > 0
+          ? yr > curStartYear
+          : s.name.localeCompare(curSession) > 0;
+      })
+      .sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+    const branchCreatedClasses = getDistinctClasses(divisions, stu.branchId);
+    const branchClassSet = new Set(branchCreatedClasses.map((c) => c.trim().toLowerCase()));
+    const allClassesCreated = CLASS_NAMES.every((cls) =>
+      branchClassSet.has(cls.toLowerCase()),
+    );
+    const curIdx = branchCreatedClasses.findIndex(
+      (c) => c.trim().toLowerCase() === stu.className.trim().toLowerCase(),
+    );
+    const nextClasses = curIdx >= 0 ? branchCreatedClasses.slice(curIdx + 1) : [];
+
+    const alreadyPromoted = Boolean(stu.promotedToSession?.trim());
+
+    return {
+      curSession,
+      forwardSessions,
+      branchCreatedClasses,
+      allClassesCreated,
+      nextClasses,
+      alreadyPromoted,
+      canPromote:
+        !alreadyPromoted &&
+        forwardSessions.length > 0 &&
+        allClassesCreated &&
+        nextClasses.length > 0,
+    };
+  };
+
+  const openPromoteModal = (stu: Student, overrideTarget = false) => {
+    setPromoteError(null);
+    const eligibility = getPromotionEligibility(stu);
+    if (!eligibility.canPromote) return;
+
+    setPromoteTargetOverride(overrideTarget ? stu : null);
+    const firstForward = eligibility.forwardSessions[0];
+    setPAcademicYear(firstForward?.name || '');
+
+    const targetBranch = stu.branchId;
+    setPBranchId(targetBranch);
+
+    const suggestedClass = eligibility.nextClasses[0] || '';
+    setPClassName(suggestedClass);
+    const targetDivs = divisions
+      .filter((d) => d.branchId === targetBranch && d.className === suggestedClass)
+      .map((d) => (d.divisionName || '').trim())
+      .filter((d) => d && d.toLowerCase() !== 'no division');
+    setPDivisionName(
+      targetDivs.includes(stu.divisionName) ? stu.divisionName : targetDivs[0] || '',
+    );
+    setPRemarks('Promoted to next class');
+    setPromoteModalOpen(true);
+  };
+
+  const openPrevSessionPromoteModal = async () => {
+    setPrevPromoteSearch('');
+    setPrevPromoteModalOpen(true);
+    setPrevPromotableLoading(true);
+    try {
+      const list = await fetchPromotableStudents();
+      setPrevPromotableStudents(list);
+    } catch {
+      setPrevPromotableStudents([]);
+    } finally {
+      setPrevPromotableLoading(false);
+    }
+  };
 
   const buildEffectiveStudentHeadAmounts = (
     stu: Student,
@@ -379,6 +562,7 @@ export const StudentsView: React.FC<{
     setEParentRelation(primaryRel);
     setEParentPhone(stu.parentPhone);
     setEParentEmail(stu.parentEmail || '');
+    setEParentOccupation(stu.parentOccupation || '');
     setEAddress(stu.address || '');
     setEShowSecondParent(hasSecond);
     setESecondParentName(stu.secondaryParentName || '');
@@ -388,6 +572,7 @@ export const StudentsView: React.FC<{
     );
     setESecondParentPhone(stu.secondaryParentPhone || '');
     setESecondParentEmail(stu.secondaryParentEmail || '');
+    setESecondParentOccupation(stu.secondaryParentOccupation || '');
     setEFollowStructure(isLinkedToStructure);
     setEAnnualFee(String(isLinkedToStructure ? fsTotal : (stu.annualFee ?? 0)));
     setEDiscount(String(stu.discountAmount ?? 0));
@@ -449,6 +634,7 @@ export const StudentsView: React.FC<{
     const secName = eShowSecondParent ? eSecondParentName.trim() : '';
     const secPhone = eShowSecondParent ? eSecondParentPhone.trim() : '';
     const secEmail = eShowSecondParent ? eSecondParentEmail.trim() : '';
+    const secOccupation = eShowSecondParent ? eSecondParentOccupation.trim() : '';
 
     setSavingEdit(true);
     try {
@@ -463,10 +649,13 @@ export const StudentsView: React.FC<{
         parentRelation: eParentRelation,
         parentPhone: eParentPhone.trim(),
         parentEmail: eParentEmail.trim(),
+        parentOccupation: eParentOccupation.trim(),
         secondaryParentName: secName,
-        secondaryParentRelation: secName || secPhone || secEmail ? eSecondParentRelation : '',
+        secondaryParentRelation:
+          secName || secPhone || secEmail || secOccupation ? eSecondParentRelation : '',
         secondaryParentPhone: secPhone,
         secondaryParentEmail: secEmail,
+        secondaryParentOccupation: secOccupation,
         address: eAddress.trim() || 'Pune',
         bloodGroup: eBlood.trim() || 'O+',
         medicalNotes: eMedical.trim() || 'No known allergies.',
@@ -1325,6 +1514,7 @@ export const StudentsView: React.FC<{
       activeFeeHeads,
       academicSessions,
       branches,
+      transactions,
     );
     const {
       mappedStructure,
@@ -1336,18 +1526,27 @@ export const StudentsView: React.FC<{
       effectiveDueDate,
       isAnnualDueWholeYear,
     } = feeSnapshot;
+    const academicSessionYear =
+      selectedStudent.academicYear?.trim() || branchObj?.academicYear || '2026-27';
     const studentTransactions = transactions
       .filter((t) => t.studentId === selectedStudent.id)
       .sort((a, b) => b.date.localeCompare(a.date));
     const activeStudentTransactions = studentTransactions.filter(
-      (t) => t.status !== 'Cancelled',
+      (t) =>
+        t.status !== 'Cancelled' &&
+        (!t.academicYear ||
+          t.academicYear.trim().toLowerCase() === academicSessionYear.toLowerCase()),
     );
     const studentAttendance = attendance
-      .filter((a) => a.studentId === selectedStudent.id)
+      .filter(
+        (a) =>
+          a.studentId === selectedStudent.id &&
+          (!a.academicYear ||
+            a.academicYear.trim().toLowerCase() === academicSessionYear.toLowerCase()),
+      )
       .sort((a, b) => b.date.localeCompare(a.date));
     const presentCount = studentAttendance.filter((a) => a.status !== 'Absent').length;
     const absentCount = studentAttendance.filter((a) => a.status === 'Absent').length;
-    const academicSessionYear = branchObj?.academicYear || '2026-27';
 
     const mappedStructureTotal = mappedStructure
       ? getStructureTotal(mappedStructure, activeFeeHeads)
@@ -1433,7 +1632,7 @@ export const StudentsView: React.FC<{
 
     const renderIdCardCareDetails = (compact = false) => (
       <div
-        className={`divide-y divide-slate-200 ${
+        className={`divide-y divide-slate-300/75 ${
           compact ? 'text-[10.5px]' : 'text-[11px]'
         }`}
       >
@@ -1441,44 +1640,44 @@ export const StudentsView: React.FC<{
           <span
             className={`${
               compact ? 'w-5 h-5 mt-0.5' : 'w-5.5 h-5.5 mt-0.5'
-            } rounded-md bg-[#ECFDF5] text-[#047857] flex items-center justify-center shrink-0`}
+            } rounded-md bg-[#D1FAE5] text-[#065F46] flex items-center justify-center shrink-0`}
           >
             <Phone className="w-3 h-3" />
           </span>
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-center justify-between gap-2">
               <p
-                className={`font-bold text-slate-900 truncate ${
+                className={`font-bold text-slate-950 truncate ${
                   compact ? 'text-[11px]' : 'text-[11.5px]'
                 }`}
               >
                 {selectedStudent.parentName}
                 {selectedStudent.parentRelation ? (
-                  <span className="font-medium text-slate-500 text-[10px]">
+                  <span className="font-semibold text-slate-700 text-[10px]">
                     {' '}
                     ({selectedStudent.parentRelation})
                   </span>
                 ) : null}
               </p>
-              <span className="font-bold text-[#047857] tabular-nums shrink-0">
+              <span className="font-bold text-[#065F46] tabular-nums shrink-0">
                 {selectedStudent.parentPhone}
               </span>
             </div>
             {secondaryContactMatches && (
               <div className="flex items-center justify-between gap-2">
-                <p className="font-semibold text-slate-700 truncate text-[10.5px]">
+                <p className="font-semibold text-slate-900 truncate text-[10.5px]">
                   {selectedStudent.secondaryParentName?.trim()
                     ? selectedStudent.secondaryParentName
                     : 'Alternate Contact'}
                   {selectedStudent.secondaryParentName?.trim() &&
                   selectedStudent.secondaryParentRelation ? (
-                    <span className="font-normal text-slate-500 text-[9.5px]">
+                    <span className="font-medium text-slate-700 text-[9.5px]">
                       {' '}
                       ({selectedStudent.secondaryParentRelation})
                     </span>
                   ) : null}
                 </p>
-                <span className="font-bold text-[#047857] tabular-nums shrink-0 text-[10.5px]">
+                <span className="font-bold text-[#065F46] tabular-nums shrink-0 text-[10.5px]">
                   {selectedStudent.secondaryParentPhone}
                 </span>
               </div>
@@ -1494,18 +1693,18 @@ export const StudentsView: React.FC<{
           <span
             className={`${
               compact ? 'w-5 h-5 mt-0.5' : 'w-5.5 h-5.5 mt-0.5'
-            } rounded-md bg-[#FEF3C7] text-[#B45309] flex items-center justify-center shrink-0`}
+            } rounded-md bg-[#FDE68A] text-[#92400E] flex items-center justify-center shrink-0`}
           >
             <HeartPulse className="w-3 h-3" />
           </span>
           <div className="min-w-0 flex-1">
-            <span className="text-[9.5px] font-semibold text-[#B45309] block leading-none">
+            <span className="text-[9.5px] font-bold text-[#92400E] block leading-none">
               Care / Allergy
             </span>
             <p
               className={`${
                 compact ? 'text-[10.5px] line-clamp-1' : 'text-[11px] line-clamp-2'
-              } font-medium text-slate-800 leading-snug mt-0.5`}
+              } font-semibold text-slate-950 leading-snug mt-0.5`}
             >
               {selectedStudent.medicalNotes || 'No known allergies.'}
             </p>
@@ -1516,18 +1715,38 @@ export const StudentsView: React.FC<{
           <span
             className={`${
               compact ? 'w-5 h-5 mt-0.5' : 'w-5.5 h-5.5 mt-0.5'
-            } rounded-md bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0`}
+            } rounded-md bg-[#DBEAFE] text-[#1E40AF] flex items-center justify-center shrink-0`}
           >
             <MapPin className="w-3 h-3" />
           </span>
           <p
             className={`${
               compact ? 'text-[10.5px] line-clamp-1' : 'text-[11px] line-clamp-2'
-            } font-medium text-slate-700 leading-snug`}
+            } font-semibold text-slate-900 leading-snug`}
           >
             {selectedStudent.address || '—'}
           </p>
         </div>
+      </div>
+    );
+
+    const renderIdCardQrTile = (sizePx: number) => (
+      <div className="shrink-0 rounded-lg bg-white p-0.5 shadow-xs">
+        {idCardQrUrl ? (
+          <img
+            src={idCardQrUrl}
+            alt={`QR code for ${selectedStudent.name}`}
+            className="block rounded"
+            style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
+          />
+        ) : (
+          <div
+            className="rounded bg-white flex items-center justify-center text-slate-800"
+            style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
+          >
+            <QrCode className="w-5 h-5" />
+          </div>
+        )}
       </div>
     );
 
@@ -1538,6 +1757,46 @@ export const StudentsView: React.FC<{
           ? 'Fee Section'
           : 'Student Profile';
 
+    const existingDaycareChild =
+      daycareChildren.find(
+        (dc) =>
+          dc.studentId === selectedStudent.id ||
+          (dc.childName.trim().toLowerCase() === selectedStudent.name.trim().toLowerCase() &&
+            dc.parentPhone.replace(/\D/g, '') === selectedStudent.parentPhone.replace(/\D/g, '')),
+      ) || null;
+
+    const handleStudentPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file || uploadingPhoto) return;
+      setPhotoError(null);
+      setUploadingPhoto(true);
+      try {
+        const dataUrl = await readCompressedImageDataUrl(file, 640);
+        await updateStudentPhoto(selectedStudent.id, dataUrl);
+      } catch (err) {
+        setPhotoError(err instanceof Error ? err.message : 'Unable to upload student photo.');
+      } finally {
+        setUploadingPhoto(false);
+        if (photoFileInputRef.current) {
+          photoFileInputRef.current.value = '';
+        }
+      }
+    };
+
+    const handleRemoveStudentPhoto = async () => {
+      if (uploadingPhoto) return;
+      if (!window.confirm(`Remove photo for ${selectedStudent.name}?`)) return;
+      setPhotoError(null);
+      setUploadingPhoto(true);
+      try {
+        await updateStudentPhoto(selectedStudent.id, null);
+      } catch (err) {
+        setPhotoError(err instanceof Error ? err.message : 'Unable to remove student photo.');
+      } finally {
+        setUploadingPhoto(false);
+      }
+    };
+
     return (
       <div className="space-y-4">
         <div className="no-print">
@@ -1546,46 +1805,7 @@ export const StudentsView: React.FC<{
             title={selectedStudent.name}
             subtitle={`${selectedStudent.admissionNo} · ${getBranchName(selectedStudent.branchId)} · ${selectedStudent.className}${selectedStudent.divisionName ? ` · ${selectedStudent.divisionName}` : ''}`}
             actions={
-              <div className="flex flex-wrap items-center gap-2">
-                {canEditStudent && (
-                  <button
-                    type="button"
-                    onClick={() => openEditProfile(selectedStudent)}
-                    className={secondaryButtonClassName}
-                  >
-                    <Pencil className="w-4 h-4 text-[#6D28D9]" />
-                    <span>Edit Profile</span>
-                  </button>
-                )}
-                {profileTab !== 'id-card' && (
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadPdf(currentPdfSuffix)}
-                    className={primaryButtonClassName}
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>{currentPdfLabel}</span>
-                  </button>
-                )}
-                {canDeleteStudent && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (
-                        window.confirm(
-                          `Remove student "${selectedStudent.name}" (${selectedStudent.admissionNo})?`,
-                        )
-                      ) {
-                        await deleteStudent(selectedStudent.id);
-                        closeSubView();
-                      }
-                    }}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Delete Student</span>
-                  </button>
-                )}
+              !isParentView ? (
                 <button
                   type="button"
                   onClick={closeSubView}
@@ -1594,7 +1814,7 @@ export const StudentsView: React.FC<{
                   <ArrowLeft className="w-4 h-4 text-slate-600" />
                   <span>Back to Students</span>
                 </button>
-              </div>
+              ) : undefined
             }
           />
 
@@ -1612,26 +1832,123 @@ export const StudentsView: React.FC<{
                 icon: BadgeCheck,
                 activeTone: 'lavender',
               },
-              {
-                key: 'fees',
-                label: 'Fee Section',
-                icon: ReceiptIndianRupee,
-                count: studentTransactions.length,
-                activeTone: 'emerald',
-              },
+              ...(!isParentView
+                ? [
+                    {
+                      key: 'fees' as const,
+                      label: 'Fee Section',
+                      icon: ReceiptIndianRupee,
+                      count: studentTransactions.length,
+                      activeTone: 'emerald' as const,
+                    },
+                  ]
+                : []),
             ]}
             activeKey={profileTab}
             onChange={handleProfileTabChange}
             className="mb-1"
           />
+
+          {profileTab !== 'id-card' && (
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              {!isParentView &&
+                profileTab === 'profile' &&
+                canManageDaycare &&
+                existingDaycareChild &&
+                onViewDaycareChild && (
+                <button
+                  type="button"
+                  onClick={() => onViewDaycareChild(existingDaycareChild.id)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-semibold text-[#047857] hover:bg-[#D1FAE5] inline-flex items-center gap-1.5 shadow-2xs"
+                >
+                  <Baby className="w-4 h-4 text-[#047857]" />
+                  <span>In Daycare · View</span>
+                </button>
+              )}
+              {!isParentView &&
+                profileTab === 'profile' &&
+                canManageDaycare &&
+                !existingDaycareChild &&
+                onShiftToDaycare && (
+                <button
+                  type="button"
+                  onClick={() => onShiftToDaycare(selectedStudent.id)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#A7F3D0] bg-gradient-to-r from-[#ECFDF5] to-[#F0FDF9] text-xs font-semibold text-[#047857] hover:from-[#D1FAE5] hover:to-[#ECFDF5] inline-flex items-center gap-1.5 shadow-2xs"
+                >
+                  <Baby className="w-4 h-4 text-[#047857]" />
+                  <span>Shift to Daycare</span>
+                </button>
+              )}
+              {!isParentView &&
+                profileTab === 'profile' &&
+                canEditStudent &&
+                selectedStudent.promotedToSession?.trim() && (
+                <span className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-semibold text-[#047857] inline-flex items-center gap-1.5">
+                  <GraduationCap className="w-4 h-4 text-[#059669]" />
+                  <span>Promoted → {selectedStudent.promotedToSession}</span>
+                </span>
+              )}
+              {!isParentView &&
+                profileTab === 'profile' &&
+                canEditStudent &&
+                getPromotionEligibility(selectedStudent).canPromote && (
+                <button
+                  type="button"
+                  onClick={() => openPromoteModal(selectedStudent)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#BFDBFE] bg-gradient-to-r from-[#EFF6FF] to-[#F5F3FF] text-xs font-semibold text-[#1D4ED8] hover:from-[#DBEAFE] hover:to-[#EDE9FE] inline-flex items-center gap-1.5 shadow-2xs"
+                >
+                  <GraduationCap className="w-4 h-4 text-[#2563EB]" />
+                  <span>Promote to Next Class</span>
+                </button>
+              )}
+              {!isParentView && profileTab === 'profile' && canEditStudent && (
+                <button
+                  type="button"
+                  onClick={() => openEditProfile(selectedStudent)}
+                  className={secondaryButtonClassName}
+                >
+                  <Pencil className="w-4 h-4 text-[#6D28D9]" />
+                  <span>Edit Profile</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDownloadPdf(currentPdfSuffix)}
+                className={primaryButtonClassName}
+              >
+                <Download className="w-4 h-4" />
+                <span>{currentPdfLabel}</span>
+              </button>
+              {!isParentView && profileTab === 'profile' && canDeleteStudent && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        `Remove student "${selectedStudent.name}" (${selectedStudent.admissionNo})?`,
+                      )
+                    ) {
+                      await deleteStudent(selectedStudent.id);
+                      closeSubView();
+                    }
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Student</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ============================================================ */}
         {/* TAB 1: CREATIVE EDITORIAL STUDENT PROFILE SHEET (PDF-READY)  */}
         {/* ============================================================ */}
         {profileTab === 'profile' && (
-          <div className="pb-2 print:overflow-visible print:pb-0">
-            <div className="printable-document a4-sheet w-full max-w-[794px] sm:min-h-[1040px] mx-auto rounded-2xl border border-[#DDD6FE] bg-white shadow-[0_18px_46px_-18px_rgba(30,27,75,0.16)] overflow-hidden flex flex-col">
+          <div className="pb-2 grid grid-cols-1 xl:grid-cols-12 gap-5 items-start print:block print:overflow-visible print:pb-0">
+            <div className="xl:col-span-8 min-w-0">
+              <div className="printable-document a4-sheet w-full max-w-[794px] sm:min-h-[1040px] mx-auto rounded-2xl border border-[#DDD6FE] bg-white shadow-[0_18px_46px_-18px_rgba(30,27,75,0.16)] overflow-hidden flex flex-col">
               <div className="h-[5px] w-full pastel-ribbon shrink-0" />
 
               {/* Top School Details Header (School Info Only) */}
@@ -1675,19 +1992,71 @@ export const StudentsView: React.FC<{
                   {/* Section 1: Photo + Student-Only Details */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 print:grid-cols-12 gap-4 sm:gap-5 print:gap-5 items-start print-avoid-break">
                     {/* Student Photo Column */}
-                    <div className="sm:col-span-3 print:col-span-3 flex flex-col items-center">
-                      <div className="w-28 sm:w-36 print:w-36 aspect-[4/5] rounded-2xl border-2 border-dashed border-[#C4B5FD] bg-gradient-to-b from-[#FAF8FF] to-[#FFF5F7] p-2.5 flex flex-col items-center justify-center text-center relative shadow-xs">
-                        <span className="absolute top-2 right-2 sm:top-2.5 sm:right-2.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-[#DDD6FE] text-[#6D28D9]">
-                          {getInitials(selectedStudent.name)}
-                        </span>
-                        <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white border border-[#DDD6FE] text-[#7C3AED] flex items-center justify-center mb-1.5 sm:mb-2 shadow-2xs">
-                          <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
+                    <div className="sm:col-span-3 print:col-span-3 flex flex-col items-center gap-2">
+                      <input
+                        ref={photoFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleStudentPhotoFileChange}
+                        className="hidden"
+                      />
+                      {selectedStudent.photoUrl ? (
+                        <div className="w-28 sm:w-36 print:w-36 aspect-[4/5] rounded-2xl border-2 border-[#DDD6FE] bg-white overflow-hidden relative shadow-xs">
+                          <img
+                            src={resolveStorageUrl(selectedStudent.photoUrl)}
+                            alt={selectedStudent.name}
+                            className="w-full h-full object-cover"
+                          />
                         </div>
-                        <p className="text-[11px] sm:text-xs font-bold text-slate-800">Student Photo</p>
-                        <p className="text-[9.5px] sm:text-[10px] font-medium text-slate-500 mt-0.5">
-                          Placeholder (35 × 45 mm)
+                      ) : (
+                        <div className="w-28 sm:w-36 print:w-36 aspect-[4/5] rounded-2xl border-2 border-dashed border-[#C4B5FD] bg-gradient-to-b from-[#FAF8FF] to-[#FFF5F7] p-2.5 flex flex-col items-center justify-center text-center relative shadow-xs">
+                          <span className="absolute top-2 right-2 sm:top-2.5 sm:right-2.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-[#DDD6FE] text-[#6D28D9]">
+                            {getInitials(selectedStudent.name)}
+                          </span>
+                          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white border border-[#DDD6FE] text-[#7C3AED] flex items-center justify-center mb-1.5 sm:mb-2 shadow-2xs">
+                            <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
+                          </div>
+                          <p className="text-[11px] sm:text-xs font-bold text-slate-800">Student Photo</p>
+                          <p className="text-[9.5px] sm:text-[10px] font-medium text-slate-500 mt-0.5">
+                            Placeholder (35 × 45 mm)
+                          </p>
+                        </div>
+                      )}
+                      {canUploadStudentPhoto && (
+                        <div className="no-print flex flex-wrap items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={uploadingPhoto}
+                            onClick={() => photoFileInputRef.current?.click()}
+                            className="px-2.5 py-1 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] text-[11px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE] inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Camera className="w-3 h-3" />
+                            <span>
+                              {uploadingPhoto
+                                ? 'Saving...'
+                                : selectedStudent.photoUrl
+                                  ? 'Change Photo'
+                                  : 'Upload Photo'}
+                            </span>
+                          </button>
+                          {selectedStudent.photoUrl && (
+                            <button
+                              type="button"
+                              disabled={uploadingPhoto}
+                              onClick={handleRemoveStudentPhoto}
+                              aria-label="Remove student photo"
+                              className="px-2 py-1 rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[11px] font-semibold text-[#BE123C] hover:bg-[#FFE4E8] disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {photoError && (
+                        <p className="no-print text-[10.5px] text-[#BE123C] text-center font-medium">
+                          {photoError}
                         </p>
-                      </div>
+                      )}
                     </div>
 
                     {/* Student Bio, Academic & Health Details */}
@@ -1704,6 +2073,13 @@ export const StudentsView: React.FC<{
                             Admission No:{' '}
                             <strong className="text-[#BE123C]">{selectedStudent.admissionNo}</strong>
                           </p>
+                          {selectedStudent.promotionHistory &&
+                            selectedStudent.promotionHistory.length > 0 && (
+                              <p className="text-[11px] font-medium text-[#1D4ED8] mt-0.5">
+                                Promoted from {selectedStudent.promotionHistory[0].fromClass} (AY{' '}
+                                {selectedStudent.promotionHistory[0].fromAcademicYear})
+                              </p>
+                            )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <span className="inline-flex items-center rounded-full border border-[#DDD6FE] bg-white px-3 py-1 text-xs font-bold text-slate-900">
@@ -1825,6 +2201,7 @@ export const StudentsView: React.FC<{
                             <p className="text-[11px] font-semibold text-[#1D4ED8]">
                               Primary Guardian
                               {selectedStudent.parentRelation ? ` · ${selectedStudent.parentRelation}` : ''}
+                              {selectedStudent.parentOccupation ? ` · ${selectedStudent.parentOccupation}` : ''}
                             </p>
                           </div>
                           <StatusLabel label="Primary Contact" tone="emerald" />
@@ -1857,6 +2234,9 @@ export const StudentsView: React.FC<{
                                 Secondary Guardian
                                 {selectedStudent.secondaryParentRelation
                                   ? ` · ${selectedStudent.secondaryParentRelation}`
+                                  : ''}
+                                {selectedStudent.secondaryParentOccupation
+                                  ? ` · ${selectedStudent.secondaryParentOccupation}`
                                   : ''}
                               </p>
                             </div>
@@ -1914,6 +2294,16 @@ export const StudentsView: React.FC<{
                 </div>
               </div>
             </div>
+            </div>
+            <div className="xl:col-span-4 no-print">
+              <StudentDocumentsPanel
+                layout="vertical"
+                studentId={selectedStudent.id}
+                studentName={selectedStudent.name}
+                canUpload={canUploadStudentDocs}
+                canDelete={canDeleteStudentDocs}
+              />
+            </div>
           </div>
         )}
 
@@ -1967,6 +2357,18 @@ export const StudentsView: React.FC<{
                     Horizontal
                   </button>
                 </div>
+
+                {!isParentView && (
+                  <a
+                    href={idCardPublicProfileUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={secondaryButtonClassName}
+                  >
+                    <QrCode className="w-4 h-4 text-[#6D28D9]" />
+                    <span>Preview Scanned Profile</span>
+                  </a>
+                )}
 
                 <button
                   type="button"
@@ -2028,26 +2430,36 @@ export const StudentsView: React.FC<{
                   />
 
                   {/* Clean Logo-Only Header (Transparent Logo, Pure White Doodle Surface) */}
-                  <div className="px-5 py-3.5 text-center shrink-0">
+                  <div className="px-5 py-3 text-center shrink-0">
                     <img
                       src="/logo-transparent.png"
                       alt="Sanskar Pre-school and Daycare"
-                      className="h-[52px] w-auto object-contain mx-auto"
+                      className="h-[50px] w-auto object-contain mx-auto"
                     />
                   </div>
 
                   {/* Curved Berry-to-Violet Student Identity Hero */}
                   <div className="relative bg-gradient-to-br from-[#881337] via-[#BE123C] to-[#6D28D9] text-white px-5 pt-3.5 pb-6 flex items-center gap-3.5 shrink-0">
-                    <div className="w-[80px] h-[98px] shrink-0 rounded-xl border-2 border-white ring-2 ring-[#FCD34D] bg-white shadow-md overflow-hidden flex flex-col items-center justify-center text-center px-1.5 relative z-10">
-                      <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] flex items-center justify-center mb-1">
-                        <Camera className="w-3.5 h-3.5" />
-                      </div>
-                      <span className="text-[10px] font-bold text-slate-800 leading-tight">
-                        Student Photo
-                      </span>
-                      <span className="text-[9px] font-medium text-slate-500 mt-0.5">
-                        {getInitials(selectedStudent.name)}
-                      </span>
+                    <div className="w-[80px] h-[98px] shrink-0 rounded-xl border-2 border-white ring-2 ring-[#FCD34D] bg-white shadow-md overflow-hidden flex flex-col items-center justify-center text-center relative z-10">
+                      {selectedStudent.photoUrl ? (
+                        <img
+                          src={resolveStorageUrl(selectedStudent.photoUrl)}
+                          alt={selectedStudent.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="px-1.5 flex flex-col items-center justify-center">
+                          <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] flex items-center justify-center mb-1">
+                            <Camera className="w-3.5 h-3.5" />
+                          </div>
+                          <span className="text-[10px] font-bold text-slate-800 leading-tight">
+                            Student Photo
+                          </span>
+                          <span className="text-[9px] font-medium text-slate-500 mt-0.5">
+                            {getInitials(selectedStudent.name)}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-1.5 relative z-10">
@@ -2084,30 +2496,30 @@ export const StudentsView: React.FC<{
                   </div>
 
                   {/* Pure White Kids-Doodle Open Details Body */}
-                  <div className="flex-1 px-5 pt-2 pb-3.5 flex flex-col justify-between gap-2 min-h-0">
+                  <div className="flex-1 px-5 pt-2 pb-2.5 flex flex-col justify-between gap-1.5 min-h-0">
                     {/* Borderless Rule-Divided Bio Strip */}
-                    <div className="grid grid-cols-3 divide-x divide-slate-200 pb-2 border-b border-dashed border-slate-200 text-center shrink-0">
+                    <div className="grid grid-cols-3 divide-x divide-slate-300/75 pb-2 border-b border-dashed border-slate-300/80 text-center shrink-0">
                       <div className="px-1">
-                        <span className="text-[9.5px] font-semibold text-slate-500 block">
+                        <span className="text-[9.5px] font-bold text-slate-700 block">
                           Birth Date
                         </span>
-                        <span className="text-[11px] font-bold text-slate-900 tabular-nums block">
+                        <span className="text-[11px] font-bold text-slate-950 tabular-nums block">
                           {formatShortDate(selectedStudent.dob)}
                         </span>
                       </div>
                       <div className="px-1">
-                        <span className="text-[9.5px] font-semibold text-slate-500 block">
+                        <span className="text-[9.5px] font-bold text-slate-700 block">
                           Blood Group
                         </span>
-                        <span className="text-[11.5px] font-bold text-[#BE123C] block">
+                        <span className="text-[11.5px] font-bold text-[#9F1239] block">
                           {selectedStudent.bloodGroup || 'O+'}
                         </span>
                       </div>
                       <div className="px-1">
-                        <span className="text-[9.5px] font-semibold text-slate-500 block">
+                        <span className="text-[9.5px] font-bold text-slate-700 block">
                           Session
                         </span>
-                        <span className="text-[11px] font-bold text-[#5B21B6] tabular-nums block">
+                        <span className="text-[11px] font-bold text-[#4C1D95] tabular-nums block">
                           {academicSessionYear}
                         </span>
                       </div>
@@ -2118,19 +2530,20 @@ export const StudentsView: React.FC<{
                     </div>
                   </div>
 
-                  {/* Rich Plum Campus Footer */}
-                  <div className="bg-[#4C1D95] text-white px-5 py-2.5 text-[10px] flex items-center justify-between gap-2 shrink-0">
-                    <div className="min-w-0">
-                      <p className="font-bold text-white truncate">
+                  {/* Rich Plum Campus Footer: QR on Left, Branch Name + Address + Contact on Right */}
+                  <div className="bg-[#4C1D95] text-white px-4 pt-2 pb-4 flex items-center justify-between gap-3 shrink-0">
+                    {renderIdCardQrTile(46)}
+                    <div className="min-w-0 flex-1 text-right space-y-0.5">
+                      <p className="text-[11px] font-bold text-white truncate">
                         {branchObj?.name || getBranchName(selectedStudent.branchId)}
                       </p>
-                      <p className="text-[9.5px] font-medium text-[#EDE9FE] tabular-nums truncate">
+                      <p className="text-[9px] font-medium text-[#EDE9FE] leading-snug line-clamp-2">
+                        {branchObj?.address || 'Campus'}
+                      </p>
+                      <p className="text-[9.5px] font-semibold text-white tabular-nums">
                         Tel: {branchObj?.phone || '—'}
                       </p>
                     </div>
-                    <span className="font-semibold text-white shrink-0 border-t border-white/45 pt-0.5 px-1">
-                      Authorised Sign
-                    </span>
                   </div>
                   </div>
                   </div>
@@ -2169,16 +2582,26 @@ export const StudentsView: React.FC<{
                   <div className="flex-1 grid grid-cols-[150px_1fr] min-h-0">
                     {/* Left Column: Full-Height Berry-to-Plum Photo & Class Spine */}
                     <div className="bg-gradient-to-b from-[#881337] via-[#BE123C] to-[#6D28D9] text-white px-3.5 py-4 flex flex-col items-center justify-center gap-3.5 text-center">
-                      <div className="w-[90px] h-[110px] rounded-xl border-2 border-white ring-2 ring-[#FCD34D] bg-white shadow-md overflow-hidden flex flex-col items-center justify-center px-1.5">
-                        <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] flex items-center justify-center mb-1">
-                          <Camera className="w-3.5 h-3.5" />
-                        </div>
-                        <span className="text-[10px] font-bold text-slate-800 leading-tight">
-                          Student Photo
-                        </span>
-                        <span className="text-[9px] font-medium text-slate-500 mt-0.5">
-                          {getInitials(selectedStudent.name)}
-                        </span>
+                      <div className="w-[90px] h-[110px] rounded-xl border-2 border-white ring-2 ring-[#FCD34D] bg-white shadow-md overflow-hidden flex flex-col items-center justify-center">
+                        {selectedStudent.photoUrl ? (
+                          <img
+                            src={resolveStorageUrl(selectedStudent.photoUrl)}
+                            alt={selectedStudent.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="px-1.5 flex flex-col items-center justify-center">
+                            <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] flex items-center justify-center mb-1">
+                              <Camera className="w-3.5 h-3.5" />
+                            </div>
+                            <span className="text-[10px] font-bold text-slate-800 leading-tight">
+                              Student Photo
+                            </span>
+                            <span className="text-[9px] font-medium text-slate-500 mt-0.5">
+                              {getInitials(selectedStudent.name)}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="w-full space-y-1.5 pt-2 border-t border-white/25">
@@ -2210,37 +2633,37 @@ export const StudentsView: React.FC<{
 
                     {/* Right Column: Pure White Kids-Doodle Details Canvas */}
                     <div
-                      className="px-5 py-3 flex flex-col justify-between min-w-0"
+                      className="px-5 py-2.5 flex flex-col justify-between min-w-0 min-h-0"
                       style={KIDS_DOODLE_BG_STYLE}
                     >
                       {/* Clean Logo-Only Strip (Transparent Logo, Zero Extra Text) */}
-                      <div className="flex items-center justify-center pb-2 border-b border-slate-200 shrink-0">
+                      <div className="flex items-center justify-center pb-1.5 border-b border-slate-200 shrink-0">
                         <img
                           src="/logo-transparent.png"
                           alt="Sanskar Pre-school and Daycare"
-                          className="h-10 w-auto object-contain"
+                          className="h-9 w-auto object-contain"
                         />
                       </div>
 
                       {/* Full Name + Rule-Separated Birth Date & Blood Group */}
-                      <div className="flex items-center justify-between gap-2.5 py-1.5 border-b border-dashed border-slate-200 shrink-0">
-                        <h3 className="text-[17px] font-bold tracking-tight text-slate-900 leading-snug break-words min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2.5 py-1.5 border-b border-dashed border-slate-300/80 shrink-0">
+                        <h3 className="text-[17px] font-bold tracking-tight text-slate-950 leading-snug break-words min-w-0 flex-1">
                           {selectedStudent.name}
                         </h3>
-                        <div className="flex items-center divide-x divide-slate-200 shrink-0 text-right">
+                        <div className="flex items-center divide-x divide-slate-300/75 shrink-0 text-right">
                           <div className="pr-2.5">
-                            <span className="text-[9px] font-semibold text-slate-500 block">
+                            <span className="text-[9px] font-bold text-slate-700 block">
                               Birth Date
                             </span>
-                            <span className="text-[10.5px] font-bold text-slate-900 tabular-nums block">
+                            <span className="text-[10.5px] font-bold text-slate-950 tabular-nums block">
                               {formatShortDate(selectedStudent.dob)}
                             </span>
                           </div>
                           <div className="pl-2.5">
-                            <span className="text-[9px] font-semibold text-slate-500 block">
+                            <span className="text-[9px] font-bold text-slate-700 block">
                               Blood
                             </span>
-                            <span className="text-[11px] font-bold text-[#BE123C] block">
+                            <span className="text-[11px] font-bold text-[#9F1239] block">
                               {selectedStudent.bloodGroup || 'O+'}
                             </span>
                           </div>
@@ -2254,20 +2677,23 @@ export const StudentsView: React.FC<{
                     </div>
                   </div>
 
-                  {/* Rich Plum Campus Footer */}
-                  <div className="bg-[#4C1D95] text-white px-5 py-2 text-[10px] flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-bold text-white truncate">
-                        {branchObj?.name || getBranchName(selectedStudent.branchId)}
-                      </span>
-                      <span className="text-white/50">·</span>
-                      <span className="font-medium text-[#EDE9FE] tabular-nums whitespace-nowrap">
-                        Tel: {branchObj?.phone || '—'}
-                      </span>
+                  {/* Rich Plum Campus Footer: QR on Left, Branch Name + Address + Contact on Right */}
+                  <div className="bg-[#4C1D95] text-white px-4 pt-1.5 pb-3.5 flex items-center justify-between gap-3 shrink-0">
+                    {renderIdCardQrTile(40)}
+                    <div className="min-w-0 flex-1 text-right space-y-0.5">
+                      <div className="flex items-center justify-end gap-2 min-w-0">
+                        <span className="text-[11px] font-bold text-white truncate">
+                          {branchObj?.name || getBranchName(selectedStudent.branchId)}
+                        </span>
+                        <span className="text-white/50">·</span>
+                        <span className="text-[9.5px] font-semibold text-white tabular-nums whitespace-nowrap shrink-0">
+                          Tel: {branchObj?.phone || '—'}
+                        </span>
+                      </div>
+                      <p className="text-[9px] font-medium text-[#EDE9FE] leading-tight truncate">
+                        {branchObj?.address || 'Campus'}
+                      </p>
                     </div>
-                    <span className="font-semibold text-white shrink-0 border-t border-white/45 pt-0.5 px-1">
-                      Authorised Sign
-                    </span>
                   </div>
                   </div>
                   </div>
@@ -2386,6 +2812,10 @@ export const StudentsView: React.FC<{
                         studentHeadInfo.hasCustomHeads &&
                         Boolean(mappedStructure) &&
                         effectiveAmt !== classAmt;
+                      const termSplit =
+                        head.frequency === 'Term' && netHeadAmt > 0
+                          ? splitTermAmount(netHeadAmt)
+                          : null;
                       return (
                         <div
                           key={head.id}
@@ -2408,6 +2838,12 @@ export const StudentsView: React.FC<{
                               -{formatINR(discRs)} (
                               {discRule.type === 'percent' ? `${discRule.value}%` : 'Fixed'}) · Net{' '}
                               {formatINR(netHeadAmt)}
+                            </span>
+                          )}
+                          {termSplit && (
+                            <span className="text-[10px] font-medium text-[#5B21B6] tabular-nums block mt-0.5">
+                              T1 (Till 31 Oct): {formatINR(termSplit.term1)} · T2 (Nov Onwards):{' '}
+                              {formatINR(termSplit.term2)}
                             </span>
                           )}
                           {isHeadModified && (
@@ -2487,7 +2923,14 @@ export const StudentsView: React.FC<{
                       {studentTransactions.map((tx) => (
                         <tr key={tx.id}>
                           <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
-                            {tx.receiptNo}
+                            <span>{tx.receiptNo}</span>
+                            {tx.academicYear &&
+                              tx.academicYear.trim().toLowerCase() !==
+                                academicSessionYear.toLowerCase() && (
+                                <span className="ml-1.5 inline-flex items-center rounded-full border border-[#FDE68A] bg-[#FEF9E7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                                  AY {tx.academicYear}
+                                </span>
+                              )}
                           </td>
                           <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                             {formatShortDate(tx.date)}
@@ -2749,7 +3192,7 @@ export const StudentsView: React.FC<{
                 </span>
               </div>
               <div className="p-4 bg-[#FCFBFE] space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Primary Parent Name <span className="text-[#E11D48]">*</span>
@@ -2805,6 +3248,17 @@ export const StudentsView: React.FC<{
                       className={inputClassName}
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Occupation
+                    </label>
+                    <input
+                      value={eParentOccupation}
+                      onChange={(e) => setEParentOccupation(e.target.value)}
+                      placeholder="e.g. Engineer, Business"
+                      className={inputClassName}
+                    />
+                  </div>
                 </div>
 
                 {!eShowSecondParent ? (
@@ -2832,13 +3286,14 @@ export const StudentsView: React.FC<{
                           setESecondParentName('');
                           setESecondParentPhone('');
                           setESecondParentEmail('');
+                          setESecondParentOccupation('');
                         }}
                         className="text-[11px] font-semibold text-[#BE123C] hover:underline"
                       >
                         Remove 2nd Parent
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       <input
                         value={eSecondParentName}
                         onChange={(e) => setESecondParentName(e.target.value)}
@@ -2869,6 +3324,12 @@ export const StudentsView: React.FC<{
                         value={eSecondParentEmail}
                         onChange={(e) => setESecondParentEmail(e.target.value)}
                         placeholder="Parent 2 email"
+                        className={inputClassName}
+                      />
+                      <input
+                        value={eSecondParentOccupation}
+                        onChange={(e) => setESecondParentOccupation(e.target.value)}
+                        placeholder="Parent 2 occupation"
                         className={inputClassName}
                       />
                     </div>
@@ -3045,12 +3506,253 @@ export const StudentsView: React.FC<{
       })()
     ) : null;
 
+  const promoteTargetStudent = promoteTargetOverride || selectedStudent;
+
+  const promoteStudentModal =
+    promoteTargetStudent && promoteModalOpen ? (
+      (() => {
+        const eligibility = getPromotionEligibility(promoteTargetStudent);
+        const curSession = eligibility.curSession;
+        const forwardSessions = eligibility.forwardSessions;
+        const targetBranchClasses = getDistinctClasses(divisions, pBranchId);
+        const targetBranchDivisions = divisions
+          .filter((d) => d.branchId === pBranchId && d.className === pClassName)
+          .map((d) => (d.divisionName || '').trim())
+          .filter((d) => d && d.toLowerCase() !== 'no division');
+
+        const selectedExistingSession = forwardSessions.find(
+          (s) => s.name.trim().toLowerCase() === pAcademicYear.trim().toLowerCase(),
+        );
+        const resolvedSessionName = selectedExistingSession?.name || pAcademicYear.trim();
+        const resolvedDueDate = selectedExistingSession?.endDate || DEFAULT_ANNUAL_DUE_DATE;
+
+        const targetFs = findMappedStructure(pBranchId, pClassName);
+        const targetFeeTotal = targetFs ? getStructureTotal(targetFs, activeFeeHeads) : 0;
+
+        const handleConfirmPromote = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (promoting) return;
+          if (!resolvedSessionName) {
+            setPromoteError('Please select a forward Academic Session.');
+            return;
+          }
+          if (!pBranchId || !pClassName) {
+            setPromoteError('Please select the Branch and Class to promote into.');
+            return;
+          }
+          setPromoteError(null);
+          setPromoting(true);
+          try {
+            await promoteStudent(promoteTargetStudent.id, {
+              academicYear: resolvedSessionName,
+              branchId: pBranchId,
+              className: pClassName,
+              divisionName: pDivisionName,
+              dueDate: resolvedDueDate,
+              remarks: pRemarks.trim() || 'Promoted to next class',
+            });
+            setPromoteModalOpen(false);
+            setPromoteTargetOverride(null);
+            if (prevPromoteModalOpen) {
+              const refreshed = await fetchPromotableStudents();
+              setPrevPromotableStudents(refreshed);
+            }
+          } catch (err) {
+            setPromoteError(
+              err instanceof Error ? err.message : 'Unable to promote student to next class.',
+            );
+          } finally {
+            setPromoting(false);
+          }
+        };
+
+        return (
+          <Modal
+            open={promoteModalOpen}
+            onClose={() => {
+              if (!promoting) {
+                setPromoteModalOpen(false);
+                setPromoteTargetOverride(null);
+                setPromoteError(null);
+              }
+            }}
+            title="Promote Student to Next Class"
+            subtitle={`${promoteTargetStudent.name} (${promoteTargetStudent.admissionNo}) · Apply new academic session, class, division & fee structure`}
+            maxWidth="max-w-xl"
+          >
+            <form onSubmit={handleConfirmPromote} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-3.5 text-xs">
+                <div>
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Current Class &amp; Session
+                  </span>
+                  <p className="font-bold text-slate-900 mt-0.5">
+                    {promoteTargetStudent.className}
+                    {promoteTargetStudent.divisionName ? ` · ${promoteTargetStudent.divisionName}` : ''}
+                  </p>
+                  <p className="text-slate-600">AY {curSession}</p>
+                </div>
+                <div className="border-l border-[#E5E0EE] pl-3">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#1D4ED8] block">
+                    Promoting To
+                  </span>
+                  <p className="font-bold text-[#1D4ED8] mt-0.5">
+                    {pClassName || '—'}
+                    {pDivisionName ? ` · ${pDivisionName}` : ''}
+                  </p>
+                  <p className="text-[#5B21B6] font-semibold">
+                    AY {resolvedSessionName || '—'}
+                  </p>
+                </div>
+              </div>
+
+              {promoteError && (
+                <div className="rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-medium text-[#BE123C]">
+                  {promoteError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Academic Session <span className="text-[#E11D48]">*</span>
+                </label>
+                <PastelSelect
+                  ariaLabel="Target Academic Session"
+                  value={pAcademicYear}
+                  onChange={setPAcademicYear}
+                  options={forwardSessions.map((s) => ({
+                    value: s.name,
+                    label: `${s.name} (${formatShortDate(s.startDate)} – ${formatShortDate(s.endDate)})`,
+                  }))}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
+                  <PastelSelect
+                    ariaLabel="Target Branch"
+                    disabled={role === 'branch_head'}
+                    value={pBranchId}
+                    onChange={(nextBranch) => {
+                      setPBranchId(nextBranch);
+                      const nextClasses = getDistinctClasses(divisions, nextBranch);
+                      const nextCls = nextClasses.includes(pClassName)
+                        ? pClassName
+                        : nextClasses[0] || '';
+                      setPClassName(nextCls);
+                      const nextDivs = divisions
+                        .filter((d) => d.branchId === nextBranch && d.className === nextCls)
+                        .map((d) => (d.divisionName || '').trim())
+                        .filter((d) => d && d.toLowerCase() !== 'no division');
+                      setPDivisionName(nextDivs[0] || '');
+                    }}
+                    options={branches.map((b) => ({
+                      value: b.id,
+                      label: b.name,
+                    }))}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Next Class <span className="text-[#E11D48]">*</span>
+                  </label>
+                  <PastelSelect
+                    ariaLabel="Next Class"
+                    value={pClassName}
+                    onChange={(nextCls) => {
+                      setPClassName(nextCls);
+                      const nextDivs = divisions
+                        .filter((d) => d.branchId === pBranchId && d.className === nextCls)
+                        .map((d) => (d.divisionName || '').trim())
+                        .filter((d) => d && d.toLowerCase() !== 'no division');
+                      setPDivisionName(
+                        nextDivs.includes(pDivisionName) ? pDivisionName : nextDivs[0] || '',
+                      );
+                    }}
+                    options={(targetBranchClasses.length > 0
+                      ? targetBranchClasses
+                      : [...CLASS_NAMES]
+                    ).map((c) => ({value: c, label: c}))}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Division
+                  </label>
+                  {targetBranchDivisions.length > 0 ? (
+                    <PastelSelect
+                      ariaLabel="Target Division"
+                      value={pDivisionName}
+                      onChange={setPDivisionName}
+                      options={targetBranchDivisions.map((d) => ({value: d, label: d}))}
+                    />
+                  ) : (
+                    <input
+                      value={pDivisionName}
+                      onChange={(e) => setPDivisionName(e.target.value)}
+                      placeholder="Division (optional)"
+                      className={inputClassName}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5]/60 px-3.5 py-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#065F46]">New Class Fee Structure</span>
+                  <strong className="text-sm font-bold text-[#047857] tabular-nums">
+                    {targetFs ? formatINR(targetFeeTotal) : 'Not set (₹0)'}
+                  </strong>
+                </div>
+                <p className="text-[11px] text-[#047857]">
+                  Applies the {pClassName || 'selected class'} fee structure, resets paid balance &amp;
+                  session attendance to 0 for AY {resolvedSessionName || 'new session'}, and keeps
+                  prior receipts &amp; attendance archived in history.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Promotion Note
+                </label>
+                <input
+                  value={pRemarks}
+                  onChange={(e) => setPRemarks(e.target.value)}
+                  placeholder="Optional promotion note"
+                  className={inputClassName}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#EFEBF5]">
+                <button
+                  type="button"
+                  disabled={promoting}
+                  onClick={() => setPromoteModalOpen(false)}
+                  className={secondaryButtonClassName}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={promoting} className={primaryButtonClassName}>
+                  <GraduationCap className="w-4 h-4" />
+                  <span>{promoting ? 'Promoting Student...' : 'Promote to Next Class'}</span>
+                </button>
+              </div>
+            </form>
+          </Modal>
+        );
+      })()
+    ) : null;
+
   if (selectedStudentView) {
     return (
       <>
         {selectedStudentView}
         {editStudentModal}
         {modifyFeeModal}
+        {promoteStudentModal}
       </>
     );
   }
@@ -3066,30 +3768,44 @@ export const StudentsView: React.FC<{
             : `Enrolled students across branches and classes (${filtered.length})`
         }
         actions={
-          canBulkUpload ? (
+          canBulkUpload || (canEditStudent && hasPreviousSession) ? (
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (onAddStudent) {
-                    onAddStudent();
-                  } else {
-                    window.location.hash = '#/admissions/new';
-                  }
-                }}
-                className={primaryButtonClassName}
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Student</span>
-              </button>
-              <button
-                type="button"
-                onClick={openBulkModal}
-                className={secondaryButtonClassName}
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                <span>Bulk Upload Excel</span>
-              </button>
+              {canEditStudent && hasPreviousSession && (
+                <button
+                  type="button"
+                  onClick={openPrevSessionPromoteModal}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#BFDBFE] bg-gradient-to-r from-[#EFF6FF] to-[#F5F3FF] text-xs font-semibold text-[#1D4ED8] hover:from-[#DBEAFE] hover:to-[#EDE9FE] inline-flex items-center gap-1.5 shadow-2xs"
+                >
+                  <GraduationCap className="w-4 h-4 text-[#2563EB]" />
+                  <span>Promote from Previous Session</span>
+                </button>
+              )}
+              {canBulkUpload && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onAddStudent) {
+                        onAddStudent();
+                      } else {
+                        window.location.hash = '#/admissions/new';
+                      }
+                    }}
+                    className={primaryButtonClassName}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Student</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openBulkModal}
+                    className={secondaryButtonClassName}
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>Bulk Upload Excel</span>
+                  </button>
+                </>
+              )}
             </div>
           ) : undefined
         }
@@ -3162,8 +3878,26 @@ export const StudentsView: React.FC<{
 
       {filtered.length === 0 ? (
         <EmptyState
-          title="No students found"
-          description="Try clearing your search or selecting another Branch, Class, or Division."
+          title={students.length === 0 ? 'No students enrolled in this academic session yet' : 'No students found'}
+          description={
+            students.length === 0
+              ? hasPreviousSession
+                ? 'New sessions start with blank academic data. Admit new students or promote eligible students from a previous session.'
+                : 'No students enrolled yet in this academic session. Use Add Student or Bulk Upload Excel to enroll students.'
+              : 'Try clearing your search or selecting another Branch, Class, or Division.'
+          }
+          action={
+            students.length === 0 && canEditStudent && hasPreviousSession ? (
+              <button
+                type="button"
+                onClick={openPrevSessionPromoteModal}
+                className="min-h-[38px] px-4 py-2 rounded-2xl border border-[#BFDBFE] bg-gradient-to-r from-[#EFF6FF] to-[#F5F3FF] text-xs font-semibold text-[#1D4ED8] hover:from-[#DBEAFE] hover:to-[#EDE9FE] inline-flex items-center gap-1.5"
+              >
+                <GraduationCap className="w-4 h-4 text-[#2563EB]" />
+                <span>Promote from Previous Session</span>
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <>
@@ -3188,6 +3922,7 @@ export const StudentsView: React.FC<{
                       activeFeeHeads,
                       academicSessions,
                       branches,
+                      transactions,
                     );
                     return (
                       <tr
@@ -3236,26 +3971,28 @@ export const StudentsView: React.FC<{
                           <div className="inline-flex items-center justify-end gap-2">
                             <button
                               type="button"
+                              title="View Details"
+                              aria-label={`View details for ${stu.name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 openStudentDetail(stu.id);
                               }}
-                              className="min-h-[36px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
+                              className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9] hover:bg-[#EDE9FE]"
                             >
-                              View Details
+                              <Eye className="w-3.5 h-3.5" />
                             </button>
                             {canEditStudent && (
                               <button
                                 type="button"
+                                title="Edit Details"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   openEditProfile(stu);
                                 }}
                                 aria-label={`Edit ${stu.name}`}
-                                className="min-h-[36px] px-3 py-1.5 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1.5"
+                                className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE]"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
-                                <span>Edit</span>
                               </button>
                             )}
                             {canDeleteStudent && (
@@ -3291,6 +4028,7 @@ export const StudentsView: React.FC<{
                 activeFeeHeads,
                 academicSessions,
                 branches,
+                transactions,
               );
               return (
                 <div
@@ -3338,14 +4076,15 @@ export const StudentsView: React.FC<{
                       {canEditStudent && (
                         <button
                           type="button"
+                          title="Edit Details"
+                          aria-label={`Edit ${stu.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             openEditProfile(stu);
                           }}
-                          className="min-h-[30px] px-2.5 py-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[11px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1"
+                          className="min-h-[30px] w-8 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center justify-center"
                         >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
@@ -3483,6 +4222,98 @@ export const StudentsView: React.FC<{
           )}
         </div>
       </Modal>
+      <Modal
+        open={prevPromoteModalOpen}
+        onClose={() => {
+          setPrevPromoteModalOpen(false);
+          setPrevPromoteSearch('');
+        }}
+        title="Promote from Previous Academic Session"
+        subtitle="Select a student from a prior session to promote into the new session without carrying over old class fees or attendance."
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-4">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#6D28D9] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              value={prevPromoteSearch}
+              onChange={(e) => setPrevPromoteSearch(e.target.value)}
+              placeholder="Search student name, admission no., branch, or class..."
+              className={`${inputClassName} pl-10`}
+            />
+          </div>
+
+          {prevPromotableLoading ? (
+            <div className="py-10 text-center text-xs font-medium text-slate-500">
+              Loading students from previous academic sessions...
+            </div>
+          ) : (() => {
+            const q = prevPromoteSearch.trim().toLowerCase();
+            const list = prevPromotableStudents.filter((stu) => {
+              if (!q) return true;
+              return (
+                stu.name.toLowerCase().includes(q) ||
+                stu.admissionNo.toLowerCase().includes(q) ||
+                stu.className.toLowerCase().includes(q) ||
+                getBranchName(stu.branchId).toLowerCase().includes(q)
+              );
+            });
+            if (list.length === 0) {
+              return (
+                <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF8FF] p-6 text-center text-xs text-slate-600">
+                  No eligible unpromoted students found from previous academic sessions.
+                </div>
+              );
+            }
+            return (
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-[#F2EEF7] rounded-2xl border border-[#EFEBF5]">
+                {list.map((stu) => {
+                  const elig = getPromotionEligibility(stu);
+                  return (
+                    <div
+                      key={stu.id}
+                      className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-white hover:bg-[#FAF8FF]"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900">
+                          {stu.name}{' '}
+                          <span className="text-xs font-medium text-slate-500">
+                            ({stu.admissionNo})
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          AY {stu.academicYear || '—'} · {getBranchName(stu.branchId)} ·{' '}
+                          <strong className="text-slate-800">{stu.className}</strong>
+                          {stu.divisionName ? ` (${stu.divisionName})` : ''}
+                        </p>
+                      </div>
+                      {elig.canPromote ? (
+                        <button
+                          type="button"
+                          onClick={() => openPromoteModal(stu, true)}
+                          className="min-h-[34px] px-3.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1.5"
+                        >
+                          <GraduationCap className="w-3.5 h-3.5" />
+                          <span>Promote</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">
+                          {elig.nextClasses.length === 0
+                            ? 'Completed Sr. KG'
+                            : !elig.allClassesCreated
+                              ? 'Setup classes missing'
+                              : 'Not eligible'}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+      </Modal>
+      {promoteStudentModal}
       {editStudentModal}
     </div>
   );

@@ -11,11 +11,11 @@ import {
 } from 'recharts';
 import {
   ArrowRight,
+  Baby,
   Bell,
   BookOpenCheck,
   CalendarCheck2,
   CheckCircle2,
-  Receipt,
   ReceiptIndianRupee,
   Sparkles,
   UserPlus,
@@ -30,8 +30,10 @@ import {
   ROLE_LABELS,
 } from '../../../shared/types/erp';
 import {
+  computeDaycareHourlyChargeSnapshot,
   formatINR,
   formatShortDate,
+  formatTime12,
   getDistinctClasses,
   getGreeting,
   getParentHonorific,
@@ -71,6 +73,8 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     enquiries,
     diaryEntries,
     circulars,
+    daycareChildren,
+    daycareAttendance,
     getBranchName,
   } = useERP();
 
@@ -80,7 +84,120 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 
   // Scoped Parent Dashboard
   if (role === 'parent') {
-    const child = students.find((s) => s.id === parentStudentId) || students[0];
+    const matchedStudent =
+      students.find(
+        (s) => s.id === parentStudentId || s.promotedFromStudentId === parentStudentId,
+      ) ||
+      (students.length > 0 && !daycareChildren.some((d) => d.id === parentStudentId)
+        ? students[0]
+        : null);
+    const daycareOnlyChild = !matchedStudent
+      ? daycareChildren.find((d) => d.id === parentStudentId) || null
+      : null;
+
+    if (daycareOnlyChild) {
+      const snap = computeDaycareHourlyChargeSnapshot(daycareOnlyChild, daycareAttendance);
+      const isHourly = daycareOnlyChild.billingType === 'hourly';
+      const recentLogs = daycareAttendance
+        .filter((a) => a.childId === daycareOnlyChild.id)
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 6);
+
+      return (
+        <div>
+          <PageHeader
+            eyebrow="Parent View · Daycare"
+            title={getGreeting(daycareOnlyChild.parentName)}
+            subtitle={`${daycareOnlyChild.childName} · ${daycareOnlyChild.enrollmentNo} · ${getBranchName(daycareOnlyChild.branchId)}`}
+            actions={
+              <button
+                type="button"
+                onClick={() => onNavigate('daycare')}
+                className={primaryButtonClassName}
+              >
+                <Baby className="w-4 h-4" />
+                <span>Daycare &amp; Pay Online</span>
+              </button>
+            }
+          />
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
+            <KpiCard
+              tone="emerald"
+              icon={CalendarCheck2}
+              label="Today / Recent Check-In"
+              value={
+                snap.liveSessionInTime
+                  ? `In · ${formatTime12(snap.liveSessionInTime)}`
+                  : recentLogs[0]?.status || 'Not Marked'
+              }
+              badge={
+                <StatusLabel
+                  label={
+                    snap.liveSessionInTime
+                      ? 'Checked In'
+                      : recentLogs[0]?.status || daycareOnlyChild.status
+                  }
+                  tone={getToneForStatus(
+                    snap.liveSessionInTime
+                      ? 'Present'
+                      : recentLogs[0]?.status || daycareOnlyChild.status,
+                  )}
+                />
+              }
+              subtitle={
+                isHourly
+                  ? `Total Hours: ${snap.totalHoursTillNow} hrs @ ${formatINR(daycareOnlyChild.hourlyRate)}/hr`
+                  : `Schedule: ${formatTime12(daycareOnlyChild.scheduledInTime)}–${formatTime12(daycareOnlyChild.scheduledOutTime)}`
+              }
+            />
+
+            <KpiCard
+              tone="amber"
+              icon={ReceiptIndianRupee}
+              label="Daycare Balance Due"
+              value={formatINR(snap.balanceTillNow)}
+              badge={
+                <StatusLabel
+                  label={snap.balanceTillNow > 0 ? 'Due' : 'Paid'}
+                  tone={snap.balanceTillNow > 0 ? 'rose' : 'emerald'}
+                />
+              }
+              subtitle={`Paid ${formatINR(daycareOnlyChild.paidAmount)} of ${formatINR(snap.chargedTillNow)}`}
+            />
+
+            <KpiCard
+              tone="lavender"
+              icon={Baby}
+              label="Gate Pass & Payment"
+              value="Active"
+              subtitle="Download Gate Pass QR or pay via Dummy Gateway"
+            />
+          </div>
+
+          <div className="luxury-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#DDD6FE] bg-gradient-to-r from-[#FAF8FF] via-white to-[#ECFDF5]">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Daycare Attendance, Gate Pass &amp; Online Fee Payment
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                View daily In/Out timings, download {daycareOnlyChild.childName}&apos;s QR Gate Pass PDF, or pay daycare fees online.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('daycare')}
+              className={primaryButtonClassName}
+            >
+              <span>Open Daycare Portal</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const child = matchedStudent || students[0];
     if (!child) return null;
     const childAtt = attendance
       .filter((a) => a.studentId === child.id)
@@ -131,7 +248,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
               onClick={() => onNavigate('fees')}
               className={primaryButtonClassName}
             >
-              <Receipt className="w-4 h-4" />
+              <ReceiptIndianRupee className="w-4 h-4" />
               <span>Fee Receipts</span>
             </button>
           }
@@ -175,6 +292,60 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
             onClick={() => onNavigate('diary')}
           />
         </div>
+
+        {daycareChildren.length > 0 && (
+          <div className="mb-6 space-y-3">
+            {daycareChildren.map((dc) => {
+              const snap = computeDaycareHourlyChargeSnapshot(dc, daycareAttendance);
+              const isHourly = dc.billingType === 'hourly';
+              return (
+                <div
+                  key={dc.id}
+                  className="luxury-card rounded-3xl border border-[#A7F3D0] bg-gradient-to-r from-[#ECFDF5] via-[#FAF8FF] to-white p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-[#047857]">
+                        Daycare · {isHourly ? `Per Hour (${formatINR(dc.hourlyRate)}/hr)` : 'Fixed Monthly'}
+                      </span>
+                      {snap.liveSessionInTime && (
+                        <span className="inline-flex items-center rounded-full bg-[#D1FAE5] px-2.5 py-0.5 text-[10.5px] font-bold text-[#047857]">
+                          Checked In since {formatTime12(snap.liveSessionInTime)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {dc.childName} ({dc.enrollmentNo}) · {getBranchName(dc.branchId)}
+                    </p>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      {isHourly
+                        ? `${snap.totalHoursTillNow} hrs till current time · Paid ${formatINR(dc.paidAmount)} · Balance ${formatINR(snap.balanceTillNow)}`
+                        : `Paid ${formatINR(dc.paidAmount)} · Balance ${formatINR(snap.balanceTillNow)}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                    <div className="sm:text-right">
+                      <span className="text-[11px] font-semibold text-[#065F46] block">
+                        {isHourly ? 'Charged Till Current Time' : 'Monthly Fee'}
+                      </span>
+                      <strong className="text-lg font-bold text-[#047857] tabular-nums">
+                        {formatINR(snap.chargedTillNow)}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('daycare')}
+                      className={secondaryButtonClassName}
+                    >
+                      <span>Daycare Details</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 luxury-card rounded-3xl overflow-hidden">

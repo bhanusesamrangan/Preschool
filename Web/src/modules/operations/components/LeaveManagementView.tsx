@@ -109,6 +109,7 @@ export const LeaveManagementView: React.FC = () => {
     branches,
     selectedBranchId,
     branchHeadBranchId,
+    viewingSession,
     refreshData,
     showToast,
   } = useERP();
@@ -162,7 +163,7 @@ export const LeaveManagementView: React.FC = () => {
 
   useEffect(() => {
     void fetchLeaves();
-  }, [fetchLeaves, role]);
+  }, [fetchLeaves, role, viewingSession]);
 
   useEffect(() => {
     if (!canApprove) {

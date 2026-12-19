@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  BookOpen,
   Building2,
   Check,
   Copy,
@@ -214,6 +215,7 @@ export const StaffView: React.FC<{
     branchHeadBranchId,
     branches,
     divisions,
+    subjects,
     staff,
     getBranchName,
     addStaffMember,
@@ -257,6 +259,7 @@ export const StaffView: React.FC<{
   const [fRoles, setFRoles] = useState<StaffRoleAssignment[]>(['class_teacher']);
   const [fClass, setFClass] = useState<ClassName>('Nursery');
   const [fDivision, setFDivision] = useState<string>('Division A');
+  const [fSubjects, setFSubjects] = useState<string[]>([]);
   const [fPhotoUrl, setFPhotoUrl] = useState<string | null>(null);
   const [fPhotoError, setFPhotoError] = useState<string | null>(null);
 
@@ -277,6 +280,7 @@ export const StaffView: React.FC<{
   const [eRoles, setERoles] = useState<StaffRoleAssignment[]>(['class_teacher']);
   const [eClass, setEClass] = useState<ClassName>('Nursery');
   const [eDivision, setEDivision] = useState<string>('Division A');
+  const [eSubjects, setESubjects] = useState<string[]>([]);
   const [savingRoles, setSavingRoles] = useState(false);
   const [detailPhotoError, setDetailPhotoError] = useState<string | null>(null);
 
@@ -296,6 +300,7 @@ export const StaffView: React.FC<{
     roles: StaffRoleAssignment[];
     assignedClass: ClassName | null;
     assignedDivision: DivisionName | null;
+    assignedSubjects: string[];
     actionType: 'New' | 'Update';
     error?: string;
   };
@@ -328,6 +333,7 @@ export const StaffView: React.FC<{
         ? activeStaff.assignedDivision || (nextRoles.includes('class_teacher') ? 'Division A' : '')
         : '',
     );
+    setESubjects(Array.isArray(activeStaff.assignedSubjects) ? activeStaff.assignedSubjects : []);
   }, [activeStaff]);
 
   const scopedStaff = useMemo(() => {
@@ -340,7 +346,8 @@ export const StaffView: React.FC<{
         s.employeeCode.toLowerCase().includes(q) ||
         (s.email || '').toLowerCase().includes(q) ||
         s.phone.includes(q) ||
-        s.designation.toLowerCase().includes(q)
+        s.designation.toLowerCase().includes(q) ||
+        (s.assignedSubjects || []).some((sub) => sub.toLowerCase().includes(q))
       );
     });
   }, [staff, effectiveBranch, search]);
@@ -448,6 +455,116 @@ export const StaffView: React.FC<{
     );
   };
 
+  const renderSubjectAssignmentFields = (opts: {
+    branchId: string;
+    selectedSubjects: string[];
+    onChangeSubjects: (next: string[]) => void;
+    tone?: 'emerald' | 'lavender';
+  }) => {
+    const branchSubjects = subjects.filter((s) => {
+      const taggedBranches =
+        Array.isArray(s.assignedBranches) && s.assignedBranches.length > 0
+          ? s.assignedBranches
+          : s.branchId
+            ? [s.branchId]
+            : [];
+      return taggedBranches.length === 0 || taggedBranches.includes(opts.branchId);
+    });
+
+    const hasSelection = (name: string) =>
+      opts.selectedSubjects.some((item) => item.trim().toLowerCase() === name.trim().toLowerCase());
+
+    const toggleSubject = (name: string) => {
+      if (hasSelection(name)) {
+        opts.onChangeSubjects(
+          opts.selectedSubjects.filter((item) => item.trim().toLowerCase() !== name.trim().toLowerCase()),
+        );
+      } else {
+        opts.onChangeSubjects([...opts.selectedSubjects, name]);
+      }
+    };
+
+    const activePillCls =
+      opts.tone === 'emerald'
+        ? 'border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46]'
+        : 'border-[#C4B5FD] bg-[#F5F3FF] text-[#5B21B6]';
+
+    const unconfiguredSelected = opts.selectedSubjects.filter(
+      (sel) => !branchSubjects.some((bs) => bs.name.trim().toLowerCase() === sel.trim().toLowerCase()),
+    );
+
+    return (
+      <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF8FF]/70 p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <BookOpen className="w-3.5 h-3.5 text-[#6D28D9]" />
+            <FieldLabel label="Assign Subjects (Optional)" />
+          </div>
+          {opts.selectedSubjects.length > 0 && (
+            <span className="text-[11px] font-semibold text-[#6D28D9] bg-[#EDE9FE] px-2 py-0.5 rounded-full">
+              {opts.selectedSubjects.length} selected
+            </span>
+          )}
+        </div>
+
+        {branchSubjects.length === 0 ? (
+          <p className="text-[11px] text-slate-500">
+            No subjects created for this branch yet. Add subjects in{' '}
+            <strong className="text-slate-700">School Setup → Subjects</strong>.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              {branchSubjects.map((sub) => {
+                const active = hasSelection(sub.name);
+                const classesText = (sub.assignedClasses || []).join(', ');
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    title={classesText ? `Assigned classes: ${classesText}` : 'No classes assigned yet'}
+                    onClick={() => toggleSubject(sub.name)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                      active
+                        ? activePillCls
+                        : 'border-[#E5E0EE] bg-white text-slate-600 hover:border-[#DDD6FE]'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3" />}
+                    <span>{sub.name}</span>
+                    {sub.code && (
+                      <span className="text-[10px] opacity-75">({sub.code})</span>
+                    )}
+                    {classesText && (
+                      <span className="text-[10px] opacity-70">· {classesText}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {unconfiguredSelected.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFEBF5]">
+                <span className="text-[10px] text-slate-400">Assigned:</span>
+                {unconfiguredSelected.map((subName) => (
+                  <button
+                    key={subName}
+                    type="button"
+                    onClick={() => toggleSubject(subName)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${activePillCls}`}
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>{subName}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const openStaffDetail = (staffId: string) => {
     if (onSelectStaff) {
       onSelectStaff(staffId);
@@ -485,6 +602,7 @@ export const StaffView: React.FC<{
         roles: fRoles,
         assignedClass: cleanClass,
         assignedDivision: cleanDiv,
+        assignedSubjects: fSubjects,
         photoUrl: fPhotoUrl,
       });
       setFName('');
@@ -494,6 +612,7 @@ export const StaffView: React.FC<{
       setFRoles(['class_teacher']);
       setFClass('Nursery');
       setFDivision('Division A');
+      setFSubjects([]);
       setFPhotoUrl(null);
       setFPhotoError(null);
       setAddModalOpen(false);
@@ -572,6 +691,7 @@ export const StaffView: React.FC<{
         roles: eRoles,
         assignedClass: cleanClass,
         assignedDivision: cleanDiv,
+        assignedSubjects: eSubjects,
       });
     } finally {
       setSavingRoles(false);
@@ -594,6 +714,10 @@ export const StaffView: React.FC<{
     const classLine = d.assignedClass
       ? `Assigned Class: ${d.assignedClass}${d.assignedDivision ? ` (${d.assignedDivision})` : ''}\n`
       : '';
+    const subjectLine =
+      d.assignedSubjects && d.assignedSubjects.length > 0
+        ? `Assigned Subjects: ${d.assignedSubjects.join(', ')}\n`
+        : '';
     const appLink =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
@@ -608,6 +732,7 @@ export const StaffView: React.FC<{
       `Branch: ${d.branchName}\n` +
       `Assigned Role(s): ${roleNames}\n` +
       classLine +
+      subjectLine +
       `\nPlease sign in and change your password after your first login.`
     );
   };
@@ -699,6 +824,7 @@ export const StaffView: React.FC<{
           const rolesRaw = readCol(row, ['roles', 'role', 'assignedrole', 'assignedroles']);
           const classRaw = readCol(row, ['assignedclass', 'class', 'classname']);
           const divRaw = readCol(row, ['assigneddivision', 'division', 'divisionname']);
+          const subjectsRaw = readCol(row, ['assignedsubjects', 'subjects', 'subject']);
 
           const errors: string[] = [];
           if (!name || name.length < 2) errors.push('Name required');
@@ -728,6 +854,13 @@ export const StaffView: React.FC<{
             assignedDivision = divRaw.slice(0, 32);
           }
 
+          const assignedSubjects = subjectsRaw
+            ? subjectsRaw
+                .split(/[,;/|]/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
+
           const existingMatch = staff.find(
             (s) => Boolean(email) && (s.email || '').toLowerCase() === email,
           );
@@ -742,6 +875,7 @@ export const StaffView: React.FC<{
             roles: parsedRole.roles,
             assignedClass,
             assignedDivision,
+            assignedSubjects,
             actionType: existingMatch ? ('Update' as const) : ('New' as const),
             error: errors.length > 0 ? errors.join('; ') : undefined,
           };
@@ -761,6 +895,7 @@ export const StaffView: React.FC<{
           roles: [],
           assignedClass: null,
           assignedDivision: null,
+          assignedSubjects: [],
           actionType: 'New',
           error: 'Could not read Excel file. Please use the downloaded .xlsx format.',
         },
@@ -788,6 +923,7 @@ export const StaffView: React.FC<{
           roles: r.roles,
           assignedClass: r.assignedClass,
           assignedDivision: r.assignedDivision,
+          assignedSubjects: r.assignedSubjects,
         })),
       );
       setBulkResult(res);
@@ -1188,6 +1324,24 @@ export const StaffView: React.FC<{
                     </span>
                   </div>
                 </div>
+                {(activeStaff.assignedSubjects || []).length > 0 && (
+                  <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3 text-xs">
+                    <span className="text-[11px] font-medium text-slate-400 block mb-1.5">
+                      Assigned Subjects
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(activeStaff.assignedSubjects || []).map((sub) => (
+                        <span
+                          key={sub}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#5B21B6]"
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>{sub}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1324,6 +1478,13 @@ export const StaffView: React.FC<{
                     onChangeDivision: setEDivision,
                   })}
 
+                  {renderSubjectAssignmentFields({
+                    branchId: eBranchId,
+                    selectedSubjects: eSubjects,
+                    onChangeSubjects: setESubjects,
+                    tone: 'lavender',
+                  })}
+
                   <div className="flex justify-end gap-2 pt-1">
                     <button
                       type="submit"
@@ -1375,6 +1536,18 @@ export const StaffView: React.FC<{
                       )}
                     </div>
                   </div>
+                  {(activeStaff.assignedSubjects || []).length > 0 && (
+                    <div>
+                      <span className="text-[11px] font-medium text-slate-400 block mb-2">
+                        Assigned Subjects
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(activeStaff.assignedSubjects || []).map((sub) => (
+                          <StatusLabel key={sub} label={sub} tone="lavender" />
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1625,6 +1798,18 @@ export const StaffView: React.FC<{
                             />
                           )}
                         </div>
+                        {(stf.assignedSubjects || []).length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(stf.assignedSubjects || []).map((sub) => (
+                              <span
+                                key={sub}
+                                className="inline-flex items-center rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-0.5 text-[10px] font-semibold text-[#5B21B6]"
+                              >
+                                {sub}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-4 px-5">
@@ -1730,6 +1915,18 @@ export const StaffView: React.FC<{
                       {stf.phone}
                       {stf.email ? ` · ${stf.email}` : ''}
                     </p>
+                    {(stf.assignedSubjects || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {(stf.assignedSubjects || []).map((sub) => (
+                          <span
+                            key={sub}
+                            className="inline-flex items-center rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-0.5 text-[10px] font-semibold text-[#5B21B6]"
+                          >
+                            {sub}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -1788,6 +1985,23 @@ export const StaffView: React.FC<{
                     <p className="text-xs text-slate-500 truncate">
                       {stf.email || stf.phone}
                     </p>
+                    {(stf.assignedSubjects || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {(stf.assignedSubjects || []).slice(0, 4).map((sub) => (
+                          <span
+                            key={sub}
+                            className="inline-flex items-center rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-0.5 text-[10px] font-semibold text-[#5B21B6]"
+                          >
+                            {sub}
+                          </span>
+                        ))}
+                        {(stf.assignedSubjects || []).length > 4 && (
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            +{(stf.assignedSubjects || []).length - 4}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1971,6 +2185,13 @@ export const StaffView: React.FC<{
               onChangeClass: setFClass,
               onChangeDivision: setFDivision,
               className: 'grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-[#EFEBF5]',
+            })}
+
+            {renderSubjectAssignmentFields({
+              branchId: fBranchId,
+              selectedSubjects: fSubjects,
+              onChangeSubjects: setFSubjects,
+              tone: 'emerald',
             })}
           </div>
 

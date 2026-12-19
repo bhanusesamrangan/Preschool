@@ -2,8 +2,10 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Ban,
   Camera,
+  Check,
   CheckCircle2,
   CreditCard,
   Edit3,
@@ -11,9 +13,11 @@ import {
   Filter,
   IndianRupee,
   Printer,
-  Receipt,
+  ReceiptIndianRupee,
   Search,
+  Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -30,19 +34,23 @@ import {
   FeeTransaction,
   isSuperOrAdminRole,
   PaymentMode,
+  Student,
 } from '../../../shared/types/erp';
 import {
-  computeFeeHeadDiscountRupees,
+  allocateCurrentPaymentLowestFirst,
+  buildStudentHeadLedger,
+  computeDaycareHourlyChargeSnapshot,
   daysOverdue,
   DEFAULT_ANNUAL_DUE_DATE,
   formatINR,
   formatShortDate,
+  formatTime12,
   getDistinctClasses,
   getInitials,
   getStructureHeadAmount,
   getStructureTotal,
   resolveStudentFeeSnapshot,
-  TODAY_ISO,
+  StudentHeadLedgerRow,
 } from '../../../shared/utils/formatters';
 import {StudentFeeModifyModal} from '../../../shared/components/StudentFeeModifyModal';
 import {
@@ -60,9 +68,66 @@ import {
   StatusLabel,
 } from '../../../shared/components/SharedUI';
 
-const PAYMENT_MODES: PaymentMode[] = ['UPI', 'Bank Transfer', 'Cash', 'Cheque'];
+const COLLECTION_PAYMENT_MODES: PaymentMode[] = ['Cash', 'Cheque'];
+const RECEIPT_FILTER_PAYMENT_MODES: PaymentMode[] = [
+  'Cash',
+  'Cheque',
+  'UPI',
+  'Card',
+  'Net Banking',
+  'Bank Transfer',
+];
 
-type QuickFeeFilter = 'ALL' | 'overdue' | 'due_today' | 'due_month' | 'paid';
+function buildMultiSelectOptions(
+  ledgerRows: StudentHeadLedgerRow[],
+  selectedNames: string[],
+  effectiveDueByHead: Record<string, number>,
+  displayAllocatedByHead: Record<string, number>,
+): FeeHeadMultiSelectOption[] {
+  const directSelectedIds = new Set(
+    ledgerRows.filter((r) => selectedNames.includes(r.head.name)).map((r) => r.head.id),
+  );
+  return ledgerRows.map((row) => {
+    const includeCarryNote =
+      Boolean(row.carryForwardFromId) &&
+      row.carryForwardAmount > 0 &&
+      !directSelectedIds.has(row.carryForwardFromId!);
+    const effectiveDue = effectiveDueByHead[row.head.id] ?? row.remaining;
+    return {
+      id: row.head.id,
+      name: row.head.name,
+      amount: effectiveDue,
+      netAmount: row.net + (includeCarryNote ? row.carryForwardAmount : 0),
+      alreadyPaid: row.alreadyPaid,
+      allocatedAmount: displayAllocatedByHead[row.head.id] ?? 0,
+      periodLabel: row.termPhase ? row.periodLabel : undefined,
+      carryForwardNote: includeCarryNote
+        ? `Nov Onwards · +${formatINR(row.carryForwardAmount)} 1st Term C/F`
+        : undefined,
+      carriedForwardToTerm2: row.carriedForwardToTerm2,
+    };
+  });
+}
+
+function computeSelectedHeadsDue(
+  ledgerRows: StudentHeadLedgerRow[],
+  selectedNames: string[],
+): number {
+  const selectedSet = new Set(selectedNames);
+  const directSelectedIds = new Set(
+    ledgerRows.filter((r) => selectedSet.has(r.head.name)).map((r) => r.head.id),
+  );
+  return ledgerRows.reduce((sum, row) => {
+    if (!selectedSet.has(row.head.name)) return sum;
+    const carry =
+      row.carryForwardFromId &&
+      row.carryForwardAmount > 0 &&
+      !directSelectedIds.has(row.carryForwardFromId)
+        ? row.carryForwardAmount
+        : 0;
+    return sum + Math.max(0, row.remaining + carry);
+  }, 0);
+}
 
 interface FeesViewProps {
   selectedDetailStudentId?: string | null;
@@ -87,8 +152,11 @@ export const FeesView: React.FC<FeesViewProps> = ({
     feeHeads,
     feeStructures,
     transactions,
+    daycareChildren,
+    daycareAttendance,
     getBranchName,
     collectFeePayment,
+    payOnlineFeeGateway,
     updateFeeStructure,
     updateStudentFee,
     fetchStudentFeeDetails,
@@ -112,7 +180,6 @@ export const FeesView: React.FC<FeesViewProps> = ({
   const [editingStructure, setEditingStructure] = useState<FeeStructure | null>(null);
 
   // Students Ledger Filters
-  const [quickFilter, setQuickFilter] = useState<QuickFeeFilter>('ALL');
   const [studentSearch, setStudentSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [classFilter, setClassFilter] = useState<string>('ALL');
@@ -125,26 +192,79 @@ export const FeesView: React.FC<FeesViewProps> = ({
   const [receiptSearch, setReceiptSearch] = useState('');
   const [receiptModeFilter, setReceiptModeFilter] = useState<string>('ALL');
   const [receiptStatusFilter, setReceiptStatusFilter] = useState<string>('ALL');
+  const [receiptFromDate, setReceiptFromDate] = useState<string>('');
+  const [receiptToDate, setReceiptToDate] = useState<string>('');
 
   // Collect Fee modal & detail form state
   const [payStudentId, setPayStudentId] = useState(students[0]?.id || 'stu-01');
   const [payAmount, setPayAmount] = useState('');
-  const [payMode, setPayMode] = useState<PaymentMode>('UPI');
-  const [payFeeHead, setPayFeeHead] = useState(
-    feeHeads.find((h) => h.isActive)?.name || 'Academic Fee',
+  const [payMode, setPayMode] = useState<PaymentMode>('Cash');
+  const [payFeeHeads, setPayFeeHeads] = useState<string[]>(() => {
+    const first = feeHeads.find((h) => h.isActive)?.name;
+    return first ? [first] : ['Academic Fee'];
+  });
+  const [parentSelectedFeeHeads, setParentSelectedFeeHeads] = useState<string[] | null>(null);
+  const [parentGatewayOpen, setParentGatewayOpen] = useState(false);
+  const [parentGatewayChannel, setParentGatewayChannel] = useState<'UPI' | 'Card' | 'Net Banking'>(
+    'UPI',
   );
+  const [parentPayAmount, setParentPayAmount] = useState<string | null>(null);
+  const [parentGatewayProcessing, setParentGatewayProcessing] = useState(false);
+  const [parentGatewayError, setParentGatewayError] = useState<string | null>(null);
   const [payRemarks, setPayRemarks] = useState('');
   const [pendingScreenshotDataUrl, setPendingScreenshotDataUrl] = useState<string | null>(null);
   const [confirmedScreenshotUrl, setConfirmedScreenshotUrl] = useState<string | null>(null);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
   const [confirmingScreenshot, setConfirmingScreenshot] = useState(false);
   const [submittingPay, setSubmittingPay] = useState(false);
+  const [cancelTargetTx, setCancelTargetTx] = useState<FeeTransaction | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [submittingCancel, setSubmittingCancel] = useState(false);
+
+  const openCancelReceiptModal = (tx: FeeTransaction) => {
+    setCancelTargetTx(tx);
+    setCancelReason('');
+    setCancelError(null);
+  };
+
+  const handleConfirmReceiptCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTargetTx || submittingCancel) return;
+    const trimmed = cancelReason.trim();
+    const isApprovingExistingRequest =
+      role === 'super_admin' && cancelTargetTx.status === 'Pending Cancellation';
+    if (!trimmed && !isApprovingExistingRequest) {
+      setCancelError('Please enter a cancellation reason.');
+      return;
+    }
+    setSubmittingCancel(true);
+    setCancelError(null);
+    try {
+      await requestOrApproveReceiptCancel(cancelTargetTx.id, trimmed || undefined);
+      setCancelTargetTx(null);
+      setCancelReason('');
+    } catch (err) {
+      setCancelError(
+        err instanceof Error ? err.message : 'Unable to submit cancellation request.',
+      );
+    } finally {
+      setSubmittingCancel(false);
+    }
+  };
 
   const resetPaymentScreenshot = () => {
     setPendingScreenshotDataUrl(null);
     setConfirmedScreenshotUrl(null);
     setScreenshotError(null);
     setConfirmingScreenshot(false);
+  };
+
+  const handlePaymentModeChange = (nextMode: PaymentMode) => {
+    setPayMode(nextMode);
+    if (nextMode !== 'Cheque') {
+      resetPaymentScreenshot();
+    }
   };
 
   const activeFeeHeads = useMemo(
@@ -227,6 +347,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
         activeFeeHeads,
         academicSessions,
         branches,
+        transactions,
       );
       const overdue = snap.balance > 0 ? daysOverdue(snap.effectiveDueDate) : 0;
       const paidPercent =
@@ -242,11 +363,10 @@ export const FeesView: React.FC<FeesViewProps> = ({
         paidPercent,
       };
     });
-  }, [scopedStudents, feeStructures, activeFeeHeads, academicSessions, branches]);
+  }, [scopedStudents, feeStructures, activeFeeHeads, academicSessions, branches, transactions]);
 
   const filteredStudentRows = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
-    const currentMonth = TODAY_ISO.slice(0, 7);
     return studentFeeRows.filter((stu) => {
       if (effectiveBranch === 'ALL' && branchFilter !== 'ALL' && stu.branchId !== branchFilter) {
         return false;
@@ -258,21 +378,6 @@ export const FeesView: React.FC<FeesViewProps> = ({
         return false;
       }
       if (statusFilter !== 'ALL' && stu.feeState !== statusFilter) {
-        return false;
-      }
-      if (quickFilter === 'overdue' && !(stu.balance > 0 && stu.overdueDays > 0)) {
-        return false;
-      }
-      if (quickFilter === 'due_today' && !(stu.balance > 0 && stu.effectiveDueDate === TODAY_ISO)) {
-        return false;
-      }
-      if (
-        quickFilter === 'due_month' &&
-        !(stu.balance > 0 && stu.effectiveDueDate.slice(0, 7) === currentMonth)
-      ) {
-        return false;
-      }
-      if (quickFilter === 'paid' && stu.balance > 0) {
         return false;
       }
       if (fromDate && stu.effectiveDueDate < fromDate) {
@@ -295,13 +400,11 @@ export const FeesView: React.FC<FeesViewProps> = ({
     classFilter,
     divisionFilter,
     statusFilter,
-    quickFilter,
     fromDate,
     toDate,
   ]);
 
   const hasActiveStudentFilters =
-    quickFilter !== 'ALL' ||
     studentSearch.trim() !== '' ||
     branchFilter !== 'ALL' ||
     classFilter !== 'ALL' ||
@@ -311,7 +414,6 @@ export const FeesView: React.FC<FeesViewProps> = ({
     toDate !== '';
 
   const resetStudentFilters = () => {
-    setQuickFilter('ALL');
     setStudentSearch('');
     setBranchFilter('ALL');
     setClassFilter('ALL');
@@ -326,6 +428,9 @@ export const FeesView: React.FC<FeesViewProps> = ({
     return scopedTransactions.filter((tx) => {
       if (receiptModeFilter !== 'ALL' && tx.paymentMode !== receiptModeFilter) return false;
       if (receiptStatusFilter !== 'ALL' && tx.status !== receiptStatusFilter) return false;
+      const txDate = (tx.date || '').slice(0, 10);
+      if (receiptFromDate && (!txDate || txDate < receiptFromDate)) return false;
+      if (receiptToDate && (!txDate || txDate > receiptToDate)) return false;
       if (q) {
         const stu = students.find((s) => s.id === tx.studentId);
         const hay = `${tx.receiptNo} ${stu?.name || ''} ${stu?.admissionNo || ''} ${tx.feeHead} ${tx.remarks}`.toLowerCase();
@@ -333,7 +438,30 @@ export const FeesView: React.FC<FeesViewProps> = ({
       }
       return true;
     });
-  }, [scopedTransactions, receiptSearch, receiptModeFilter, receiptStatusFilter, students]);
+  }, [
+    scopedTransactions,
+    receiptSearch,
+    receiptModeFilter,
+    receiptStatusFilter,
+    receiptFromDate,
+    receiptToDate,
+    students,
+  ]);
+
+  const hasActiveReceiptFilters =
+    receiptSearch.trim() !== '' ||
+    receiptModeFilter !== 'ALL' ||
+    receiptStatusFilter !== 'ALL' ||
+    receiptFromDate !== '' ||
+    receiptToDate !== '';
+
+  const resetReceiptFilters = () => {
+    setReceiptSearch('');
+    setReceiptModeFilter('ALL');
+    setReceiptStatusFilter('ALL');
+    setReceiptFromDate('');
+    setReceiptToDate('');
+  };
 
   const filteredReceiptsTotal = useMemo(
     () =>
@@ -413,9 +541,28 @@ export const FeesView: React.FC<FeesViewProps> = ({
         activeFeeHeads,
         academicSessions,
         branches,
+        transactions,
       );
+      const ledger = buildStudentHeadLedger(
+        target,
+        snap.mappedStructure,
+        activeFeeHeads,
+        snap.discountAmount,
+        transactions,
+        snap.termSchedule,
+      );
+      const defaultHeads = ledger.rows
+        .filter((r) => r.remaining > 0)
+        .map((r) => r.head.name);
+      const initialHeads =
+        defaultHeads.length > 0
+          ? defaultHeads
+          : ledger.rows.map((r) => r.head.name);
+      const initialSum = computeSelectedHeadsDue(ledger.rows, initialHeads);
+      const initialAmount = initialSum > 0 ? initialSum : snap.balance;
       setPayStudentId(target.id);
-      setPayAmount(snap.balance > 0 ? String(snap.balance) : '');
+      setPayFeeHeads(initialHeads);
+      setPayAmount(initialAmount > 0 ? String(initialAmount) : '');
       setPayRemarks('');
       resetPaymentScreenshot();
     }
@@ -438,167 +585,597 @@ export const FeesView: React.FC<FeesViewProps> = ({
   // PARENT PORTAL VIEW
   // =========================================================================
   if (role === 'parent') {
-    const child = students.find((s) => s.id === parentStudentId) || students[0];
+    const matchedStudent =
+      students.find(
+        (s) => s.id === parentStudentId || s.promotedFromStudentId === parentStudentId,
+      ) ||
+      (students.length > 0 && !daycareChildren.some((d) => d.id === parentStudentId)
+        ? students[0]
+        : null);
+    const daycareOnlyChild = !matchedStudent
+      ? daycareChildren.find((d) => d.id === parentStudentId) || null
+      : null;
+
+    if (daycareOnlyChild) {
+      const dcSnap = computeDaycareHourlyChargeSnapshot(daycareOnlyChild, daycareAttendance);
+      return (
+        <div className="space-y-5">
+          <PageHeader
+            eyebrow="Parent Fee Portal · Daycare"
+            title={`${daycareOnlyChild.childName} (${daycareOnlyChild.enrollmentNo})`}
+            subtitle={`${getBranchName(daycareOnlyChild.branchId)} · ${
+              daycareOnlyChild.billingType === 'hourly'
+                ? `Per Hour Plan (${formatINR(daycareOnlyChild.hourlyRate)}/hr)`
+                : `Fixed Monthly Plan (${formatINR(daycareOnlyChild.monthlyFee)}/mo)`
+            }`}
+          />
+          <div className="luxury-card rounded-3xl border border-[#DDD6FE] bg-gradient-to-r from-[#FAF8FF] via-white to-[#ECFDF5] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#6D28D9]">
+                Daycare Fee Summary
+              </p>
+              <h3 className="text-lg font-bold text-slate-900">
+                Balance Due: {formatINR(dcSnap.balanceTillNow)}
+              </h3>
+              <p className="text-xs text-slate-600 tabular-nums">
+                Charged till now: {formatINR(dcSnap.chargedTillNow)} · Paid so far:{' '}
+                {formatINR(daycareOnlyChild.paidAmount)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.hash = '#/daycare';
+              }}
+              className={primaryButtonClassName}
+            >
+              <CreditCard className="w-4 h-4" />
+              <span>Pay Online via Daycare Portal</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const child = matchedStudent || students[0];
     if (!child) return null;
     const {
+      mappedStructure: parentStructure,
       netFee,
       discountAmount,
       balance: pendingDue,
       feeState: status,
       effectiveDueDate,
       isAnnualDueWholeYear,
+      termSchedule: parentTermSchedule,
     } = resolveStudentFeeSnapshot(
       child,
       feeStructures,
       activeFeeHeads,
       academicSessions,
       branches,
+      transactions,
     );
     const childBranch = branches.find((b) => b.id === child.branchId);
     const childTxs = transactions.filter(
       (t) => t.studentId === child.id && t.status !== 'Cancelled',
     );
     const paidPct = netFee > 0 ? Math.min(100, Math.round((child.paidAmount / netFee) * 100)) : 100;
+    const parentLedger = buildStudentHeadLedger(
+      child,
+      parentStructure,
+      activeFeeHeads,
+      discountAmount,
+      transactions,
+      parentTermSchedule,
+    );
+    const normalizedParentSelected = (() => {
+      if (parentSelectedFeeHeads === null) {
+        const defaultDue = parentLedger.rows.filter((r) => r.remaining > 0).map((r) => r.head.name);
+        return defaultDue.length > 0 ? defaultDue : parentLedger.rows.map((r) => r.head.name);
+      }
+      const dueNames = new Set(
+        parentLedger.rows.filter((r) => r.remaining > 0 || r.net === 0).map((r) => r.head.name),
+      );
+      return parentSelectedFeeHeads.filter((n) => dueNames.has(n));
+    })();
+    const parentSelectedHeadTotal = computeSelectedHeadsDue(
+      parentLedger.rows,
+      normalizedParentSelected,
+    );
+    const parentSuggestedAmount =
+      parentSelectedHeadTotal > 0
+        ? Math.min(pendingDue > 0 ? pendingDue : parentSelectedHeadTotal, parentSelectedHeadTotal)
+        : 0;
+    const displayedParentPayAmount =
+      parentPayAmount !== null
+        ? parentPayAmount
+        : parentSuggestedAmount > 0
+          ? String(parentSuggestedAmount)
+          : '';
+    const resolvedParentPayAmount = Math.max(
+      0,
+      Math.round(Number(displayedParentPayAmount) || 0),
+    );
+    const parentRemainingAfterPay = Math.max(0, pendingDue - resolvedParentPayAmount);
+    const parentAllocation = allocateCurrentPaymentLowestFirst(
+      parentLedger.rows,
+      normalizedParentSelected,
+      resolvedParentPayAmount,
+    );
+    const parentHeadOptions = buildMultiSelectOptions(
+      parentLedger.rows,
+      normalizedParentSelected,
+      parentAllocation.effectiveDueByHead,
+      parentAllocation.displayAllocatedByHead,
+    );
+    const parentAmountInvalid =
+      pendingDue <= 0 ||
+      normalizedParentSelected.length === 0 ||
+      resolvedParentPayAmount <= 0 ||
+      (pendingDue > 0 && resolvedParentPayAmount > pendingDue);
+
+    const handleParentHeadsChange = (nextHeads: string[]) => {
+      setParentSelectedFeeHeads(nextHeads);
+      const nextSum = computeSelectedHeadsDue(parentLedger.rows, nextHeads);
+      const nextSuggested =
+        nextSum > 0 ? Math.min(pendingDue > 0 ? pendingDue : nextSum, nextSum) : 0;
+      setParentPayAmount(nextSuggested > 0 ? String(nextSuggested) : '');
+    };
+
+    const handleOpenParentGateway = () => {
+      if (parentAmountInvalid) return;
+      setParentGatewayError(null);
+      setParentGatewayOpen(true);
+    };
+
+    const handleConfirmDummyGatewayPayment = async () => {
+      if (parentAmountInvalid || parentGatewayProcessing) return;
+      setParentGatewayProcessing(true);
+      setParentGatewayError(null);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        const effectiveParentHeads =
+          parentAllocation.allocatedRows.length > 0
+            ? parentAllocation.allocatedRows.map((r) => r.head.name)
+            : normalizedParentSelected;
+        const tx = await payOnlineFeeGateway({
+          studentId: child.id,
+          amount: resolvedParentPayAmount,
+          feeHead: effectiveParentHeads.join(' + '),
+          feeHeads: effectiveParentHeads,
+          gatewayChannel: parentGatewayChannel,
+        });
+        setParentGatewayOpen(false);
+        setParentSelectedFeeHeads(null);
+        setParentPayAmount(null);
+        if (tx) {
+          setReceiptTx(tx);
+        }
+      } catch (err) {
+        setParentGatewayError(
+          err instanceof Error ? err.message : 'Unable to complete dummy online payment.',
+        );
+      } finally {
+        setParentGatewayProcessing(false);
+      }
+    };
 
     return (
-      <div className="space-y-5">
+      <div className="space-y-3.5">
         <PageHeader
           eyebrow="School Fees"
           title="Fee Details & Receipts"
-          subtitle={`${child.name} · ${child.className} · ${child.divisionName} · ${getBranchName(child.branchId)}`}
+          subtitle={`${child.name} · ${child.className}${
+            child.divisionName && child.divisionName.trim().toLowerCase() !== 'no division'
+              ? ` (${child.divisionName})`
+              : ''
+          } · ${getBranchName(child.branchId)} · AY ${child.academicYear || childBranch?.academicYear || '2026-27'}`}
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <KpiCard
-            tone="lavender"
-            icon={Receipt}
-            label="Total Yearly Fee"
-            value={formatINR(netFee)}
-            subtitle={
-              discountAmount > 0 ? (
-                <span className="text-[#6D28D9] font-semibold">
-                  Includes {formatINR(discountAmount)} discount
-                </span>
-              ) : (
-                'Decided annual fee'
-              )
-            }
-          />
-          <KpiCard
-            tone="emerald"
-            icon={CheckCircle2}
-            label="Total Paid"
-            value={formatINR(child.paidAmount)}
-            subtitle={`${childTxs.length} paid receipt${childTxs.length === 1 ? '' : 's'}`}
-          />
-          <KpiCard
-            tone="amber"
-            icon={Wallet}
-            label="Balance Due"
-            value={formatINR(pendingDue)}
-            badge={<StatusLabel label={status} tone={getToneForStatus(status)} />}
-            subtitle={
-              isAnnualDueWholeYear
-                ? `Payable anytime in ${childBranch?.academicYear || '2026-27'} (till ${formatShortDate(effectiveDueDate)})`
-                : `Due date: ${formatShortDate(effectiveDueDate)}`
-            }
-          />
-        </div>
+        {/* Compact 2-Column Top Workspace: Left = KPIs + Fee Breakdown | Right = Online Payment */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+          {/* LEFT: Compact KPI Cards Above + Progress & Fee Breakdown Below */}
+          <div className="lg:col-span-5 flex flex-col gap-2.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              <KpiCard
+                size="xxs"
+                tone="lavender"
+                icon={ReceiptIndianRupee}
+                label="Yearly Fee"
+                value={formatINR(netFee)}
+                subtitle={
+                  discountAmount > 0 ? `-${formatINR(discountAmount)} disc.` : 'Decided fee'
+                }
+              />
+              <KpiCard
+                size="xxs"
+                tone="emerald"
+                icon={CheckCircle2}
+                label="Total Paid"
+                value={formatINR(child.paidAmount)}
+                subtitle={`${childTxs.length} receipt${childTxs.length === 1 ? '' : 's'}`}
+              />
+              <KpiCard
+                size="xxs"
+                highlighted
+                tone={pendingDue > 0 ? 'amber' : 'emerald'}
+                icon={Wallet}
+                label="Balance Due"
+                value={formatINR(pendingDue)}
+                badge={<StatusLabel label={status} tone={getToneForStatus(status)} />}
+                subtitle={
+                  isAnnualDueWholeYear
+                    ? `Till ${formatShortDate(effectiveDueDate)}`
+                    : `Due ${formatShortDate(effectiveDueDate)}`
+                }
+              />
+            </div>
 
-        {/* Fee Payment Progress Bar */}
-        <div className="luxury-card rounded-3xl border border-[#EAE6F0] bg-white p-5 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700">Annual Fee Progress</span>
-            <span className="font-bold text-[#047857] tabular-nums">{paidPct}% Paid</span>
-          </div>
-          <div className="h-2.5 w-full rounded-full bg-[#F2EEF7] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#34D399] to-[#059669] transition-all"
-              style={{width: `${paidPct}%`}}
-            />
-          </div>
-        </div>
-
-        {childTxs.length === 0 ? (
-          <EmptyState
-            icon={Receipt}
-            title="No fee receipts recorded yet"
-            description="Once a school fee payment is collected, your official digital receipts will appear here."
-          />
-        ) : (
-          <>
-            <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#EFEBF5] pastel-table-head flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900">Paid Receipts</h2>
-                <span className="text-xs font-medium text-slate-500">
-                  {childTxs.length} receipt{childTxs.length === 1 ? '' : 's'}
-                </span>
-              </div>
-              <div className="divide-y divide-[#F2EEF7]">
-                {childTxs.map((tx) => (
+            <div className="flex-1 flex flex-col luxury-card rounded-3xl border border-[#EAE6F0] bg-white overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[#EFEBF5] bg-[#FAF9FC] space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-900">Fee Breakdown &amp; Progress</span>
+                  <span className="font-bold text-[#047857] tabular-nums">{paidPct}% Paid</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-[#EFEBF5] overflow-hidden">
                   <div
-                    key={tx.id}
-                    className="px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAF8FF]"
+                    className="h-full rounded-full bg-gradient-to-r from-[#34D399] to-[#059669] transition-all"
+                    style={{width: `${paidPct}%`}}
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 flex flex-col divide-y divide-[#F2EEF7]">
+                {parentLedger.rows.map((row) => (
+                  <div
+                    key={row.head.id}
+                    className={`px-4 py-2 flex items-center justify-between gap-2 text-xs ${
+                      row.carriedForwardToTerm2 ? 'bg-[#FFFBEB]/60' : ''
+                    }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] text-[#047857] flex items-center justify-center shrink-0">
-                        <Receipt className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900">{tx.receiptNo}</p>
-                        <p className="text-xs text-slate-500">
-                          {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
-                        </p>
-                      </div>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">{row.head.name}</p>
+                      <p className="text-[10.5px] text-slate-500">
+                        {row.termPhase ? row.periodLabel : row.head.frequency}
+                        {row.carriedForwardToTerm2 && (
+                          <span className="ml-1 font-semibold text-[#B45309]">
+                            · C/F {formatINR(row.remaining)} to 2nd Term
+                          </span>
+                        )}
+                        {row.carryForwardAmount > 0 && (
+                          <span className="ml-1 font-semibold text-[#5B21B6]">
+                            · +{formatINR(row.carryForwardAmount)} 1st Term C/F
+                          </span>
+                        )}
+                      </p>
                     </div>
-                    <div className="flex items-center justify-end gap-3">
-                      <span className="text-sm font-bold tabular-nums text-slate-900">
-                        {formatINR(tx.amount)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setReceiptTx(tx)}
-                        className={secondaryButtonClassName}
-                      >
-                        <Printer className="w-4 h-4 text-[#BE123C]" />
-                        <span>Receipt</span>
-                      </button>
+                    <div className="text-right shrink-0">
+                      <p className="font-bold text-slate-900 tabular-nums">{formatINR(row.net)}</p>
+                      {row.remaining === 0 && row.net > 0 ? (
+                        <p className="text-[10px] font-semibold text-[#047857]">Settled</p>
+                      ) : row.alreadyPaid > 0 ? (
+                        <p className="text-[10px] text-slate-500 tabular-nums">
+                          Paid {formatINR(row.alreadyPaid)} · Bal {formatINR(row.remaining)}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
+          </div>
 
-            <div className="md:hidden space-y-3">
+          {/* RIGHT: Compact Online Fee Payment */}
+          <div className="lg:col-span-7 flex flex-col luxury-card rounded-3xl border border-[#DDD6FE] bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEBF5] pb-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900">Online Fee Payment</h2>
+                <StatusLabel label="Dummy Gateway · Test Mode" tone="sky" />
+              </div>
+              <span
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1D4ED8]"
+                title="Simulated gateway active until live provider is finalised; receipts generate instantly."
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>Instant official receipt</span>
+              </span>
+            </div>
+
+            {pendingDue <= 0 ? (
+              <div className="flex-1 flex flex-col justify-center rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-5 text-center space-y-1.5">
+                <CheckCircle2 className="w-7 h-7 text-[#047857] mx-auto" />
+                <p className="text-sm font-bold text-[#047857]">All School Fees Paid</p>
+                <p className="text-xs text-[#065F46]">
+                  The decided yearly fee of {formatINR(netFee)} has been paid in full.
+                </p>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col justify-between gap-3">
+                <FeeHeadMultiSelect
+                  label="Select Fee Heads for Online Payment"
+                  heads={parentHeadOptions}
+                  selected={normalizedParentSelected}
+                  onChange={handleParentHeadsChange}
+                  enteredAmount={resolvedParentPayAmount}
+                  unallocatedAmount={parentAllocation.unallocatedAmount}
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-2.5 border-t border-[#EFEBF5]">
+                  <div className="sm:col-span-4">
+                    <FieldLabel label="Amount to Pay (₹)" />
+                    <input
+                      type="number"
+                      min={1}
+                      max={pendingDue > 0 ? pendingDue : undefined}
+                      value={displayedParentPayAmount}
+                      onChange={(e) => setParentPayAmount(e.target.value)}
+                      disabled={pendingDue <= 0}
+                      placeholder="Enter amount"
+                      className={`${inputClassName} h-10 tabular-nums font-bold`}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-3 h-10 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600 font-medium truncate">Remaining</span>
+                    <strong className="text-[#5B21B6] font-bold tabular-nums shrink-0">
+                      {formatINR(parentRemainingAfterPay)}
+                    </strong>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <button
+                      type="button"
+                      disabled={parentAmountInvalid}
+                      onClick={handleOpenParentGateway}
+                      className={`w-full ${primaryButtonClassName} h-10 px-3 disabled:opacity-50 disabled:cursor-not-allowed`}
+                    >
+                      <CreditCard className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Pay {formatINR(resolvedParentPayAmount)}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {pendingDue > 0 && resolvedParentPayAmount > pendingDue && (
+                  <p className="text-[11px] text-[#BE123C] font-medium">
+                    Cannot exceed balance due ({formatINR(pendingDue)}).
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* FULL WIDTH BOTTOM: Compact Paid Receipts */}
+        <div className="luxury-card rounded-3xl border border-[#EAE6F0] border-t-[3px] border-t-[#10B981] bg-white overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#EFEBF5] bg-[#FAF9FC] flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">Paid Receipts</h2>
+            <span className="rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 text-[11px] font-bold text-[#047857] tabular-nums">
+              {childTxs.length} receipt{childTxs.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {childTxs.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon={ReceiptIndianRupee}
+                title="No fee receipts recorded yet"
+                description="Once a school fee payment is collected, your official digital receipts will appear here."
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F2EEF7]">
               {childTxs.map((tx) => (
                 <div
                   key={tx.id}
-                  className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#A7F3D0]"
+                  className="px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 hover:bg-[#FAF8FF] transition-colors"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">{tx.receiptNo}</p>
-                      <p className="text-xs text-slate-500">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-xl bg-[#ECFDF5] text-[#047857] flex items-center justify-center shrink-0">
+                      <ReceiptIndianRupee className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs sm:text-sm font-bold text-slate-900">{tx.receiptNo}</p>
+                        {tx.forwardedToParent !== false && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 text-[10px] font-semibold text-[#047857]">
+                            <Send className="w-2.5 h-2.5" />
+                            <span>Forwarded</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 truncate">
                         {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
                       </p>
                     </div>
-                    <span className="text-sm font-bold tabular-nums text-slate-900">
+                  </div>
+                  <div className="flex items-center justify-end gap-2.5 ml-auto shrink-0">
+                    <span className="text-xs sm:text-sm font-bold tabular-nums text-slate-900">
                       {formatINR(tx.amount)}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptTx(tx)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[#BE123C]" />
+                      <span>Receipt</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setReceiptTx(tx)}
-                    className={`w-full ${secondaryButtonClassName}`}
-                  >
-                    <Printer className="w-4 h-4 text-[#BE123C]" />
-                    <span>View Receipt</span>
-                  </button>
                 </div>
               ))}
             </div>
-          </>
+          )}
+        </div>
+
+        {daycareChildren.some((dc) => dc.billingType === 'hourly') && (
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider px-1">
+              Daycare Per-Hour Charges (Till Current Time)
+            </h3>
+            {daycareChildren
+              .filter((dc) => dc.billingType === 'hourly')
+              .map((dc) => {
+                const snap = computeDaycareHourlyChargeSnapshot(dc, daycareAttendance);
+                return (
+                  <div
+                    key={dc.id}
+                    className="luxury-card rounded-2xl border border-[#A7F3D0] bg-gradient-to-r from-[#ECFDF5] via-[#FAF8FF] to-white px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-900">
+                        {dc.childName} ({dc.enrollmentNo}) · {getBranchName(dc.branchId)}
+                      </p>
+                      <p className="text-[11px] text-slate-600 tabular-nums">
+                        {formatINR(dc.hourlyRate)}/hr · {snap.totalHoursTillNow} hrs
+                        {snap.liveSessionInTime
+                          ? ` · Checked In ${formatTime12(snap.liveSessionInTime)}`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 tabular-nums shrink-0">
+                      <div>
+                        <span className="text-[10.5px] text-slate-500 block">Charged</span>
+                        <strong className="text-sm font-bold text-[#047857]">
+                          {formatINR(snap.chargedTillNow)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10.5px] text-slate-500 block">Paid</span>
+                        <strong className="text-sm font-bold text-slate-900">
+                          {formatINR(dc.paidAmount)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10.5px] text-slate-500 block">Balance</span>
+                        <strong className="text-sm font-bold text-[#BE123C]">
+                          {formatINR(snap.balanceTillNow)}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
         )}
+
+        <Modal
+          open={parentGatewayOpen}
+          onClose={() => {
+            if (!parentGatewayProcessing) {
+              setParentGatewayOpen(false);
+            }
+          }}
+          title="SanskarPay · Dummy Payment Gateway"
+          subtitle="Simulated test checkout · No real bank or card charges are made"
+          maxWidth="max-w-lg"
+        >
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#DDD6FE] bg-gradient-to-br from-[#FAF8FF] to-white p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-600">Student</span>
+                <span className="font-bold text-slate-900">
+                  {child.name} ({child.className})
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-600 shrink-0">Fee Heads</span>
+                <span className="font-semibold text-slate-800 text-right">
+                  {(parentAllocation.allocatedRows.length > 0
+                    ? parentAllocation.allocatedRows.map((r) => r.head.name)
+                    : normalizedParentSelected
+                  ).join(' + ')}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-[#EFEBF5] flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">Payable Amount</span>
+                <strong className="text-xl font-bold text-[#4C1D95] tabular-nums">
+                  {formatINR(resolvedParentPayAmount)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <FieldLabel label="Choose Dummy Payment Method" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      channel: 'UPI' as const,
+                      title: 'UPI',
+                      detail: 'parent@okaxis',
+                    },
+                    {
+                      channel: 'Card' as const,
+                      title: 'Card',
+                      detail: '•••• 4242 (Test)',
+                    },
+                    {
+                      channel: 'Net Banking' as const,
+                      title: 'Net Banking',
+                      detail: 'Demo Bank Ltd.',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = parentGatewayChannel === opt.channel;
+                  return (
+                    <button
+                      key={opt.channel}
+                      type="button"
+                      onClick={() => setParentGatewayChannel(opt.channel)}
+                      className={`rounded-2xl border p-3 text-left transition-all ${
+                        active
+                          ? 'border-[#6D28D9] bg-[#F5F3FF] ring-2 ring-[#EDE9FE]'
+                          : 'border-[#EAE6F0] bg-white hover:border-[#DDD6FE]'
+                      }`}
+                    >
+                      <p className="text-xs font-bold text-slate-900">{opt.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{opt.detail}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[11.5px] text-[#047857] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>
+                Test Mode: Clicking Pay Now confirms a dummy transaction, auto-generates your
+                receipt, and forwards it to your parent login.
+              </span>
+            </div>
+
+            {parentGatewayError && (
+              <div className="rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-medium text-[#BE123C]">
+                {parentGatewayError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={parentGatewayProcessing}
+                onClick={() => setParentGatewayOpen(false)}
+                className={secondaryButtonClassName}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={parentGatewayProcessing || parentAmountInvalid}
+                onClick={handleConfirmDummyGatewayPayment}
+                className={`${primaryButtonClassName} disabled:opacity-60`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {parentGatewayProcessing
+                    ? 'Processing Dummy Payment...'
+                    : `Complete Dummy Payment (${formatINR(resolvedParentPayAmount)})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </Modal>
 
         <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
       </div>
@@ -617,9 +1194,24 @@ export const FeesView: React.FC<FeesViewProps> = ({
       activeFeeHeads,
       academicSessions,
       branches,
+      transactions,
     );
+    const ledger = buildStudentHeadLedger(
+      stu,
+      snap.mappedStructure,
+      activeFeeHeads,
+      snap.discountAmount,
+      transactions,
+      snap.termSchedule,
+    );
+    const defaultHeads = ledger.rows.filter((r) => r.remaining > 0).map((r) => r.head.name);
+    const initialHeads =
+      defaultHeads.length > 0 ? defaultHeads : ledger.rows.map((r) => r.head.name);
+    const initialSum = computeSelectedHeadsDue(ledger.rows, initialHeads);
+    const initialAmount = initialSum > 0 ? initialSum : snap.balance;
     setPayStudentId(stu.id);
-    setPayAmount(String(snap.balance > 0 ? snap.balance : 15000));
+    setPayFeeHeads(initialHeads);
+    setPayAmount(initialAmount > 0 ? String(initialAmount) : '15000');
     setPayRemarks('');
     resetPaymentScreenshot();
     setCollectModalOpen(true);
@@ -635,21 +1227,81 @@ export const FeesView: React.FC<FeesViewProps> = ({
         activeFeeHeads,
         academicSessions,
         branches,
+        transactions,
       );
-      if (snap.balance > 0) {
-        setPayAmount(String(snap.balance));
-      }
+      const ledger = buildStudentHeadLedger(
+        stu,
+        snap.mappedStructure,
+        activeFeeHeads,
+        snap.discountAmount,
+        transactions,
+        snap.termSchedule,
+      );
+      const defaultHeads = ledger.rows.filter((r) => r.remaining > 0).map((r) => r.head.name);
+      const initialHeads =
+        defaultHeads.length > 0 ? defaultHeads : ledger.rows.map((r) => r.head.name);
+      const initialSum = computeSelectedHeadsDue(ledger.rows, initialHeads);
+      const initialAmount = initialSum > 0 ? initialSum : snap.balance;
+      setPayFeeHeads(initialHeads);
+      setPayAmount(initialAmount > 0 ? String(initialAmount) : '');
     }
+  };
+
+  const handleFeeHeadsSelectionChange = (
+    nextHeads: string[],
+    ledgerRows: StudentHeadLedgerRow[],
+    studentIdOverride?: string,
+  ) => {
+    if (studentIdOverride && payStudentId !== studentIdOverride) {
+      setPayStudentId(studentIdOverride);
+    }
+    setPayFeeHeads(nextHeads);
+    const nextSum = computeSelectedHeadsDue(ledgerRows, nextHeads);
+    setPayAmount(nextSum > 0 ? String(nextSum) : '');
   };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(payAmount);
     if (!payStudentId || !Number.isFinite(amount) || amount <= 0 || submittingPay) return;
-    if (pendingScreenshotDataUrl && !confirmedScreenshotUrl) {
-      setScreenshotError('Please click Confirm Screenshot or remove the captured image first.');
+    if (payFeeHeads.length === 0) {
+      setScreenshotError('Please select at least one fee head before submitting.');
       return;
     }
+    if (payMode === 'Cheque' && pendingScreenshotDataUrl && !confirmedScreenshotUrl) {
+      setScreenshotError('Please click Confirm Screenshot or remove the captured cheque photo first.');
+      return;
+    }
+    const targetStu = students.find((s) => s.id === payStudentId);
+    const targetSnap = targetStu
+      ? resolveStudentFeeSnapshot(
+          targetStu,
+          feeStructures,
+          activeFeeHeads,
+          academicSessions,
+          branches,
+          transactions,
+        )
+      : null;
+    const targetLedger = targetStu
+      ? buildStudentHeadLedger(
+          targetStu,
+          targetSnap?.mappedStructure ?? null,
+          activeFeeHeads,
+          targetSnap?.discountAmount ?? 0,
+          transactions,
+          targetSnap?.termSchedule,
+        )
+      : null;
+    const allocation = targetLedger
+      ? allocateCurrentPaymentLowestFirst(targetLedger.rows, payFeeHeads, amount)
+      : null;
+    const effectiveFeeHeads =
+      allocation && allocation.allocatedRows.length > 0
+        ? allocation.allocatedRows.map((r) => r.head.name)
+        : payFeeHeads;
+    const joinedFeeHeads = effectiveFeeHeads.join(' + ');
+
     setSubmittingPay(true);
     try {
       const tx = await collectFeePayment({
@@ -657,15 +1309,24 @@ export const FeesView: React.FC<FeesViewProps> = ({
         amount,
         discount: 0,
         paymentMode: payMode,
-        feeHead: payFeeHead,
+        feeHead: joinedFeeHeads,
+        feeHeads: effectiveFeeHeads,
         remarks: payRemarks,
-        screenshotUrl: confirmedScreenshotUrl,
+        screenshotUrl: payMode === 'Cheque' ? confirmedScreenshotUrl : null,
       });
       setCollectModalOpen(false);
       setPayRemarks('');
       resetPaymentScreenshot();
-      const nextBalance = Math.max(0, selectedStudentBalance - amount);
+      const nextBalance = Math.max(0, (targetSnap?.balance ?? selectedStudentBalance) - amount);
       setPayAmount(nextBalance > 0 ? String(nextBalance) : '');
+      if (targetLedger && allocation) {
+        const nextRemainingHeads = targetLedger.rows
+          .filter((r) => r.remaining - (allocation.allocatedByHead[r.head.id] ?? 0) > 0)
+          .map((r) => r.head.name);
+        if (nextRemainingHeads.length > 0) {
+          setPayFeeHeads(nextRemainingHeads);
+        }
+      }
       if (tx) setReceiptTx(tx);
     } finally {
       setSubmittingPay(false);
@@ -687,11 +1348,139 @@ export const FeesView: React.FC<FeesViewProps> = ({
         activeFeeHeads,
         academicSessions,
         branches,
+        transactions,
       )
     : null;
   const selectedStudentBalance = selectedPaySnapshot?.balance ?? 0;
   const enteredAmountNum = Math.max(0, Number(payAmount) || 0);
   const balanceAfterPay = Math.max(0, selectedStudentBalance - enteredAmountNum);
+  const modalHeadLedger = selectedPayStudent
+    ? buildStudentHeadLedger(
+        selectedPayStudent,
+        selectedPaySnapshot?.mappedStructure ?? null,
+        activeFeeHeads,
+        selectedPaySnapshot?.discountAmount ?? 0,
+        transactions,
+        selectedPaySnapshot?.termSchedule,
+      )
+    : null;
+  const modalAllocation = modalHeadLedger
+    ? allocateCurrentPaymentLowestFirst(modalHeadLedger.rows, payFeeHeads, enteredAmountNum)
+    : null;
+
+  const cancelReceiptModal = (
+    <Modal
+      open={!!cancelTargetTx}
+      onClose={() => {
+        if (!submittingCancel) {
+          setCancelTargetTx(null);
+          setCancelError(null);
+        }
+      }}
+      title={
+        role === 'super_admin'
+          ? cancelTargetTx?.status === 'Pending Cancellation'
+            ? 'Approve Receipt Cancellation'
+            : 'Cancel Fee Receipt'
+          : 'Request Receipt Cancellation'
+      }
+      subtitle={
+        cancelTargetTx
+          ? `${cancelTargetTx.receiptNo} · ${formatINR(cancelTargetTx.amount)} · ${cancelTargetTx.paymentMode}`
+          : undefined
+      }
+      maxWidth="max-w-md"
+    >
+      {cancelTargetTx && (() => {
+        const stu = students.find((s) => s.id === cancelTargetTx.studentId);
+        const isApprovingPending =
+          role === 'super_admin' && cancelTargetTx.status === 'Pending Cancellation';
+        return (
+          <form onSubmit={handleConfirmReceiptCancel} className="space-y-4">
+            <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF9FC] p-3.5 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Student</span>
+                <strong className="text-slate-900">{stu?.name || 'Student'}</strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Receipt Date · Mode</span>
+                <strong className="text-slate-900">
+                  {formatShortDate(cancelTargetTx.date)} · {cancelTargetTx.paymentMode}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Amount</span>
+                <strong className="text-[#BE123C] tabular-nums">
+                  {formatINR(cancelTargetTx.amount)}
+                </strong>
+              </div>
+              {cancelTargetTx.remarks && (
+                <div className="pt-1.5 border-t border-[#EAE6F0]">
+                  <span className="text-slate-500 block">Receipt Remarks</span>
+                  <p className="text-slate-800 font-medium mt-0.5">{cancelTargetTx.remarks}</p>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <FieldLabel
+                label={isApprovingPending ? 'Approval Note (Optional)' : 'Cancellation Reason'}
+                required={!isApprovingPending}
+              />
+              <textarea
+                rows={3}
+                required={!isApprovingPending}
+                value={cancelReason}
+                onChange={(e) => {
+                  setCancelReason(e.target.value);
+                  if (cancelError) setCancelError(null);
+                }}
+                placeholder={
+                  isApprovingPending
+                    ? 'Optional approval note...'
+                    : 'Enter reason (e.g., Duplicate payment entry, cheque bounced, wrong fee head)...'
+                }
+                className="w-full rounded-xl border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-[13px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70 transition-all"
+              />
+            </div>
+
+            {cancelError && (
+              <div className="rounded-xl border border-[#FECDD6] bg-[#FFF1F3] px-3 py-2 text-xs font-medium text-[#BE123C]">
+                {cancelError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={submittingCancel}
+                onClick={() => setCancelTargetTx(null)}
+                className={secondaryButtonClassName}
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={submittingCancel}
+                className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#BE123C] hover:bg-[#9F1239] px-4 py-2 text-[13px] font-semibold text-white shadow-xs transition-all disabled:opacity-60"
+              >
+                <Ban className="w-4 h-4" />
+                <span>
+                  {submittingCancel
+                    ? 'Submitting...'
+                    : role === 'super_admin'
+                      ? isApprovingPending
+                        ? 'Approve Cancellation'
+                        : 'Confirm Cancellation'
+                      : 'Submit Cancel Request'}
+                </span>
+              </button>
+            </div>
+          </form>
+        );
+      })()}
+    </Modal>
+  );
 
   // =========================================================================
   // STUDENT FEE & PREVIOUS RECEIPTS DETAIL VIEW
@@ -732,48 +1521,28 @@ export const FeesView: React.FC<FeesViewProps> = ({
       activeFeeHeads,
       academicSessions,
       branches,
+      transactions,
     );
     const branchObj = branches.find((b) => b.id === activeDetailStudent.branchId);
     const branchName = getBranchName(activeDetailStudent.branchId);
-    const academicSessionYear = branchObj?.academicYear || '2026-27';
+    const academicSessionYear =
+      activeDetailStudent.academicYear?.trim() || branchObj?.academicYear || '2026-27';
     const hasDivision =
       Boolean(activeDetailStudent.divisionName?.trim()) &&
       activeDetailStudent.divisionName.trim().toLowerCase() !== 'no division';
 
-    const customHeads =
-      activeDetailStudent.feeOverride &&
-      activeDetailStudent.feeHeadAmounts &&
-      Object.keys(activeDetailStudent.feeHeadAmounts).length > 0
-        ? activeDetailStudent.feeHeadAmounts
-        : null;
-    const headAmountsMap: Record<string, number> = Object.fromEntries(
-      activeFeeHeads.map((h) => [
-        h.id,
-        customHeads
-          ? Math.max(0, Math.round(Number(customHeads[h.id]) || 0))
-          : detailSnap.mappedStructure
-            ? getStructureHeadAmount(detailSnap.mappedStructure, h.id)
-            : 0,
-      ]),
+    const {rows: headBreakdownRows, hasHeadDiscounts} = buildStudentHeadLedger(
+      activeDetailStudent,
+      detailSnap.mappedStructure,
+      activeFeeHeads,
+      detailSnap.discountAmount,
+      transactions,
+      detailSnap.termSchedule,
     );
-    const hasHeadDiscounts = Boolean(
-      activeDetailStudent.feeHeadDiscounts &&
-        Object.values(activeDetailStudent.feeHeadDiscounts).some((d) => Number(d?.value) > 0),
-    );
-
-    const headBreakdownRows = activeFeeHeads.map((h) => {
-      const gross = headAmountsMap[h.id] ?? 0;
-      const rule = activeDetailStudent.feeHeadDiscounts?.[h.id];
-      const discountRupees = hasHeadDiscounts ? computeFeeHeadDiscountRupees(gross, rule) : 0;
-      const net = Math.max(0, gross - discountRupees);
-      return {
-        head: h,
-        gross,
-        rule,
-        discountRupees,
-        net,
-      };
-    });
+    const headAmountsMap: Record<string, number> = {};
+    for (const row of headBreakdownRows) {
+      headAmountsMap[row.baseHeadId] = (headAmountsMap[row.baseHeadId] ?? 0) + row.gross;
+    }
 
     const studentTransactions = transactions.filter((t) => t.studentId === activeDetailStudent.id);
     const activeReceiptCount = studentTransactions.filter((t) => t.status !== 'Cancelled').length;
@@ -819,321 +1588,124 @@ export const FeesView: React.FC<FeesViewProps> = ({
     const formStudentBalance = detailSnap.balance;
     const formAmountNum = Math.max(0, Number(payAmount) || 0);
     const formRemainingAfterPay = Math.max(0, formStudentBalance - formAmountNum);
+    const detailAllocation = allocateCurrentPaymentLowestFirst(
+      headBreakdownRows,
+      payFeeHeads,
+      formAmountNum,
+    );
+    const detailHeadSelectOptions = buildMultiSelectOptions(
+      headBreakdownRows,
+      payFeeHeads,
+      detailAllocation.effectiveDueByHead,
+      detailAllocation.displayAllocatedByHead,
+    );
 
     return (
       <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={closeStudentDetail}
-            className={secondaryButtonClassName}
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to Fees &amp; Receipts</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            {detailFeeRefreshing && (
-              <span className="text-xs font-medium text-slate-500 px-2.5 py-1 rounded-xl bg-white border border-[#EAE6F0]">
-                Syncing fee details...
-              </span>
-            )}
-            {canModifyStudentFee && (
-              <button
-                type="button"
-                onClick={openModifyFee}
-                disabled={detailFeeRefreshing}
-                className={primaryButtonClassName}
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Modify Fee</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Student Header Summary */}
-        <div className="luxury-card rounded-3xl border border-[#EAE6F0] bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <span
-              className={`w-12 h-12 rounded-2xl flex items-center justify-center text-sm font-bold shrink-0 ${getPastelAvatarClass(
-                activeDetailStudent.id,
-              )}`}
-            >
-              {getInitials(activeDetailStudent.name)}
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-slate-900 truncate">
-                  {activeDetailStudent.name}
-                </h2>
-                <StatusLabel
-                  label={detailSnap.feeState}
-                  tone={getToneForStatus(detailSnap.feeState)}
-                />
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
-                {activeDetailStudent.admissionNo} · {activeDetailStudent.className}
-                {hasDivision ? ` (${activeDetailStudent.divisionName})` : ''} · {branchName} · AY{' '}
-                {academicSessionYear}
-              </p>
-              <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                Parent: {activeDetailStudent.parentName} ({activeDetailStudent.parentPhone})
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 text-xs border-t sm:border-t-0 pt-3 sm:pt-0 border-[#EFEBF5] shrink-0">
-            <div>
-              <span className="text-slate-400 block">Decided Fee</span>
-              <strong className="text-base font-bold text-[#5B21B6] tabular-nums">
-                {formatINR(detailSnap.netFee)}
-              </strong>
-            </div>
-            <div>
-              <span className="text-slate-400 block">Paid So Far</span>
-              <strong className="text-base font-bold text-[#047857] tabular-nums">
-                {formatINR(detailSnap.paidAmount)}
-              </strong>
-            </div>
-            <div>
-              <span className="text-slate-400 block">Balance Due</span>
-              <strong
-                className={`text-base font-bold tabular-nums ${
-                  detailSnap.balance > 0 ? 'text-[#BE123C]' : 'text-slate-700'
-                }`}
-              >
-                {formatINR(detailSnap.balance)}
-              </strong>
-            </div>
-          </div>
-        </div>
-
-        {/* Top Workspace: Compact KPI Cards (Left) & Collect Fee Payment Box (Right) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <div className="lg:col-span-5 grid grid-cols-2 gap-2.5 sm:gap-3 content-start">
-            <KpiCard
-              size="xs"
-              tone="sky"
-              icon={Receipt}
-              label="Class Fee"
-              value={formatINR(detailSnap.grossAnnualFee)}
-              subtitle={
-                detailSnap.mappedStructure
-                  ? `${detailSnap.mappedStructure.className} structure`
-                  : 'Annual base fee'
-              }
-            />
-            <KpiCard
-              size="xs"
-              tone="amber"
-              icon={Sparkles}
-              label="Approved Discount"
-              value={formatINR(detailSnap.discountAmount)}
-              subtitle={detailSnap.discountAmount > 0 ? 'Concession applied' : 'No concession'}
-            />
-            <KpiCard
-              size="xs"
-              highlighted
-              tone="lavender"
-              icon={CreditCard}
-              label="Decided Fee"
-              value={formatINR(detailSnap.netFee)}
-              subtitle={`${paidPct}% collected`}
-            />
-            <KpiCard
-              size="xs"
-              tone="emerald"
-              icon={CheckCircle2}
-              label="Total Paid"
-              value={formatINR(detailSnap.paidAmount)}
-              subtitle={`${activeReceiptCount} active receipt${activeReceiptCount === 1 ? '' : 's'}`}
-            />
-            <div className="col-span-2">
-              <KpiCard
-                size="xs"
-                highlighted
-                tone={detailSnap.balance > 0 ? 'rose' : 'emerald'}
-                icon={Wallet}
-                label="Balance Due"
-                value={formatINR(detailSnap.balance)}
-                badge={
-                  <StatusLabel
-                    label={detailSnap.feeState}
-                    tone={getToneForStatus(detailSnap.feeState)}
-                  />
-                }
-                subtitle={
-                  detailSnap.isAnnualDueWholeYear
-                    ? `Payable in ${academicSessionYear} (till ${formatShortDate(detailSnap.effectiveDueDate)})`
-                    : `Due ${formatShortDate(detailSnap.effectiveDueDate)}`
-                }
-              />
-            </div>
-          </div>
-
-          {/* Right: Collect Fee Payment Box */}
-          <div className="lg:col-span-7 luxury-card rounded-3xl border border-[#EAE6F0] bg-white p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Collect Fee Payment</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Record full or partial payment and issue a receipt
-                </p>
-              </div>
-              {detailSnap.balance > 0 && (
-                <span className="rounded-xl bg-[#FFF1F3] border border-[#FECDD6] px-2.5 py-1 text-[11px] font-bold text-[#BE123C] tabular-nums shrink-0">
-                  Due {formatINR(detailSnap.balance)}
+        <PageHeader
+          eyebrow="Fees & Receipts · Student Fee Ledger"
+          title={activeDetailStudent.name}
+          subtitle={`${activeDetailStudent.admissionNo} · ${activeDetailStudent.className}${
+            hasDivision ? ` (${activeDetailStudent.divisionName})` : ''
+          } · ${branchName} · AY ${academicSessionYear} · Parent: ${activeDetailStudent.parentName} (${activeDetailStudent.parentPhone})`}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {detailFeeRefreshing && (
+                <span className="text-xs font-medium text-slate-500 px-2.5 py-1.5 rounded-xl bg-white border border-[#EAE6F0]">
+                  Syncing fee details...
                 </span>
               )}
+              {canModifyStudentFee && (
+                <button
+                  type="button"
+                  onClick={openModifyFee}
+                  disabled={detailFeeRefreshing}
+                  className={primaryButtonClassName}
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Modify Fee</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeStudentDetail}
+                className={secondaryButtonClassName}
+              >
+                <ArrowLeft className="w-4 h-4 text-slate-600" />
+                <span>Back to Fees &amp; Receipts</span>
+              </button>
+            </div>
+          }
+        />
+
+        {/* 2-Column Top Workspace: Left (5 cols) = KPI Cards Above + Mapped Fee Structure Below | Right (7 cols) = Collect Fee Payment */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          {/* LEFT: Compact KPI Cards Above + Mapped Fee Structure Below */}
+          <div className="lg:col-span-5 flex flex-col gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              <KpiCard
+                size="xxs"
+                tone="sky"
+                icon={ReceiptIndianRupee}
+                label="Class Fee"
+                value={formatINR(detailSnap.grossAnnualFee)}
+                subtitle={
+                  detailSnap.mappedStructure
+                    ? `${detailSnap.mappedStructure.className} structure`
+                    : 'Annual base fee'
+                }
+              />
+              <KpiCard
+                size="xxs"
+                tone="amber"
+                icon={Sparkles}
+                label="Discount"
+                value={formatINR(detailSnap.discountAmount)}
+                subtitle={detailSnap.discountAmount > 0 ? 'Concession applied' : 'No concession'}
+              />
+              <KpiCard
+                size="xxs"
+                highlighted
+                tone="lavender"
+                icon={CreditCard}
+                label="Decided Fee"
+                value={formatINR(detailSnap.netFee)}
+                subtitle={`${paidPct}% collected`}
+              />
+              <KpiCard
+                size="xxs"
+                tone="emerald"
+                icon={CheckCircle2}
+                label="Total Paid"
+                value={formatINR(detailSnap.paidAmount)}
+                subtitle={`${activeReceiptCount} active receipt${activeReceiptCount === 1 ? '' : 's'}`}
+              />
+              <div className="col-span-2 sm:col-span-2">
+                <KpiCard
+                  size="xxs"
+                  highlighted
+                  tone={detailSnap.balance > 0 ? 'rose' : 'emerald'}
+                  icon={Wallet}
+                  label="Balance Due"
+                  value={formatINR(detailSnap.balance)}
+                  badge={
+                    <StatusLabel
+                      label={detailSnap.feeState}
+                      tone={getToneForStatus(detailSnap.feeState)}
+                    />
+                  }
+                  subtitle={
+                    detailSnap.isAnnualDueWholeYear
+                      ? `Payable in ${academicSessionYear} (till ${formatShortDate(detailSnap.effectiveDueDate)})`
+                      : `Due ${formatShortDate(detailSnap.effectiveDueDate)}`
+                  }
+                />
+              </div>
             </div>
 
-            {detailSnap.balance === 0 ? (
-              <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-4 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#047857]">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>All Fees Settled · Balance ₹0</span>
-                </div>
-                <p className="text-xs text-[#065F46]">
-                  The decided annual fee of {formatINR(detailSnap.netFee)} has been paid in full.
-                  {canModifyStudentFee ? ' Use Modify Fee above if adjustments are needed.' : ''}
-                </p>
-              </div>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  if (payStudentId !== activeDetailStudent.id) {
-                    setPayStudentId(activeDetailStudent.id);
-                  }
-                  void handleRecordPayment(e);
-                }}
-                className="space-y-3.5"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <FieldLabel label="Fee Head" required />
-                    <PastelSelect
-                      ariaLabel="Fee Head"
-                      value={payFeeHead}
-                      onChange={setPayFeeHead}
-                      options={[
-                        ...activeFeeHeads.map((h) => ({value: h.name, label: h.name})),
-                        {value: 'Full Annual Fee', label: 'Full Annual Fee'},
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel label="Amount Received (₹)" required />
-                    <input
-                      type="number"
-                      min={1}
-                      value={payAmount}
-                      onChange={(e) => {
-                        if (payStudentId !== activeDetailStudent.id) {
-                          setPayStudentId(activeDetailStudent.id);
-                        }
-                        setPayAmount(e.target.value);
-                      }}
-                      required
-                      className={inputClassName}
-                    />
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPayStudentId(activeDetailStudent.id);
-                          setPayAmount(String(formStudentBalance));
-                        }}
-                        className="rounded-lg bg-[#F5F3FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE]"
-                      >
-                        Full ({formatINR(formStudentBalance)})
-                      </button>
-                      {formStudentBalance > 2000 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayStudentId(activeDetailStudent.id);
-                            setPayAmount(String(Math.round(formStudentBalance / 2)));
-                          }}
-                          className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-200"
-                        >
-                          50% ({formatINR(Math.round(formStudentBalance / 2))})
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <FieldLabel label="Mode of Payment" required />
-                  <PastelSelect
-                    ariaLabel="Mode of Payment"
-                    value={payMode}
-                    onChange={(v) => setPayMode(v as PaymentMode)}
-                    options={PAYMENT_MODES.map((m) => ({value: m, label: m}))}
-                  />
-                </div>
-
-                <PaymentScreenshotField
-                  studentName={activeDetailStudent.name}
-                  pendingDataUrl={pendingScreenshotDataUrl}
-                  confirmedUrl={confirmedScreenshotUrl}
-                  confirming={confirmingScreenshot}
-                  error={screenshotError}
-                  onPendingChange={(dataUrl) => {
-                    setScreenshotError(null);
-                    setConfirmedScreenshotUrl(null);
-                    setPendingScreenshotDataUrl(dataUrl);
-                  }}
-                  onConfirmedChange={setConfirmedScreenshotUrl}
-                  onConfirmingChange={setConfirmingScreenshot}
-                  onError={setScreenshotError}
-                />
-
-                <div>
-                  <FieldLabel label="Note / Reference" />
-                  <input
-                    type="text"
-                    value={payRemarks}
-                    onChange={(e) => setPayRemarks(e.target.value)}
-                    placeholder="UTR / Cheque no. / installment reference"
-                    className={inputClassName}
-                  />
-                </div>
-
-                <div className="rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] px-3.5 py-2.5 flex items-center justify-between text-xs">
-                  <span className="text-slate-600 font-medium">Remaining Balance</span>
-                  <strong className="text-[#5B21B6] font-bold tabular-nums">
-                    {formatINR(formRemainingAfterPay)}
-                  </strong>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={
-                    submittingPay ||
-                    confirmingScreenshot ||
-                    formAmountNum <= 0 ||
-                    Boolean(pendingScreenshotDataUrl && !confirmedScreenshotUrl)
-                  }
-                  className={`w-full ${primaryButtonClassName}`}
-                >
-                  <IndianRupee className="w-4 h-4" />
-                  <span>
-                    {submittingPay ? 'Submitting Payment...' : 'Submit Payment & Generate Receipt'}
-                  </span>
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom Workspace: Mapped Fee Structure (Left) & Previous Receipts (Right) */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          <div className="xl:col-span-5">
             {/* Mapped Fee Structure Card */}
-            <div className="luxury-card rounded-3xl border border-[#EAE6F0] bg-white overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#EFEBF5] flex items-center justify-between gap-3">
+            <div className="flex-1 flex flex-col luxury-card rounded-3xl border border-[#EAE6F0] bg-white overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#EFEBF5] bg-[#FAF9FC] flex items-center justify-between gap-2 shrink-0">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Mapped Fee Structure</h3>
                   <p className="text-xs text-slate-500 mt-0.5">
@@ -1145,26 +1717,53 @@ export const FeesView: React.FC<FeesViewProps> = ({
                     type="button"
                     onClick={openModifyFee}
                     disabled={detailFeeRefreshing}
-                    className="min-h-[34px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#E11D48] via-[#DB2777] to-[#7C3AED] text-xs font-semibold text-white hover:opacity-95 inline-flex items-center gap-1.5 shrink-0"
+                    className="min-h-[30px] px-2.5 py-1 rounded-xl border border-[#DDD6FE] bg-white text-xs font-semibold text-[#6D28D9] hover:bg-[#F5F3FF] inline-flex items-center gap-1.5 shrink-0"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    <span>Modify Fee</span>
+                    <span>Edit</span>
                   </button>
                 )}
               </div>
 
-              <div className="divide-y divide-[#F2EEF7]">
+              <div className="flex-1 flex flex-col divide-y divide-[#F2EEF7]">
                 {headBreakdownRows.map((row) => (
                   <div
                     key={row.head.id}
-                    className="px-5 py-3 flex items-center justify-between gap-3 text-xs"
+                    className={`px-4 py-2 flex items-center justify-between gap-2 text-xs ${
+                      row.carriedForwardToTerm2 ? 'bg-[#FFFBEB]/60' : ''
+                    }`}
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-900 truncate">{row.head.name}</p>
-                      <p className="text-[11px] text-slate-500">{row.head.frequency}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {row.termPhase ? row.periodLabel : row.head.frequency}
+                        {row.carriedForwardToTerm2 && (
+                          <span className="ml-1.5 font-semibold text-[#B45309]">
+                            · Carry Fwd {formatINR(row.remaining)} to 2nd Term
+                          </span>
+                        )}
+                        {row.carryForwardAmount > 0 && (
+                          <span className="ml-1.5 font-semibold text-[#5B21B6]">
+                            · Incl. {formatINR(row.carryForwardAmount)} 1st Term C/F
+                          </span>
+                        )}
+                      </p>
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-bold text-slate-900 tabular-nums">{formatINR(row.net)}</p>
+                      {row.carryForwardAmount > 0 && (
+                        <p className="text-[10.5px] font-semibold text-[#5B21B6] tabular-nums">
+                          Payable w/ C/F: {formatINR(row.effectiveRemaining)}
+                        </p>
+                      )}
+                      {row.alreadyPaid > 0 && row.remaining > 0 && (
+                        <p className="text-[10.5px] text-slate-500 tabular-nums">
+                          Paid {formatINR(row.alreadyPaid)} · Bal {formatINR(row.remaining)}
+                        </p>
+                      )}
+                      {row.remaining === 0 && row.net > 0 && (
+                        <p className="text-[10.5px] font-semibold text-[#047857]">Settled</p>
+                      )}
                       {row.discountRupees > 0 && (
                         <p className="text-[10.5px] text-[#047857] font-semibold tabular-nums">
                           {formatINR(row.gross)} - {formatINR(row.discountRupees)}
@@ -1176,7 +1775,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
                 ))}
 
                 {!hasHeadDiscounts && detailSnap.discountAmount > 0 && (
-                  <div className="px-5 py-3 flex items-center justify-between gap-3 text-xs bg-[#FFFBEB]">
+                  <div className="px-4 py-2 flex items-center justify-between gap-2 text-xs bg-[#FFFBEB]">
                     <span className="font-semibold text-[#B45309]">Additional / Flat Discount</span>
                     <span className="font-bold text-[#047857] tabular-nums">
                       -{formatINR(detailSnap.discountAmount)}
@@ -1184,7 +1783,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   </div>
                 )}
 
-                <div className="px-5 py-3.5 bg-[#FAF8FF] flex items-center justify-between gap-3 text-xs">
+                <div className="mt-auto px-4 py-2.5 bg-[#FAF8FF] flex items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">
                     Decided Annual Fee
                   </span>
@@ -1204,105 +1803,268 @@ export const FeesView: React.FC<FeesViewProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Previous Receipts */}
-          <div className="xl:col-span-7 luxury-card rounded-3xl border border-[#EAE6F0] bg-white overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#EFEBF5] flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Previous Receipts ({studentTransactions.length})
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Payment history and digital receipts for {activeDetailStudent.name}
-                </p>
+          {/* RIGHT: Collect Fee Payment Box */}
+          <div className="lg:col-span-7 flex flex-col luxury-card rounded-3xl border border-[#EAE6F0] border-t-[3px] border-t-[#6D28D9] bg-white p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2 border-b border-[#EFEBF5] pb-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                    <IndianRupee className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Collect Fee Payment</h3>
+                    <p className="text-xs text-slate-500">
+                      Record full or partial payment and forward digital receipt
+                    </p>
+                  </div>
+                </div>
+                {detailSnap.balance > 0 && (
+                  <span className="rounded-xl bg-[#FFF1F3] border border-[#FECDD6] px-2.5 py-1 text-[11px] font-bold text-[#BE123C] tabular-nums shrink-0">
+                    Due {formatINR(detailSnap.balance)}
+                  </span>
+                )}
               </div>
-              <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-bold text-[#047857] tabular-nums">
-                {activeReceiptCount} active · {formatINR(detailSnap.paidAmount)}
-              </div>
-            </div>
 
-            {studentTransactions.length === 0 ? (
-              <div className="p-6">
-                <EmptyState
-                  icon={Receipt}
-                  title="No previous receipts yet"
-                  description="Record a payment from the Collect Fee panel to generate the first numbered receipt for this student."
-                />
-              </div>
-            ) : (
-              <div className="divide-y divide-[#F2EEF7]">
-                {studentTransactions.map((tx) => (
-                  <div
-                    key={tx.id}
-                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FAF8FF] transition-colors"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center rounded-lg bg-[#F5F3FF] px-2.5 py-0.5 text-xs font-bold text-[#5B21B6]">
-                          {tx.receiptNo}
-                        </span>
-                        <StatusLabel label={tx.status} tone={getToneForStatus(tx.status)} />
-                        <span className="text-[11px] text-slate-400">
-                          {formatShortDate(tx.date)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-700">
-                        <span className="font-semibold text-slate-900">{tx.feeHead}</span>
-                        <span className="text-slate-400"> · </span>
-                        <span>{tx.paymentMode}</span>
-                        {tx.discount > 0 && (
-                          <span className="ml-2 text-[#047857] font-semibold">
-                            ({formatINR(tx.discount)} discount)
-                          </span>
-                        )}
-                      </p>
-                      {tx.remarks && <p className="text-[11px] text-slate-500">{tx.remarks}</p>}
+              {detailSnap.balance === 0 ? (
+                <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] p-4 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#047857]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>All Fees Settled · Balance ₹0</span>
+                  </div>
+                  <p className="text-xs text-[#065F46]">
+                    The decided annual fee of {formatINR(detailSnap.netFee)} has been paid in full.
+                    {canModifyStudentFee ? ' Use Modify Fee above if adjustments are needed.' : ''}
+                  </p>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    if (payStudentId !== activeDetailStudent.id) {
+                      setPayStudentId(activeDetailStudent.id);
+                    }
+                    void handleRecordPayment(e);
+                  }}
+                  className="flex-1 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-4">
+                  {/* Row 1: Fee Heads Above */}
+                  <FeeHeadMultiSelect
+                    label="Select Fee Heads (Multiple Allowed)"
+                    required
+                    heads={detailHeadSelectOptions}
+                    selected={payFeeHeads}
+                    onChange={(nextHeads) =>
+                      handleFeeHeadsSelectionChange(
+                        nextHeads,
+                        headBreakdownRows,
+                        activeDetailStudent.id,
+                      )
+                    }
+                    enteredAmount={formAmountNum}
+                    unallocatedAmount={detailAllocation.unallocatedAmount}
+                  />
+
+                  {/* Row 2: Amount Received (Left) & Mode of Payment (Right) Horizontally */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <FieldLabel label="Amount Received (₹)" required />
+                      <input
+                        type="number"
+                        min={1}
+                        value={payAmount}
+                        onChange={(e) => {
+                          if (payStudentId !== activeDetailStudent.id) {
+                            setPayStudentId(activeDetailStudent.id);
+                          }
+                          setPayAmount(e.target.value);
+                        }}
+                        required
+                        className={inputClassName}
+                      />
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                      <span
-                        className={`text-sm font-bold tabular-nums mr-1 ${
-                          tx.status === 'Cancelled'
-                            ? 'text-slate-400 line-through'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {formatINR(tx.amount)}
-                      </span>
-                      {tx.screenshotUrl && (
-                        <a
-                          href={tx.screenshotUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="min-h-[34px] px-2.5 py-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-semibold text-[#047857] hover:bg-[#D1FAE5] inline-flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Proof</span>
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setReceiptTx(tx)}
-                        className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>View Receipt</span>
-                      </button>
-                      {tx.status !== 'Cancelled' && (
-                        <button
-                          type="button"
-                          onClick={() => requestOrApproveReceiptCancel(tx.id)}
-                          className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E6] inline-flex items-center gap-1"
-                        >
-                          <Ban className="w-3.5 h-3.5" />
-                          <span>{role === 'super_admin' ? 'Cancel' : 'Req. Cancel'}</span>
-                        </button>
-                      )}
+                    <div>
+                      <FieldLabel label="Mode of Payment (Cash / Cheque)" required />
+                      <PastelSelect
+                        ariaLabel="Mode of Payment"
+                        value={payMode}
+                        onChange={(v) => handlePaymentModeChange(v as PaymentMode)}
+                        options={COLLECTION_PAYMENT_MODES.map((m) => ({value: m, label: m}))}
+                      />
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
+
+                  {payMode === 'Cheque' && (
+                    <PaymentScreenshotField
+                      studentName={activeDetailStudent.name}
+                      pendingDataUrl={pendingScreenshotDataUrl}
+                      confirmedUrl={confirmedScreenshotUrl}
+                      confirming={confirmingScreenshot}
+                      error={screenshotError}
+                      onPendingChange={(dataUrl) => {
+                        setScreenshotError(null);
+                        setConfirmedScreenshotUrl(null);
+                        setPendingScreenshotDataUrl(dataUrl);
+                      }}
+                      onConfirmedChange={setConfirmedScreenshotUrl}
+                      onConfirmingChange={setConfirmingScreenshot}
+                      onError={setScreenshotError}
+                    />
+                  )}
+
+                  {/* Row 2: Note / Reference (Left) | Remaining Balance (Right) */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                    <div className="md:col-span-7">
+                      <FieldLabel label="Note / Reference" />
+                      <input
+                        type="text"
+                        value={payRemarks}
+                        onChange={(e) => setPayRemarks(e.target.value)}
+                        placeholder={
+                          payMode === 'Cheque'
+                            ? 'Cheque no., bank name, or installment note'
+                            : 'Cash receipt note or installment reference'
+                        }
+                        className={inputClassName}
+                      />
+                    </div>
+
+                    <div className="md:col-span-5 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-3.5 h-10 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 font-medium truncate">
+                        Remaining Balance
+                      </span>
+                      <strong className="text-[#5B21B6] font-bold tabular-nums shrink-0">
+                        {formatINR(formRemainingAfterPay)}
+                      </strong>
+                    </div>
+                  </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      submittingPay ||
+                      confirmingScreenshot ||
+                      payFeeHeads.length === 0 ||
+                      formAmountNum <= 0 ||
+                      (payMode === 'Cheque' &&
+                        Boolean(pendingScreenshotDataUrl && !confirmedScreenshotUrl))
+                    }
+                    className={`w-full ${primaryButtonClassName}`}
+                  >
+                    <IndianRupee className="w-4 h-4" />
+                    <span>
+                      {submittingPay
+                        ? 'Generating & Forwarding Receipt...'
+                        : 'Submit Payment & Forward Receipt'}
+                    </span>
+                  </button>
+                </form>
+              )}
           </div>
+        </div>
+
+        {/* FULL WIDTH BOTTOM: Previous Receipts History Section */}
+        <div className="luxury-card rounded-3xl border border-[#EAE6F0] border-t-[3px] border-t-[#10B981] bg-white overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FAF9FC] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Previous Receipts ({studentTransactions.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Payment history and printable receipts for {activeDetailStudent.name}
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#059669] to-[#047857] px-3 py-1.5 text-xs font-bold text-white shadow-2xs tabular-nums">
+                  <ReceiptIndianRupee className="w-3.5 h-3.5 text-white/90 shrink-0" />
+                  <span>
+                    {activeReceiptCount} Receipt{activeReceiptCount === 1 ? '' : 's'} · Total{' '}
+                    {formatINR(detailSnap.paidAmount)}
+                  </span>
+                </div>
+              </div>
+
+              {studentTransactions.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    icon={ReceiptIndianRupee}
+                    title="No previous receipts yet"
+                    description="Record a payment from the Collect Fee panel above to generate the first numbered receipt for this student."
+                  />
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F2EEF7]">
+                  {studentTransactions.map((tx) => (
+                    <div
+                      key={tx.id}
+                      className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FAF8FF] transition-colors"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center rounded-lg bg-[#F5F3FF] px-2.5 py-0.5 text-xs font-bold text-[#5B21B6]">
+                            {tx.receiptNo}
+                          </span>
+                          <StatusLabel label={tx.status} tone={getToneForStatus(tx.status)} />
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            {formatShortDate(tx.date)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700">
+                          <span className="font-semibold text-slate-900">{tx.feeHead}</span>
+                          <span className="text-slate-400"> · </span>
+                          <span>{tx.paymentMode}</span>
+                          {tx.discount > 0 && (
+                            <span className="ml-2 text-[#047857] font-semibold">
+                              ({formatINR(tx.discount)} discount)
+                            </span>
+                          )}
+                        </p>
+                        {tx.remarks && <p className="text-[11px] text-slate-500">{tx.remarks}</p>}
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <span
+                          className={`text-sm font-bold tabular-nums mr-1 ${
+                            tx.status === 'Cancelled'
+                              ? 'text-[#BE123C] line-through'
+                              : 'text-slate-900'
+                          }`}
+                        >
+                          {formatINR(tx.amount)}
+                        </span>
+                        {tx.screenshotUrl && (
+                          <a
+                            href={tx.screenshotUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="min-h-[34px] px-2.5 py-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-semibold text-[#047857] hover:bg-[#D1FAE5] inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Proof</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setReceiptTx(tx)}
+                          className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] inline-flex items-center gap-1"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>View Receipt</span>
+                        </button>
+                        {tx.status !== 'Cancelled' && (
+                          <button
+                            type="button"
+                            onClick={() => openCancelReceiptModal(tx)}
+                            className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E6] inline-flex items-center gap-1"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>{role === 'super_admin' ? 'Cancel' : 'Req. Cancel'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
         </div>
 
         <StudentFeeModifyModal
@@ -1350,6 +2112,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
         />
 
         <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
+        {cancelReceiptModal}
       </div>
     );
   }
@@ -1361,91 +2124,149 @@ export const FeesView: React.FC<FeesViewProps> = ({
         title="Fees & Receipts"
         subtitle="Student fee ledger, collections, digital receipts, and class fee rates"
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-2xl border border-[#EAE6F0] bg-white p-1 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setTab('students')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  tab === 'students'
-                    ? 'bg-[#6D28D9] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <UsersRound className="w-3.5 h-3.5" />
-                <span>Students</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('receipts')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  tab === 'receipts'
-                    ? 'bg-[#6D28D9] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Receipt className="w-3.5 h-3.5" />
-                <span>Receipts ({scopedTransactions.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('structure')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  tab === 'structure'
-                    ? 'bg-[#6D28D9] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>Fee Rates</span>
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => openCollectForStudent(scopedStudents[0]?.id || 'stu-02')}
-              className={primaryButtonClassName}
-            >
-              <IndianRupee className="w-4 h-4" />
-              <span>Collect Fee</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => openCollectForStudent(scopedStudents[0]?.id || 'stu-02')}
+            className={primaryButtonClassName}
+          >
+            <IndianRupee className="w-4 h-4" />
+            <span>Collect Fee</span>
+          </button>
         }
       />
 
-      {/* Financial Overview KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-        <KpiCard
-          tone="emerald"
-          icon={CheckCircle2}
-          label="Total Collected"
-          value={formatINR(totalCollected)}
-          subtitle={`${paidReceipts.length} paid receipt${paidReceipts.length === 1 ? '' : 's'}`}
-          compact
-        />
-        <KpiCard
-          tone="amber"
-          icon={Wallet}
-          label="Pending Balance"
-          value={formatINR(pendingBalanceTotal)}
-          subtitle={`${pendingStudentsCount} student${pendingStudentsCount === 1 ? '' : 's'} with due`}
-          compact
-        />
-        <KpiCard
-          tone="rose"
-          icon={AlertTriangle}
-          label="Overdue Dues"
-          value={formatINR(overdueAmountTotal)}
-          subtitle={`${overdueRows.length} student${overdueRows.length === 1 ? '' : 's'} overdue`}
-          compact
-        />
-        <KpiCard
-          tone="lavender"
-          icon={CreditCard}
-          label="Cancellation Requests"
-          value={pendingCancellationCount}
-          subtitle="Awaiting approval"
-          compact
-        />
+      {/* Top Row: Left = Reduced-size Financial KPI Cards | Right = Students, Receipts & Fee Rates Toggles */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* Left Side: Reduced-size KPI Cards */}
+        <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <KpiCard
+            tone="emerald"
+            icon={CheckCircle2}
+            label="Total Collected"
+            value={formatINR(totalCollected)}
+            subtitle={`${paidReceipts.length} paid receipt${paidReceipts.length === 1 ? '' : 's'}`}
+            size="xs"
+          />
+          <KpiCard
+            tone="amber"
+            icon={Wallet}
+            label="Pending Balance"
+            value={formatINR(pendingBalanceTotal)}
+            subtitle={`${pendingStudentsCount} student${pendingStudentsCount === 1 ? '' : 's'} with due`}
+            size="xs"
+          />
+          <KpiCard
+            tone="rose"
+            icon={AlertTriangle}
+            label="Overdue Dues"
+            value={formatINR(overdueAmountTotal)}
+            subtitle={`${overdueRows.length} student${overdueRows.length === 1 ? '' : 's'} overdue`}
+            size="xs"
+          />
+          <KpiCard
+            tone="lavender"
+            icon={CreditCard}
+            label="Cancellations"
+            value={pendingCancellationCount}
+            subtitle="Awaiting approval"
+            size="xs"
+          />
+        </div>
+
+        {/* Right Side: Bold Action Toggle Cards (Distinct from White KPI Stat Cards) */}
+        <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            aria-pressed={tab === 'students'}
+            onClick={() => setTab('students')}
+            className={`group rounded-2xl bg-gradient-to-br from-[#7C3AED] via-[#6D28D9] to-[#4C1D95] p-3.5 text-left text-white transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+              tab === 'students'
+                ? 'ring-2 ring-[#C4B5FD] ring-offset-2 shadow-[0_14px_26px_-10px_rgba(109,40,217,0.7)] -translate-y-0.5'
+                : 'opacity-85 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_10px_22px_-10px_rgba(109,40,217,0.5)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="w-8 h-8 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
+                <UsersRound className="w-4 h-4" />
+              </span>
+              {tab === 'students' ? (
+                <span className="rounded-full bg-white/25 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
+                  Active
+                </span>
+              ) : (
+                <ArrowRight className="w-4 h-4 text-white/80 transition-transform group-hover:translate-x-0.5" />
+              )}
+            </div>
+            <div>
+              <p className="text-[13px] font-bold text-white leading-tight">Students</p>
+              <p className="text-[10.5px] text-white/85 leading-tight mt-0.5">
+                {scopedStudents.length} fee ledger{scopedStudents.length === 1 ? '' : 's'}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={tab === 'receipts'}
+            onClick={() => setTab('receipts')}
+            className={`group rounded-2xl bg-gradient-to-br from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] p-3.5 text-left text-white transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+              tab === 'receipts'
+                ? 'ring-2 ring-[#93C5FD] ring-offset-2 shadow-[0_14px_26px_-10px_rgba(37,99,235,0.7)] -translate-y-0.5'
+                : 'opacity-85 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_10px_22px_-10px_rgba(37,99,235,0.5)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="w-8 h-8 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
+                <ReceiptIndianRupee className="w-4 h-4" />
+              </span>
+              {tab === 'receipts' ? (
+                <span className="rounded-full bg-white/25 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
+                  Active
+                </span>
+              ) : (
+                <ArrowRight className="w-4 h-4 text-white/80 transition-transform group-hover:translate-x-0.5" />
+              )}
+            </div>
+            <div>
+              <p className="text-[13px] font-bold text-white leading-tight">
+                Receipts ({scopedTransactions.length})
+              </p>
+              <p className="text-[10.5px] text-white/85 leading-tight mt-0.5">
+                Payments &amp; printables
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={tab === 'structure'}
+            onClick={() => setTab('structure')}
+            className={`group rounded-2xl bg-gradient-to-br from-[#059669] via-[#047857] to-[#065F46] p-3.5 text-left text-white transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+              tab === 'structure'
+                ? 'ring-2 ring-[#6EE7B7] ring-offset-2 shadow-[0_14px_26px_-10px_rgba(5,150,105,0.7)] -translate-y-0.5'
+                : 'opacity-85 hover:opacity-100 hover:-translate-y-0.5 shadow-[0_10px_22px_-10px_rgba(5,150,105,0.5)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="w-8 h-8 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
+                <Settings2 className="w-4 h-4" />
+              </span>
+              {tab === 'structure' ? (
+                <span className="rounded-full bg-white/25 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
+                  Active
+                </span>
+              ) : (
+                <ArrowRight className="w-4 h-4 text-white/80 transition-transform group-hover:translate-x-0.5" />
+              )}
+            </div>
+            <div>
+              <p className="text-[13px] font-bold text-white leading-tight">Fee Rates</p>
+              <p className="text-[10.5px] text-white/85 leading-tight mt-0.5">
+                Class fee matrix
+              </p>
+            </div>
+          </button>
+        </div>
       </div>
 
       {/* DEFAULT VIEW: SEARCH & FILTERS + STUDENTS LIST TABLE */}
@@ -1467,34 +2288,6 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   Clear all filters
                 </button>
               )}
-            </div>
-
-            {/* Quick Filter Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              {(
-                [
-                  {key: 'overdue', label: 'Overdue now'},
-                  {key: 'due_today', label: 'Due today'},
-                  {key: 'due_month', label: 'Due this month'},
-                  {key: 'paid', label: 'Fully paid'},
-                ] as const
-              ).map((chip) => {
-                const active = quickFilter === chip.key;
-                return (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    onClick={() => setQuickFilter(active ? 'ALL' : chip.key)}
-                    className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
-                      active
-                        ? 'border-[#6D28D9] bg-[#F5F3FF] text-[#4C1D95] font-semibold shadow-2xs'
-                        : 'border-[#EAE6F0] bg-white text-slate-600 hover:border-[#DDD6FE] hover:text-slate-900'
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
             </div>
 
             {/* Search + Branch + Class + Division (if available) + Status + Dates */}
@@ -1771,20 +2564,36 @@ export const FeesView: React.FC<FeesViewProps> = ({
       {/* RECEIPTS VIEW */}
       {tab === 'receipts' && (
         <div className="space-y-4">
-          <div className="luxury-card rounded-3xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={receiptSearch}
-                onChange={(e) => setReceiptSearch(e.target.value)}
-                placeholder="Search receipt no., student name, admission no., or fee head..."
-                className={`${inputClassName} pl-10`}
-              />
+          <div className="luxury-card rounded-3xl border border-[#EAE6F0] bg-white p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <Filter className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span>Filters</span>
+              </span>
+              {hasActiveReceiptFilters && (
+                <button
+                  type="button"
+                  onClick={resetReceiptFilters}
+                  className="text-xs font-semibold text-[#6D28D9] hover:underline"
+                >
+                  Clear all filters
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="w-40">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={receiptSearch}
+                  onChange={(e) => setReceiptSearch(e.target.value)}
+                  placeholder="Search receipt no., student name, admission no., or fee head..."
+                  className={`${inputClassName} pl-10 h-10`}
+                />
+              </div>
+
+              <div className="w-36">
                 <PastelSelect
                   ariaLabel="Filter by payment mode"
                   value={receiptModeFilter}
@@ -1792,11 +2601,11 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   size="sm"
                   options={[
                     {value: 'ALL', label: 'All Modes'},
-                    ...PAYMENT_MODES.map((m) => ({value: m, label: m})),
+                    ...RECEIPT_FILTER_PAYMENT_MODES.map((m) => ({value: m, label: m})),
                   ]}
                 />
               </div>
-              <div className="w-44">
+              <div className="w-40">
                 <PastelSelect
                   ariaLabel="Filter by receipt status"
                   value={receiptStatusFilter}
@@ -1810,15 +2619,41 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   ]}
                 />
               </div>
-              <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2 text-xs font-semibold text-[#047857] tabular-nums">
-                {filteredTransactions.length} · {formatINR(filteredReceiptsTotal)}
+              <div className="w-[144px]">
+                <input
+                  type="date"
+                  aria-label="Receipt from date"
+                  title="From Date"
+                  value={receiptFromDate}
+                  onChange={(e) => setReceiptFromDate(e.target.value)}
+                  className={`${inputClassName} h-10 text-xs`}
+                />
+              </div>
+              <div className="w-[144px]">
+                <input
+                  type="date"
+                  aria-label="Receipt to date"
+                  title="To Date"
+                  value={receiptToDate}
+                  min={receiptFromDate || undefined}
+                  onChange={(e) => setReceiptToDate(e.target.value)}
+                  className={`${inputClassName} h-10 text-xs`}
+                />
+              </div>
+              <div className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#059669] to-[#047857] px-3.5 py-2 text-xs font-bold text-white shadow-[0_6px_16px_-6px_rgba(5,150,105,0.55)] tabular-nums">
+                <ReceiptIndianRupee className="w-3.5 h-3.5 text-white/90 shrink-0" />
+                <span>
+                  {filteredTransactions.length} Receipt
+                  {filteredTransactions.length === 1 ? '' : 's'} · Total{' '}
+                  {formatINR(filteredReceiptsTotal)}
+                </span>
               </div>
             </div>
           </div>
 
           {filteredTransactions.length === 0 ? (
             <EmptyState
-              icon={Receipt}
+              icon={ReceiptIndianRupee}
               title={
                 scopedTransactions.length === 0
                   ? 'No fee receipts recorded'
@@ -1911,7 +2746,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
                                 {tx.status !== 'Cancelled' && (
                                   <button
                                     type="button"
-                                    onClick={() => requestOrApproveReceiptCancel(tx.id)}
+                                    onClick={() => openCancelReceiptModal(tx)}
                                     className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E8] inline-flex items-center gap-1.5"
                                   >
                                     <Ban className="w-3.5 h-3.5" />
@@ -1973,7 +2808,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
                         {tx.status !== 'Cancelled' && (
                           <button
                             type="button"
-                            onClick={() => requestOrApproveReceiptCancel(tx.id)}
+                            onClick={() => openCancelReceiptModal(tx)}
                             className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] text-xs font-semibold text-[#BE123C]"
                           >
                             <Ban className="w-3.5 h-3.5" />
@@ -2119,19 +2954,36 @@ export const FeesView: React.FC<FeesViewProps> = ({
             )}
           </div>
 
+          <FeeHeadMultiSelect
+            label="Select Fee Heads (Multiple Allowed)"
+            required
+            heads={
+              modalHeadLedger && modalAllocation
+                ? buildMultiSelectOptions(
+                    modalHeadLedger.rows,
+                    payFeeHeads,
+                    modalAllocation.effectiveDueByHead,
+                    modalAllocation.displayAllocatedByHead,
+                  )
+                : activeFeeHeads.map((h) => ({
+                    id: h.id,
+                    name: h.name,
+                    amount: selectedPaySnapshot?.mappedStructure
+                      ? getStructureHeadAmount(selectedPaySnapshot.mappedStructure, h.id)
+                      : undefined,
+                  }))
+            }
+            selected={payFeeHeads}
+            onChange={(nextHeads) =>
+              modalHeadLedger
+                ? handleFeeHeadsSelectionChange(nextHeads, modalHeadLedger.rows)
+                : setPayFeeHeads(nextHeads)
+            }
+            enteredAmount={enteredAmountNum}
+            unallocatedAmount={modalAllocation?.unallocatedAmount ?? 0}
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Fee Head" required />
-              <PastelSelect
-                ariaLabel="Fee Head"
-                value={payFeeHead}
-                onChange={setPayFeeHead}
-                options={[
-                  ...activeFeeHeads.map((h) => ({value: h.name, label: h.name})),
-                  {value: 'Full Annual Fee', label: 'Full Annual Fee'},
-                ]}
-              />
-            </div>
             <div>
               <FieldLabel label="Amount Received (₹)" required />
               <input
@@ -2142,63 +2994,47 @@ export const FeesView: React.FC<FeesViewProps> = ({
                 required
                 className={inputClassName}
               />
-              {selectedStudentBalance > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPayAmount(String(selectedStudentBalance))}
-                    className="rounded-lg bg-[#F5F3FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE]"
-                  >
-                    Full ({formatINR(selectedStudentBalance)})
-                  </button>
-                  {selectedStudentBalance > 2000 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPayAmount(String(Math.round(selectedStudentBalance / 2)))
-                      }
-                      className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-200"
-                    >
-                      50% ({formatINR(Math.round(selectedStudentBalance / 2))})
-                    </button>
-                  )}
-                </div>
-              )}
+            </div>
+
+            <div>
+              <FieldLabel label="Mode of Payment (Cash / Cheque)" required />
+              <PastelSelect
+                ariaLabel="Mode of Payment"
+                value={payMode}
+                onChange={(v) => handlePaymentModeChange(v as PaymentMode)}
+                options={COLLECTION_PAYMENT_MODES.map((m) => ({value: m, label: m}))}
+              />
             </div>
           </div>
 
-          <div>
-            <FieldLabel label="Mode of Payment" required />
-            <PastelSelect
-              ariaLabel="Mode of Payment"
-              value={payMode}
-              onChange={(v) => setPayMode(v as PaymentMode)}
-              options={PAYMENT_MODES.map((m) => ({value: m, label: m}))}
+          {payMode === 'Cheque' && (
+            <PaymentScreenshotField
+              studentName={selectedPayStudent?.name || 'Student'}
+              pendingDataUrl={pendingScreenshotDataUrl}
+              confirmedUrl={confirmedScreenshotUrl}
+              confirming={confirmingScreenshot}
+              error={screenshotError}
+              onPendingChange={(dataUrl) => {
+                setScreenshotError(null);
+                setConfirmedScreenshotUrl(null);
+                setPendingScreenshotDataUrl(dataUrl);
+              }}
+              onConfirmedChange={setConfirmedScreenshotUrl}
+              onConfirmingChange={setConfirmingScreenshot}
+              onError={setScreenshotError}
             />
-          </div>
-
-          <PaymentScreenshotField
-            studentName={selectedPayStudent?.name || 'Student'}
-            pendingDataUrl={pendingScreenshotDataUrl}
-            confirmedUrl={confirmedScreenshotUrl}
-            confirming={confirmingScreenshot}
-            error={screenshotError}
-            onPendingChange={(dataUrl) => {
-              setScreenshotError(null);
-              setConfirmedScreenshotUrl(null);
-              setPendingScreenshotDataUrl(dataUrl);
-            }}
-            onConfirmedChange={setConfirmedScreenshotUrl}
-            onConfirmingChange={setConfirmingScreenshot}
-            onError={setScreenshotError}
-          />
+          )}
 
           <div>
             <FieldLabel label="Note / Reference" />
             <input
               value={payRemarks}
               onChange={(e) => setPayRemarks(e.target.value)}
-              placeholder="Transaction ID, cheque number, or payment note..."
+              placeholder={
+                payMode === 'Cheque'
+                  ? 'Cheque number, bank name, or payment note...'
+                  : 'Cash receipt note or installment reference...'
+              }
               className={inputClassName}
             />
           </div>
@@ -2229,11 +3065,13 @@ export const FeesView: React.FC<FeesViewProps> = ({
               disabled={
                 submittingPay ||
                 confirmingScreenshot ||
-                Boolean(pendingScreenshotDataUrl && !confirmedScreenshotUrl)
+                payFeeHeads.length === 0 ||
+                (payMode === 'Cheque' &&
+                  Boolean(pendingScreenshotDataUrl && !confirmedScreenshotUrl))
               }
               className={primaryButtonClassName}
             >
-              {submittingPay ? 'Submitting...' : 'Submit Payment & Generate Receipt'}
+              {submittingPay ? 'Generating & Forwarding...' : 'Submit Payment & Forward Receipt'}
             </button>
           </div>
         </form>
@@ -2313,6 +3151,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
       </Modal>
 
       <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
+      {cancelReceiptModal}
     </div>
   );
 };
@@ -2336,11 +3175,28 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
       ).balance
     : 0;
 
+  const isCancelled = tx.status === 'Cancelled';
+  const isPendingCancellation = tx.status === 'Pending Cancellation';
+
   return (
     <Modal open={!!tx} onClose={onClose} title="Official Fee Receipt" maxWidth="max-w-lg">
-      <div className="printable-document bg-white rounded-3xl border border-[#EAE6F0] overflow-hidden">
+      <div
+        className={`printable-document relative bg-white rounded-3xl border overflow-hidden ${
+          isCancelled ? 'border-[#FECDD6]' : 'border-[#EAE6F0]'
+        }`}
+      >
+        {isCancelled && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden select-none"
+          >
+            <span className="-rotate-[26deg] rounded-2xl border-4 border-[#BE123C]/25 bg-white/35 px-6 py-2 text-3xl sm:text-5xl font-black tracking-[0.22em] text-[#BE123C]/22 uppercase">
+              CANCELLED
+            </span>
+          </div>
+        )}
         <div className="h-[4px] w-full pastel-ribbon" />
-        <div className="p-5 sm:p-6 space-y-5">
+        <div className="relative z-10 p-5 sm:p-6 space-y-5">
           <div className="flex items-start justify-between gap-4 border-b border-[#EFEBF5] pb-4">
             <div>
               <img
@@ -2354,7 +3210,15 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
               <p className="text-xs text-slate-500">{branch?.phone}</p>
             </div>
             <div className="text-right">
-              <span className="inline-flex items-center rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 text-[10.5px] font-semibold text-[#047857] mb-1.5">
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold mb-1.5 ${
+                  isCancelled
+                    ? 'bg-[#FFF1F3] border-[#FECDD6] text-[#BE123C]'
+                    : isPendingCancellation
+                      ? 'bg-[#FEF9E7] border-[#FDE68A] text-[#B45309]'
+                      : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                }`}
+              >
                 {tx.status}
               </span>
               <p className="text-[11px] font-bold text-slate-400">Receipt No.</p>
@@ -2387,7 +3251,13 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
           <div className="rounded-2xl bg-[#FAF8FF] border border-[#EAE6F0] p-4 space-y-2 text-sm">
             <div className="flex items-center justify-between">
               <span className="text-slate-600">{tx.feeHead}</span>
-              <span className="tabular-nums font-bold text-slate-900">{formatINR(tx.amount)}</span>
+              <span
+                className={`tabular-nums font-bold ${
+                  isCancelled ? 'text-slate-400 line-through' : 'text-slate-900'
+                }`}
+              >
+                {formatINR(tx.amount)}
+              </span>
             </div>
             {tx.discount > 0 && (
               <div className="flex items-center justify-between text-xs text-[#6D28D9]">
@@ -2396,8 +3266,14 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
               </div>
             )}
             <div className="pt-2 border-t border-[#E5E0EE] flex items-center justify-between font-bold text-slate-900">
-              <span>Total Paid ({tx.paymentMode})</span>
-              <span className="tabular-nums text-base text-[#047857]">{formatINR(tx.amount)}</span>
+              <span>{isCancelled ? `Cancelled (${tx.paymentMode})` : `Total Paid (${tx.paymentMode})`}</span>
+              <span
+                className={`tabular-nums text-base ${
+                  isCancelled ? 'text-[#BE123C] line-through' : 'text-[#047857]'
+                }`}
+              >
+                {formatINR(tx.amount)}
+              </span>
             </div>
           </div>
 
@@ -2417,7 +3293,9 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
                   className="w-12 h-12 rounded-xl object-cover border border-[#EAE6F0] bg-white shrink-0"
                 />
                 <div className="min-w-0 text-xs">
-                  <p className="font-semibold text-slate-800">Payment Screenshot</p>
+                  <p className="font-semibold text-slate-800">
+                    {tx.paymentMode === 'Cheque' ? 'Cheque Photo' : 'Payment Proof'}
+                  </p>
                   <p className="text-[11px] text-slate-500 truncate">Attached proof</p>
                 </div>
               </div>
@@ -2430,6 +3308,16 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>View</span>
               </a>
+            </div>
+          )}
+
+          {tx.forwardedToParent !== false && stu && (
+            <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#047857]">
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Auto-forwarded to parent <strong>{stu.parentName}</strong> (
+                {stu.parentEmail || stu.parentPhone})
+              </span>
             </div>
           )}
 
@@ -2450,6 +3338,185 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
         </button>
       </div>
     </Modal>
+  );
+};
+
+interface FeeHeadMultiSelectOption {
+  id: string;
+  name: string;
+  amount?: number;
+  netAmount?: number;
+  alreadyPaid?: number;
+  allocatedAmount?: number;
+  periodLabel?: string;
+  carryForwardNote?: string;
+  carriedForwardToTerm2?: boolean;
+}
+
+interface FeeHeadMultiSelectProps {
+  label: string;
+  required?: boolean;
+  heads: FeeHeadMultiSelectOption[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+  enteredAmount?: number;
+  unallocatedAmount?: number;
+}
+
+const FeeHeadMultiSelect: React.FC<FeeHeadMultiSelectProps> = ({
+  label,
+  required,
+  heads,
+  selected,
+  onChange,
+  enteredAmount,
+  unallocatedAmount = 0,
+}) => {
+  const hasLiveAllocation = typeof enteredAmount === 'number';
+  const liveAmountNum = hasLiveAllocation ? Math.max(0, Math.round(enteredAmount)) : 0;
+  const selectableHeads = hasLiveAllocation
+    ? heads.filter((h) => (h.amount ?? 0) > 0 || (h.netAmount ?? 0) === 0)
+    : heads;
+  const allSelected =
+    selectableHeads.length > 0 && selectableHeads.every((h) => selected.includes(h.name));
+
+  const toggleHead = (name: string) => {
+    if (selected.includes(name)) {
+      onChange(selected.filter((n) => n !== name));
+    } else {
+      onChange([...selected, name]);
+    }
+  };
+
+  const toggleAll = () => {
+    if (allSelected) {
+      const firstTarget = selectableHeads[0] || heads[0];
+      onChange(firstTarget ? [firstTarget.name] : []);
+    } else {
+      onChange((selectableHeads.length > 0 ? selectableHeads : heads).map((h) => h.name));
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <FieldLabel label={label} required={required} />
+        <button
+          type="button"
+          onClick={toggleAll}
+          className="text-[11px] font-semibold text-[#5B21B6] hover:underline mb-1"
+        >
+          {allSelected ? 'Select Single' : 'Select All Heads'}
+        </button>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        {heads.map((h) => {
+          const checked = selected.includes(h.name);
+          const due = h.amount ?? 0;
+          const net = h.netAmount ?? due;
+          const alreadyPaid = h.alreadyPaid ?? 0;
+          const allocated = h.allocatedAmount ?? 0;
+          const paidPreviously = hasLiveAllocation && net > 0 && due === 0;
+          const isFullAllocated = checked && liveAmountNum > 0 && due > 0 && allocated >= due;
+          const isPartialAllocated =
+            checked && liveAmountNum > 0 && due > 0 && allocated > 0 && allocated < due;
+          const isZeroAllocated = checked && liveAmountNum > 0 && due > 0 && allocated === 0;
+
+          return (
+            <button
+              key={h.id}
+              type="button"
+              disabled={paidPreviously}
+              onClick={() => toggleHead(h.name)}
+              className={`min-h-[38px] px-3 py-2 rounded-2xl border text-left text-xs flex items-center justify-between gap-2 transition-all ${
+                paidPreviously
+                  ? 'border-[#A7F3D0] bg-[#ECFDF5]/60 text-[#065F46] opacity-80 cursor-not-allowed'
+                  : checked
+                    ? 'border-[#8B5CF6] bg-[#F5F3FF] text-[#5B21B6] font-semibold shadow-2xs'
+                    : 'border-[#EAE6F0] bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                    paidPreviously
+                      ? 'bg-[#059669] border-[#059669] text-white'
+                      : checked
+                        ? 'bg-[#6D28D9] border-[#6D28D9] text-white'
+                        : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {(checked || paidPreviously) && <Check className="w-3 h-3" />}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate">{h.name}</span>
+                  {h.carryForwardNote ? (
+                    <span className="block text-[9.5px] font-medium text-[#B45309] leading-tight">
+                      {h.carryForwardNote}
+                    </span>
+                  ) : h.carriedForwardToTerm2 ? (
+                    <span className="block text-[9.5px] font-medium text-[#B45309] leading-tight">
+                      Till 31 Oct · Pending C/F to 2nd Term
+                    </span>
+                  ) : h.periodLabel ? (
+                    <span className="block text-[9.5px] font-normal text-slate-500 leading-tight">
+                      {h.periodLabel}
+                    </span>
+                  ) : null}
+                  {alreadyPaid > 0 && due > 0 && (
+                    <span className="block text-[9.5px] font-normal text-slate-500 tabular-nums leading-tight">
+                      Paid {formatINR(alreadyPaid)} of {formatINR(net)}
+                    </span>
+                  )}
+                </span>
+              </span>
+
+              {paidPreviously ? (
+                <span className="inline-flex items-center rounded-full bg-[#D1FAE5] px-2 py-0.5 text-[10px] font-bold text-[#047857] shrink-0">
+                  Paid
+                </span>
+              ) : isFullAllocated ? (
+                <span className="inline-flex items-center gap-1 tabular-nums text-[11px] font-bold text-[#047857] shrink-0">
+                  <span>{formatINR(allocated)}</span>
+                  <span className="rounded bg-[#D1FAE5] px-1 py-0.5 text-[9px] uppercase">Full</span>
+                </span>
+              ) : isPartialAllocated ? (
+                <span className="tabular-nums text-[11px] font-bold text-[#6D28D9] shrink-0">
+                  {formatINR(allocated)}{' '}
+                  <span className="font-medium text-slate-400">/ {formatINR(due)}</span>
+                </span>
+              ) : isZeroAllocated ? (
+                <span className="tabular-nums text-[11px] font-medium text-slate-400 shrink-0">
+                  ₹0 / {formatINR(due)}
+                </span>
+              ) : (
+                typeof h.amount === 'number' &&
+                h.amount > 0 && (
+                  <span className="tabular-nums text-[11px] opacity-85 shrink-0">
+                    {formatINR(h.amount)}
+                  </span>
+                )
+              )}
+            </button>
+          );
+        })}
+      </div>
+      {selected.length === 0 ? (
+        <p className="text-[11px] font-medium text-[#BE123C]">
+          Select at least one fee head.
+        </p>
+      ) : hasLiveAllocation ? (
+        liveAmountNum > 0 && unallocatedAmount > 0 ? (
+          <p className="text-[11px] text-[#B45309] font-semibold tabular-nums">
+            {formatINR(unallocatedAmount)} exceeds the remaining due of selected fee heads.
+          </p>
+        ) : null
+      ) : (
+        <p className="text-[11px] text-slate-500">
+          Selected ({selected.length}): <strong className="text-slate-700">{selected.join(' + ')}</strong>
+        </p>
+      )}
+    </div>
   );
 };
 
@@ -2612,7 +3679,7 @@ const PaymentScreenshotField: React.FC<PaymentScreenshotFieldProps> = ({
 
   return (
     <div className="space-y-2">
-      <FieldLabel label="Capture / Upload Payment Screenshot" />
+      <FieldLabel label="Cheque Photo (Open Camera or Upload)" />
       <input
         ref={fileInputRef}
         type="file"

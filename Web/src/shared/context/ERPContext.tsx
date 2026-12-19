@@ -10,6 +10,8 @@ import {
   Circular,
   ClassDivision,
   ClassName,
+  ClassSubject,
+  DaycareAttendanceLog,
   DaycareBillingType,
   DaycareChild,
   DaycarePayment,
@@ -34,7 +36,12 @@ import {
   StaffMember,
   StaffRoleAssignment,
   Student,
+  StudentDocumentRecord,
+  StudentDocumentRequirement,
   SyllabusItem,
+  TimetableDay,
+  TimeTableEntry,
+  TimetableEntryType,
   UserRole,
 } from '../types/erp';
 
@@ -42,6 +49,7 @@ interface ERPState {
   academicSessions: AcademicSession[];
   branches: Branch[];
   divisions: ClassDivision[];
+  subjects: ClassSubject[];
   enquiries: Enquiry[];
   students: Student[];
   attendance: AttendanceRecord[];
@@ -51,19 +59,24 @@ interface ERPState {
   diaryEntries: DiaryEntry[];
   syllabusItems: SyllabusItem[];
   circulars: Circular[];
+  timetableEntries: TimeTableEntry[];
   staff: StaffMember[];
   expenses: Expense[];
   inventory: InventoryItem[];
   auditLogs: AuditLog[];
   daycareChildren: DaycareChild[];
   daycarePayments: DaycarePayment[];
+  daycareAttendance: DaycareAttendanceLog[];
   staffRegularizations: StaffAttendanceRegularizationRequest[];
+  documentRequirements: StudentDocumentRequirement[];
+  studentDocuments: StudentDocumentRecord[];
 }
 
 const EMPTY_STATE: ERPState = {
   academicSessions: [],
   branches: [],
   divisions: [],
+  subjects: [],
   enquiries: [],
   students: [],
   attendance: [],
@@ -73,13 +86,17 @@ const EMPTY_STATE: ERPState = {
   diaryEntries: [],
   syllabusItems: [],
   circulars: [],
+  timetableEntries: [],
   staff: [],
   expenses: [],
   inventory: [],
   auditLogs: [],
   daycareChildren: [],
   daycarePayments: [],
+  daycareAttendance: [],
   staffRegularizations: [],
+  documentRequirements: [],
+  studentDocuments: [],
 };
 
 export interface UserProfile {
@@ -102,6 +119,9 @@ interface BootstrapResponse extends ERPState {
     assignedBranchId: string;
   };
   profile?: UserProfile;
+  globalActiveSession?: string;
+  viewingSession?: string;
+  accessibleSessionNames?: string[];
 }
 
 export interface BulkStudentDryRunRowInput {
@@ -204,6 +224,12 @@ interface ERPContextValue extends ERPState {
   teacherScope: {branchId: string; className: ClassName; divisionName: DivisionName; teacherName: string};
   parentStudentId: string;
   setParentStudentId: (id: string) => void;
+  selectedSessionName: string;
+  setSelectedSessionName: (sessionName: string) => void;
+  globalActiveSession: string;
+  viewingSession: string;
+  accessibleSessionNames: string[];
+  isViewingPreviousSession: boolean;
   toastMessage: string | null;
   showToast: (msg: string) => void;
   refreshData: () => Promise<void>;
@@ -215,6 +241,8 @@ interface ERPContextValue extends ERPState {
     startDate: string;
     endDate: string;
     isActive: boolean;
+    carryForwardPrerequisites?: boolean;
+    sourceSessionId?: string;
   }) => Promise<AcademicSession>;
   updateAcademicSession: (
     sessionId: string,
@@ -240,6 +268,30 @@ interface ERPContextValue extends ERPState {
   addDivision: (div: Omit<ClassDivision, 'id' | 'ownerId'>) => Promise<void>;
   updateDivision: (id: string, div: Omit<ClassDivision, 'id' | 'ownerId'>) => Promise<void>;
   deleteDivision: (id: string) => Promise<void>;
+  addSubject: (subject: {
+    branchId?: string | null;
+    className?: ClassName;
+    name: string;
+    code?: string;
+    assignedBranches?: string[];
+    assignedClasses?: ClassName[];
+  }) => Promise<ClassSubject>;
+  updateSubject: (
+    id: string,
+    subject: {
+      branchId?: string | null;
+      className?: ClassName;
+      name: string;
+      code?: string;
+      assignedBranches?: string[];
+      assignedClasses?: ClassName[];
+    },
+  ) => Promise<ClassSubject>;
+  assignSubjectClasses: (
+    id: string,
+    input: {assignedBranches?: string[]; assignedClasses?: ClassName[]} | ClassName[],
+  ) => Promise<ClassSubject>;
+  deleteSubject: (id: string) => Promise<void>;
   addStaffMember: (input: {
     name: string;
     email: string;
@@ -248,6 +300,7 @@ interface ERPContextValue extends ERPState {
     roles: StaffRoleAssignment[];
     assignedClass?: ClassName | null;
     assignedDivision?: DivisionName | null;
+    assignedSubjects?: string[];
     designation?: string;
     photoUrl?: string | null;
   }) => Promise<StaffEmailDispatch>;
@@ -268,6 +321,7 @@ interface ERPContextValue extends ERPState {
       roles: StaffRoleAssignment[];
       assignedClass?: ClassName | null;
       assignedDivision?: DivisionName | null;
+      assignedSubjects?: string[];
       designation?: string;
     },
   ) => Promise<void>;
@@ -283,6 +337,7 @@ interface ERPContextValue extends ERPState {
       roles: StaffRoleAssignment[];
       assignedClass?: ClassName | null;
       assignedDivision?: DivisionName | null;
+      assignedSubjects?: string[];
     }>,
   ) => Promise<{
     createdCount: number;
@@ -353,7 +408,46 @@ interface ERPContextValue extends ERPState {
     },
   ) => Promise<Student>;
   fetchStudentFeeDetails: (studentId: string) => Promise<void>;
+  updateStudentPhoto: (studentId: string, dataUrl: string | null) => Promise<Student>;
+  promoteStudent: (
+    studentId: string,
+    input: {
+      academicYear: string;
+      branchId: string;
+      className: ClassName;
+      divisionName: DivisionName;
+      dueDate?: string;
+      remarks?: string;
+    },
+  ) => Promise<Student>;
+  fetchPromotableStudents: (sourceSession?: string) => Promise<Student[]>;
   deleteStudent: (studentId: string) => Promise<void>;
+  createDocumentRequirement: (input: {
+    name: string;
+    description?: string;
+    isMandatory?: boolean;
+    isActive?: boolean;
+  }) => Promise<StudentDocumentRequirement>;
+  updateDocumentRequirement: (
+    reqId: string,
+    input: {
+      name?: string;
+      description?: string;
+      isMandatory?: boolean;
+      isActive?: boolean;
+    },
+  ) => Promise<StudentDocumentRequirement>;
+  deleteDocumentRequirement: (reqId: string) => Promise<void>;
+  uploadStudentDocument: (input: {
+    studentId: string;
+    requirementId: string;
+    fileName: string;
+    dataUrl: string;
+    mimeType?: string;
+    fileSize?: number;
+    remarks?: string;
+  }) => Promise<StudentDocumentRecord>;
+  deleteStudentDocument: (studentId: string, docId: string) => Promise<void>;
   markAttendance: (params: {
     student: Student;
     date: string;
@@ -390,10 +484,19 @@ interface ERPContextValue extends ERPState {
     discount: number;
     paymentMode: PaymentMode;
     feeHead: string;
+    feeHeads?: string[];
     remarks: string;
     screenshotUrl?: string | null;
   }) => Promise<FeeTransaction | null>;
-  requestOrApproveReceiptCancel: (txId: string) => Promise<void>;
+  payOnlineFeeGateway: (params: {
+    studentId: string;
+    amount: number;
+    feeHead: string;
+    feeHeads?: string[];
+    gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
+    gatewayReference?: string;
+  }) => Promise<FeeTransaction | null>;
+  requestOrApproveReceiptCancel: (txId: string, reason?: string) => Promise<void>;
   rejectReceiptCancel: (txId: string, reason?: string) => Promise<void>;
   addDiaryEntry: (entry: Omit<DiaryEntry, 'id' | 'ownerId'>) => Promise<void>;
   deleteDiaryEntry: (entryId: string) => Promise<void>;
@@ -402,6 +505,48 @@ interface ERPContextValue extends ERPState {
   deleteSyllabusItem: (itemId: string) => Promise<void>;
   addCircular: (circular: Omit<Circular, 'id' | 'ownerId' | 'publishedDate'>) => Promise<void>;
   deleteCircular: (circularId: string) => Promise<void>;
+  addTimetableSlots: (input: {
+    branchId: string;
+    className: ClassName;
+    divisionName?: DivisionName;
+    daysOfWeek: TimetableDay[];
+    startTime: string;
+    endTime: string;
+    entryType: TimetableEntryType;
+    subjectId?: string | null;
+    subjectName: string;
+    staffId?: string | null;
+    teacherName?: string;
+    roomNumber?: string;
+    notes?: string;
+  }) => Promise<TimeTableEntry[]>;
+  updateTimetableSlot: (
+    id: string,
+    input: {
+      branchId: string;
+      className: ClassName;
+      divisionName?: DivisionName;
+      dayOfWeek: TimetableDay;
+      startTime: string;
+      endTime: string;
+      entryType: TimetableEntryType;
+      subjectId?: string | null;
+      subjectName: string;
+      staffId?: string | null;
+      teacherName?: string;
+      roomNumber?: string;
+      notes?: string;
+    },
+  ) => Promise<TimeTableEntry>;
+  copyTimetableDay: (input: {
+    branchId: string;
+    className: ClassName;
+    divisionName?: DivisionName;
+    sourceDay: TimetableDay;
+    targetDays: TimetableDay[];
+    replaceExisting?: boolean;
+  }) => Promise<{createdCount: number; skippedCount: number}>;
+  deleteTimetableSlot: (id: string) => Promise<void>;
   updateStaffAttendance: (staffId: string, status: StaffAttendanceStatus) => Promise<void>;
   updateStaffLeave: (
     staffId: string,
@@ -429,8 +574,13 @@ interface ERPContextValue extends ERPState {
     branchId: string;
     parentName: string;
     parentPhone: string;
+    parentEmail?: string;
+    parentOccupation?: string;
+    studentId?: string | null;
     emergencyContact?: string;
     medicalNotes?: string;
+    photoUrl?: string | null;
+    bloodGroup?: string;
     scheduledInTime: string;
     scheduledOutTime: string;
     daysOfWeek?: DaycareWeekday[];
@@ -449,8 +599,12 @@ interface ERPContextValue extends ERPState {
       branchId: string;
       parentName: string;
       parentPhone: string;
+      parentEmail?: string;
+      parentOccupation?: string;
       emergencyContact?: string;
       medicalNotes?: string;
+      photoUrl?: string | null;
+      bloodGroup?: string;
       scheduledInTime: string;
       scheduledOutTime: string;
       daysOfWeek?: DaycareWeekday[];
@@ -464,15 +618,44 @@ interface ERPContextValue extends ERPState {
       status: 'Active' | 'Inactive';
     },
   ) => Promise<DaycareChild>;
+  regenerateDaycareGatePass: (childId: string) => Promise<DaycareChild>;
   deleteDaycareChild: (childId: string) => Promise<void>;
   collectDaycarePayment: (input: {
     childId: string;
     amount: number;
     hoursBilled?: number;
-    paymentMode: PaymentMode;
+    paymentMode: 'Cash' | 'Cheque';
     periodLabel: string;
     remarks?: string;
   }) => Promise<DaycarePayment>;
+  payDaycareOnlineGateway: (input: {
+    childId: string;
+    amount: number;
+    hoursBilled?: number;
+    gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
+    periodLabel: string;
+    gatewayReference?: string;
+  }) => Promise<DaycarePayment>;
+  saveDaycareAttendance: (input: {
+    childId: string;
+    date: string;
+    status: 'Present' | 'Absent';
+    inTime?: string | null;
+    outTime?: string | null;
+    notes?: string;
+  }) => Promise<{log: DaycareAttendanceLog; child: DaycareChild}>;
+  scanDaycareGatePass: (input: {
+    qrPayload: string;
+    mode?: 'auto' | 'in' | 'out';
+    date?: string;
+    time?: string;
+    notes?: string;
+  }) => Promise<{
+    action: 'checkIn' | 'checkOut';
+    log: DaycareAttendanceLog;
+    child: DaycareChild;
+  }>;
+  deleteDaycareAttendance: (logId: string) => Promise<void>;
 }
 
 const ERPContext = createContext<ERPContextValue | null>(null);
@@ -492,8 +675,25 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [selectedSetupBranchId, setSelectedSetupBranchId] = useState<string>('br-main');
   const [branchHeadBranchId, setBranchHeadBranchIdState] = useState<string>('br-main');
-  const [parentStudentId, setParentStudentId] = useState<string>('stu-01');
+  const [parentStudentId, setParentStudentIdState] = useState<string>('stu-01');
+  const [selectedSessionName, setSelectedSessionNameState] = useState<string>('');
+  const [globalActiveSession, setGlobalActiveSession] = useState<string>('2026-27');
+  const [viewingSession, setViewingSession] = useState<string>('2026-27');
+  const [accessibleSessionNames, setAccessibleSessionNames] = useState<string[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const setParentStudentId = (id: string) => {
+    setSelectedSessionNameState('');
+    setParentStudentIdState(id);
+  };
+
+  const setSelectedSessionName = (sessionName: string) => {
+    setSelectedSessionNameState(sessionName);
+  };
+
+  const isViewingPreviousSession =
+    Boolean(viewingSession && globalActiveSession) &&
+    viewingSession.trim().toLowerCase() !== globalActiveSession.trim().toLowerCase();
 
   const roles = useMemo<UserRole[]>(() => {
     if (role === 'branch_head' && branchHeadAlsoTeacher) {
@@ -551,6 +751,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       studentId: parentStudentId,
       teacherClass: teacherScope.className,
       teacherDivision: teacherScope.divisionName,
+      academicSession: selectedSessionName || undefined,
     });
   }, [
     role,
@@ -559,6 +760,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     parentStudentId,
     teacherScope.className,
     teacherScope.divisionName,
+    selectedSessionName,
   ]);
 
   const refreshData = useCallback(async () => {
@@ -571,16 +773,27 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       studentId: parentStudentId,
       teacherClass: teacherScope.className,
       teacherDivision: teacherScope.divisionName,
+      academicSession: selectedSessionName || undefined,
     });
     try {
       const data = await apiRequest<BootstrapResponse>('/bootstrap');
       if (data.profile) {
         setProfile(data.profile);
       }
+      if (data.globalActiveSession) {
+        setGlobalActiveSession(data.globalActiveSession);
+      }
+      if (data.viewingSession) {
+        setViewingSession(data.viewingSession);
+      }
+      if (Array.isArray(data.accessibleSessionNames)) {
+        setAccessibleSessionNames(data.accessibleSessionNames);
+      }
       setState({
         academicSessions: data.academicSessions || [],
         branches: data.branches,
         divisions: data.divisions,
+        subjects: data.subjects || [],
         enquiries: data.enquiries,
         students: data.students,
         attendance: data.attendance,
@@ -590,16 +803,25 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         diaryEntries: data.diaryEntries,
         syllabusItems: data.syllabusItems,
         circulars: data.circulars,
+        timetableEntries: data.timetableEntries || [],
         staff: data.staff,
         expenses: data.expenses,
         inventory: data.inventory,
         auditLogs: data.auditLogs,
         daycareChildren: data.daycareChildren || [],
         daycarePayments: data.daycarePayments || [],
+        daycareAttendance: data.daycareAttendance || [],
         staffRegularizations: data.staffRegularizations || [],
+        documentRequirements: data.documentRequirements || [],
+        studentDocuments: data.studentDocuments || [],
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not connect to the school server.');
+      const msg = err instanceof Error ? err.message : 'Could not connect to the school server.';
+      if (selectedSessionName && /access denied/i.test(msg)) {
+        setSelectedSessionNameState('');
+        return;
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -610,6 +832,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     parentStudentId,
     teacherScope.className,
     teacherScope.divisionName,
+    selectedSessionName,
   ]);
 
   useEffect(() => {
@@ -617,6 +840,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   }, [refreshData]);
 
   const setRole = (nextRole: UserRole) => {
+    setSelectedSessionNameState('');
     setRoleState(nextRole);
     if (nextRole === 'branch_head') {
       setSelectedBranchId(branchHeadBranchId);
@@ -701,20 +925,28 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     startDate: string;
     endDate: string;
     isActive: boolean;
+    carryForwardPrerequisites?: boolean;
+    sourceSessionId?: string;
   }): Promise<AcademicSession> => {
-    const res = await apiRequest<{session: AcademicSession; auditLog?: AuditLog}>('/sessions', {
+    const res = await apiRequest<{
+      session: AcademicSession;
+      updatedBranchesCount?: number;
+      preservedStudentsCount?: number;
+      auditLog?: AuditLog;
+    }>('/sessions', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        ...input,
+        carryForwardPrerequisites: input.carryForwardPrerequisites ?? true,
+      }),
     });
-    setState((prev) => ({
-      ...prev,
-      academicSessions: [
-        res.session,
-        ...prev.academicSessions.map((s) => (res.session.isActive ? {...s, isActive: false} : s)),
-      ],
-      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
-    }));
-    showToast(`Academic session ${res.session.name} created`);
+    await refreshData();
+    const carried = Boolean(res.session.carriedFromSession);
+    showToast(
+      carried
+        ? `Academic session ${res.session.name} created with setup & staff carried forward (student records excluded)`
+        : `Academic session ${res.session.name} created`,
+    );
     return res.session;
   };
 
@@ -744,13 +976,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       `/sessions/${sessionId}/activate`,
       {method: 'PATCH'},
     );
-    setState((prev) => ({
-      ...prev,
-      academicSessions: prev.academicSessions.map((s) =>
-        s.id === sessionId ? res.session : {...s, isActive: false},
-      ),
-      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
-    }));
+    await refreshData();
     showToast(`${res.session.name} is now the active session`);
   };
 
@@ -874,6 +1100,69 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast(`${res.division.className} ${res.division.divisionName || ''} updated`.trim());
   };
 
+  const addSubject = async (subjectInput: {
+    branchId?: string | null;
+    className?: ClassName;
+    name: string;
+    code?: string;
+    assignedBranches?: string[];
+    assignedClasses?: ClassName[];
+  }): Promise<ClassSubject> => {
+    const res = await apiRequest<{subject: ClassSubject; auditLog?: AuditLog}>(
+      '/branches/subjects',
+      {method: 'POST', body: JSON.stringify(subjectInput)},
+    );
+    setState((prev) => ({
+      ...prev,
+      subjects: [...prev.subjects, res.subject],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Added "${res.subject.name}"`);
+    return res.subject;
+  };
+
+  const updateSubject = async (
+    id: string,
+    subjectInput: {
+      branchId?: string | null;
+      className?: ClassName;
+      name: string;
+      code?: string;
+      assignedBranches?: string[];
+      assignedClasses?: ClassName[];
+    },
+  ): Promise<ClassSubject> => {
+    const res = await apiRequest<{subject: ClassSubject; auditLog?: AuditLog}>(
+      `/branches/subjects/${id}`,
+      {method: 'PATCH', body: JSON.stringify(subjectInput)},
+    );
+    setState((prev) => ({
+      ...prev,
+      subjects: prev.subjects.map((s) => (s.id === id ? res.subject : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated subject "${res.subject.name}"`);
+    return res.subject;
+  };
+
+  const assignSubjectClasses = async (
+    id: string,
+    input: {assignedBranches?: string[]; assignedClasses?: ClassName[]} | ClassName[],
+  ): Promise<ClassSubject> => {
+    const body = Array.isArray(input) ? {assignedClasses: input} : input;
+    const res = await apiRequest<{subject: ClassSubject; auditLog?: AuditLog}>(
+      `/branches/subjects/${id}/classes`,
+      {method: 'PATCH', body: JSON.stringify(body)},
+    );
+    setState((prev) => ({
+      ...prev,
+      subjects: prev.subjects.map((s) => (s.id === id ? res.subject : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated tags for "${res.subject.name}"`);
+    return res.subject;
+  };
+
   const addStaffMember = async (input: {
     name: string;
     email: string;
@@ -882,6 +1171,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     roles: StaffRoleAssignment[];
     assignedClass?: ClassName | null;
     assignedDivision?: DivisionName | null;
+    assignedSubjects?: string[];
     designation?: string;
     photoUrl?: string | null;
   }): Promise<StaffEmailDispatch> => {
@@ -936,6 +1226,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       roles: StaffRoleAssignment[];
       assignedClass?: ClassName | null;
       assignedDivision?: DivisionName | null;
+      assignedSubjects?: string[];
       designation?: string;
     },
   ) => {
@@ -983,6 +1274,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       roles: StaffRoleAssignment[];
       assignedClass?: ClassName | null;
       assignedDivision?: DivisionName | null;
+      assignedSubjects?: string[];
     }>,
   ) => {
     const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
@@ -1221,6 +1513,160 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
   }, []);
 
+  const createDocumentRequirement: ERPContextValue['createDocumentRequirement'] = async (input) => {
+    const res = await apiRequest<{
+      requirement: StudentDocumentRequirement;
+      auditLog?: AuditLog;
+    }>('/students/document-requirements', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      documentRequirements: [...prev.documentRequirements, res.requirement],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Added document requirement "${res.requirement.name}"`);
+    return res.requirement;
+  };
+
+  const updateDocumentRequirement: ERPContextValue['updateDocumentRequirement'] = async (
+    reqId,
+    input,
+  ) => {
+    const res = await apiRequest<{
+      requirement: StudentDocumentRequirement;
+      auditLog?: AuditLog;
+    }>(`/students/document-requirements/${reqId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      documentRequirements: prev.documentRequirements.map((r) =>
+        r.id === reqId ? res.requirement : r,
+      ),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated "${res.requirement.name}" requirement`);
+    return res.requirement;
+  };
+
+  const deleteDocumentRequirement: ERPContextValue['deleteDocumentRequirement'] = async (reqId) => {
+    const res = await apiRequest<{deletedId: string; auditLog?: AuditLog}>(
+      `/students/document-requirements/${reqId}`,
+      {method: 'DELETE'},
+    );
+    setState((prev) => ({
+      ...prev,
+      documentRequirements: prev.documentRequirements.filter((r) => r.id !== reqId),
+      studentDocuments: prev.studentDocuments.filter((d) => d.requirementId !== reqId),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Document requirement removed');
+  };
+
+  const uploadStudentDocument: ERPContextValue['uploadStudentDocument'] = async ({
+    studentId,
+    requirementId,
+    fileName,
+    dataUrl,
+    mimeType,
+    fileSize,
+    remarks,
+  }) => {
+    const res = await apiRequest<{
+      document: StudentDocumentRecord;
+      auditLog?: AuditLog;
+    }>(`/students/${studentId}/documents`, {
+      method: 'POST',
+      body: JSON.stringify({
+        requirementId,
+        fileName,
+        dataUrl,
+        mimeType,
+        fileSize,
+        remarks,
+      }),
+    });
+    setState((prev) => {
+      const idx = prev.studentDocuments.findIndex(
+        (d) =>
+          d.studentId === res.document.studentId &&
+          d.requirementId === res.document.requirementId,
+      );
+      const nextDocs =
+        idx >= 0
+          ? prev.studentDocuments.map((d, i) => (i === idx ? res.document : d))
+          : [res.document, ...prev.studentDocuments];
+      return {
+        ...prev,
+        studentDocuments: nextDocs,
+        auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+      };
+    });
+    showToast(`Document "${res.document.fileName}" uploaded`);
+    return res.document;
+  };
+
+  const deleteStudentDocument: ERPContextValue['deleteStudentDocument'] = async (
+    studentId,
+    docId,
+  ) => {
+    const res = await apiRequest<{deletedId: string; auditLog?: AuditLog}>(
+      `/students/${studentId}/documents/${docId}`,
+      {method: 'DELETE'},
+    );
+    setState((prev) => ({
+      ...prev,
+      studentDocuments: prev.studentDocuments.filter((d) => d.id !== docId),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Uploaded document removed');
+  };
+
+  const updateStudentPhoto: ERPContextValue['updateStudentPhoto'] = async (
+    studentId,
+    dataUrl,
+  ) => {
+    const res = await apiRequest<{student: Student; auditLog?: AuditLog}>(
+      `/students/${studentId}/photo`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({dataUrl}),
+      },
+    );
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === res.student.id ? res.student : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(dataUrl ? 'Student photo updated' : 'Student photo removed');
+    return res.student;
+  };
+
+  const promoteStudent: ERPContextValue['promoteStudent'] = async (studentId, input) => {
+    const res = await apiRequest<{
+      student: Student;
+      auditLog?: AuditLog;
+    }>(`/students/${studentId}/promote`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    await refreshData();
+    showToast(
+      `Promoted ${res.student.name} to ${res.student.className} (AY ${res.student.academicYear || input.academicYear})`,
+    );
+    return res.student;
+  };
+
+  const fetchPromotableStudents: ERPContextValue['fetchPromotableStudents'] = async (
+    sourceSession?: string,
+  ) => {
+    const query = sourceSession ? `?sourceSession=${encodeURIComponent(sourceSession)}` : '';
+    return apiRequest<Student[]>(`/students/promotable${query}`);
+  };
+
   const markAttendance = async ({
     student,
     date,
@@ -1303,6 +1749,67 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
   };
 
+  const addTimetableSlots: ERPContextValue['addTimetableSlots'] = async (input) => {
+    const res = await apiRequest<{entries: TimeTableEntry[]; auditLog?: AuditLog}>('/timetable', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: [...prev.timetableEntries, ...res.entries],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Added ${res.entries.length} timetable slot${res.entries.length === 1 ? '' : 's'}`);
+    return res.entries;
+  };
+
+  const updateTimetableSlot: ERPContextValue['updateTimetableSlot'] = async (id, input) => {
+    const res = await apiRequest<{entry: TimeTableEntry; auditLog?: AuditLog}>(`/timetable/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: prev.timetableEntries.map((item) => (item.id === id ? res.entry : item)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated "${res.entry.subjectName}" slot`);
+    return res.entry;
+  };
+
+  const copyTimetableDay: ERPContextValue['copyTimetableDay'] = async (input) => {
+    const res = await apiRequest<{
+      entries: TimeTableEntry[];
+      createdCount: number;
+      skippedCount: number;
+      auditLog?: AuditLog;
+    }>('/timetable/copy-day', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: res.entries,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      `Copied ${res.createdCount} slot${res.createdCount === 1 ? '' : 's'}${res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''}`,
+    );
+    return {createdCount: res.createdCount, skippedCount: res.skippedCount};
+  };
+
+  const deleteTimetableSlot: ERPContextValue['deleteTimetableSlot'] = async (id) => {
+    const res = await apiRequest<{id: string; auditLog?: AuditLog}>(`/timetable/${id}`, {
+      method: 'DELETE',
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: prev.timetableEntries.filter((item) => item.id !== res.id),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Time table slot removed');
+  };
+
   const addFeeHead: ERPContextValue['addFeeHead'] = async (input) => {
     const res = await apiRequest<{feeHead: FeeHead; auditLog?: AuditLog}>('/fees/heads', {
       method: 'POST',
@@ -1383,24 +1890,15 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast('Fee structure removed');
   };
 
-  const collectFeePayment = async (params: {
-    studentId: string;
-    amount: number;
-    discount: number;
-    paymentMode: PaymentMode;
-    feeHead: string;
-    remarks: string;
-    screenshotUrl?: string | null;
-  }): Promise<FeeTransaction | null> => {
-    const res = await apiRequest<{
+  const applyFeeTransactionResult = (
+    res: {
       transaction: FeeTransaction;
       studentUpdate: {id: string; paidAmount: number; discountAmount: number};
       auditLog?: AuditLog | null;
-    }>('/fees/payments', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
-
+    },
+    toastPrefix?: string,
+  ): FeeTransaction => {
+    const targetStu = state.students.find((s) => s.id === res.studentUpdate.id);
     setState((prev) => ({
       ...prev,
       transactions: [res.transaction, ...prev.transactions],
@@ -1415,16 +1913,62 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       ),
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
-    showToast(`Receipt ${res.transaction.receiptNo} generated`);
+    showToast(
+      `${toastPrefix || ''}Receipt ${res.transaction.receiptNo} generated & forwarded to ${targetStu?.parentName || 'parent'}`,
+    );
     return res.transaction;
   };
 
-  const requestOrApproveReceiptCancel = async (txId: string) => {
+  const collectFeePayment = async (params: {
+    studentId: string;
+    amount: number;
+    discount: number;
+    paymentMode: PaymentMode;
+    feeHead: string;
+    feeHeads?: string[];
+    remarks: string;
+    screenshotUrl?: string | null;
+  }): Promise<FeeTransaction | null> => {
+    const res = await apiRequest<{
+      transaction: FeeTransaction;
+      studentUpdate: {id: string; paidAmount: number; discountAmount: number};
+      auditLog?: AuditLog | null;
+    }>('/fees/payments', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return applyFeeTransactionResult(res);
+  };
+
+  const payOnlineFeeGateway = async (params: {
+    studentId: string;
+    amount: number;
+    feeHead: string;
+    feeHeads?: string[];
+    gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
+    gatewayReference?: string;
+  }): Promise<FeeTransaction | null> => {
+    const res = await apiRequest<{
+      transaction: FeeTransaction;
+      studentUpdate: {id: string; paidAmount: number; discountAmount: number};
+      auditLog?: AuditLog | null;
+    }>('/fees/online-payment', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return applyFeeTransactionResult(res, 'Online payment confirmed · ');
+  };
+
+  const requestOrApproveReceiptCancel = async (txId: string, reason?: string) => {
+    const trimmedReason = reason?.trim();
     const res = await apiRequest<{
       transaction: FeeTransaction;
       studentUpdate: {id: string; paidAmount: number; discountAmount: number} | null;
       auditLog?: AuditLog;
-    }>(`/fees/transactions/${txId}/cancel`, {method: 'POST'});
+    }>(`/fees/transactions/${txId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(trimmedReason ? {reason: trimmedReason} : {}),
+    });
 
     setState((prev) => ({
       ...prev,
@@ -1672,6 +2216,19 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast('Class deleted');
   };
 
+  const deleteSubject = async (subjectId: string) => {
+    const res = await apiRequest<{id: string; auditLog?: AuditLog}>(
+      `/branches/subjects/${subjectId}`,
+      {method: 'DELETE'},
+    );
+    setState((prev) => ({
+      ...prev,
+      subjects: prev.subjects.filter((s) => s.id !== res.id),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Subject deleted');
+  };
+
   const deleteFeeHead = async (headId: string) => {
     const res = await apiRequest<{
       id: string;
@@ -1792,8 +2349,13 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     branchId: string;
     parentName: string;
     parentPhone: string;
+    parentEmail?: string;
+    parentOccupation?: string;
+    studentId?: string | null;
     emergencyContact?: string;
     medicalNotes?: string;
+    photoUrl?: string | null;
+    bloodGroup?: string;
     scheduledInTime: string;
     scheduledOutTime: string;
     daysOfWeek?: DaycareWeekday[];
@@ -1825,8 +2387,12 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       branchId: string;
       parentName: string;
       parentPhone: string;
+      parentEmail?: string;
+      parentOccupation?: string;
       emergencyContact?: string;
       medicalNotes?: string;
+      photoUrl?: string | null;
+      bloodGroup?: string;
       scheduledInTime: string;
       scheduledOutTime: string;
       daysOfWeek?: DaycareWeekday[];
@@ -1856,11 +2422,25 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.child;
   };
 
+  const regenerateDaycareGatePass = async (childId: string) => {
+    const res = await apiRequest<{child: DaycareChild; auditLog: AuditLog}>(
+      `/daycare/children/${childId}/regenerate-gate-pass`,
+      {method: 'POST'},
+    );
+    setState((prev) => ({
+      ...prev,
+      daycareChildren: prev.daycareChildren.map((c) => (c.id === childId ? res.child : c)),
+      auditLogs: [res.auditLog, ...prev.auditLogs],
+    }));
+    showToast(`Gate Pass QR regenerated for ${res.child.childName}`);
+    return res.child;
+  };
+
   const collectDaycarePayment = async (input: {
     childId: string;
     amount: number;
     hoursBilled?: number;
-    paymentMode: PaymentMode;
+    paymentMode: 'Cash' | 'Cheque';
     periodLabel: string;
     remarks?: string;
   }) => {
@@ -1882,6 +2462,125 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
     showToast(`Daycare receipt ${res.payment.receiptNo} saved`);
     return res.payment;
+  };
+
+  const payDaycareOnlineGateway = async (input: {
+    childId: string;
+    amount: number;
+    hoursBilled?: number;
+    gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
+    periodLabel: string;
+    gatewayReference?: string;
+  }) => {
+    const res = await apiRequest<{
+      payment: DaycarePayment;
+      child: DaycareChild;
+      auditLog: AuditLog;
+    }>('/daycare/payments/online', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      daycareChildren: prev.daycareChildren.map((c) =>
+        c.id === input.childId ? res.child : c,
+      ),
+      daycarePayments: [res.payment, ...prev.daycarePayments],
+      auditLogs: [res.auditLog, ...prev.auditLogs],
+    }));
+    showToast(`Dummy online payment confirmed (${res.payment.receiptNo})`);
+    return res.payment;
+  };
+
+  const saveDaycareAttendance = async (input: {
+    childId: string;
+    date: string;
+    status: 'Present' | 'Absent';
+    inTime?: string | null;
+    outTime?: string | null;
+    notes?: string;
+  }) => {
+    const res = await apiRequest<{
+      log: DaycareAttendanceLog;
+      child: DaycareChild;
+      auditLog?: AuditLog;
+    }>('/daycare/attendance', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      daycareChildren: prev.daycareChildren.map((c) =>
+        c.id === res.child.id ? res.child : c,
+      ),
+      daycareAttendance: [
+        res.log,
+        ...prev.daycareAttendance.filter(
+          (a) => !(a.childId === res.log.childId && a.date === res.log.date),
+        ),
+      ],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      res.log.status === 'Absent'
+        ? `${res.child.childName} marked Absent (${res.log.date})`
+        : res.log.outTime
+          ? `${res.child.childName}: ${res.log.durationHours} hrs logged`
+          : `${res.child.childName} In Time saved`,
+    );
+    return {log: res.log, child: res.child};
+  };
+
+  const scanDaycareGatePass = async (input: {
+    qrPayload: string;
+    mode?: 'auto' | 'in' | 'out';
+    date?: string;
+    time?: string;
+    notes?: string;
+  }) => {
+    const res = await apiRequest<{
+      action: 'checkIn' | 'checkOut';
+      log: DaycareAttendanceLog;
+      child: DaycareChild;
+      auditLog?: AuditLog;
+    }>('/daycare/attendance/scan', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      daycareChildren: prev.daycareChildren.map((c) =>
+        c.id === res.child.id ? res.child : c,
+      ),
+      daycareAttendance: [
+        res.log,
+        ...prev.daycareAttendance.filter(
+          (a) => !(a.childId === res.log.childId && a.date === res.log.date),
+        ),
+      ],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      res.action === 'checkIn'
+        ? `Gate Pass Checked In: ${res.child.childName} (${res.log.inTime || ''})`
+        : `Gate Pass Checked Out: ${res.child.childName} (${res.log.durationHours} hrs)`,
+    );
+    return {action: res.action, log: res.log, child: res.child};
+  };
+
+  const deleteDaycareAttendance = async (logId: string) => {
+    const res = await apiRequest<{id: string; child: DaycareChild | null}>(
+      `/daycare/attendance/${logId}`,
+      {method: 'DELETE'},
+    );
+    setState((prev) => ({
+      ...prev,
+      daycareAttendance: prev.daycareAttendance.filter((a) => a.id !== res.id),
+      daycareChildren: res.child
+        ? prev.daycareChildren.map((c) => (c.id === res.child!.id ? res.child! : c))
+        : prev.daycareChildren,
+    }));
+    showToast('Daycare attendance entry cleared');
   };
 
   const value: ERPContextValue = {
@@ -1912,6 +2611,12 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     teacherScope,
     parentStudentId,
     setParentStudentId,
+    selectedSessionName,
+    setSelectedSessionName,
+    globalActiveSession,
+    viewingSession,
+    accessibleSessionNames,
+    isViewingPreviousSession,
     toastMessage,
     showToast,
     refreshData,
@@ -1931,6 +2636,10 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     addDivision,
     updateDivision,
     deleteDivision,
+    addSubject,
+    updateSubject,
+    assignSubjectClasses,
+    deleteSubject,
     addStaffMember,
     updateStaffProfile,
     updateStaffRoles,
@@ -1948,7 +2657,15 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateStudent,
     updateStudentFee,
     fetchStudentFeeDetails,
+    updateStudentPhoto,
+    promoteStudent,
+    fetchPromotableStudents,
     deleteStudent,
+    createDocumentRequirement,
+    updateDocumentRequirement,
+    deleteDocumentRequirement,
+    uploadStudentDocument,
+    deleteStudentDocument,
     markAttendance,
     logDaycareTime,
     addFeeHead,
@@ -1957,6 +2674,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateFeeStructure,
     deleteFeeStructure,
     collectFeePayment,
+    payOnlineFeeGateway,
     requestOrApproveReceiptCancel,
     rejectReceiptCancel,
     addDiaryEntry,
@@ -1966,6 +2684,10 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteSyllabusItem,
     addCircular,
     deleteCircular,
+    addTimetableSlots,
+    updateTimetableSlot,
+    copyTimetableDay,
+    deleteTimetableSlot,
     updateStaffAttendance,
     updateStaffLeave,
     addExpense,
@@ -1977,8 +2699,13 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteInventoryItem,
     admitDaycareChild,
     updateDaycareChild,
+    regenerateDaycareGatePass,
     deleteDaycareChild,
     collectDaycarePayment,
+    payDaycareOnlineGateway,
+    saveDaycareAttendance,
+    scanDaycareGatePass,
+    deleteDaycareAttendance,
   };
 
   return <ERPContext.Provider value={value}>{children}</ERPContext.Provider>;

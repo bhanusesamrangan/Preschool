@@ -3,6 +3,7 @@ import {
   collectPaymentSchema,
   createFeeHeadSchema,
   feesService,
+  parentOnlinePaymentSchema,
   updateFeeHeadSchema,
   updateFeeStructureSchema,
 } from './fees.service.js';
@@ -111,11 +112,25 @@ feesRouter.post(
 );
 
 feesRouter.post(
+  '/online-payment',
+  requireRoles('parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = parentOnlinePaymentSchema.parse(req.body);
+      res.status(201).json(await feesService.payOnlineViaGateway(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+feesRouter.post(
   '/transactions/:id/cancel',
   requireRoles('super_admin', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      res.json(await feesService.cancelOrRequestReceipt(String(req.params.id), req.actor));
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      res.json(await feesService.cancelOrRequestReceipt(String(req.params.id), req.actor, reason));
     } catch (err) {
       next(err);
     }

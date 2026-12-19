@@ -40,6 +40,7 @@ export const NotificationsView: React.FC<{
     role,
     selectedBranchId,
     branchHeadBranchId,
+    parentStudentId,
     expenses,
     transactions,
     students,
@@ -110,6 +111,13 @@ export const NotificationsView: React.FC<{
         : [],
     [isAdminTier, staffRegularizations, effectiveBranch],
   );
+
+  const parentForwardedReceipts = useMemo(() => {
+    if (role !== 'parent') return [];
+    const child = students.find((s) => s.id === parentStudentId) || students[0];
+    if (!child) return [];
+    return transactions.filter((t) => t.studentId === child.id && t.status !== 'Cancelled');
+  }, [role, students, parentStudentId, transactions]);
 
   const scopedCirculars = useMemo(
     () =>
@@ -541,6 +549,61 @@ export const NotificationsView: React.FC<{
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {role === 'parent' && (
+        <div className="luxury-card rounded-3xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#ECFDF5]/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center shrink-0">
+                <ReceiptIndianRupee className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Forwarded Fee Receipts</h2>
+                <p className="text-xs text-slate-500">
+                  Auto-generated official receipts sent to your parent login
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('fees')}
+              className="text-xs font-bold text-[#047857] hover:underline"
+            >
+              Open Fees &amp; Receipts →
+            </button>
+          </div>
+          {parentForwardedReceipts.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No fee receipts forwarded yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F2EEF7]">
+              {parentForwardedReceipts.slice(0, 6).map((tx) => (
+                <div
+                  key={tx.id}
+                  className="px-5 py-3.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900">{tx.receiptNo}</span>
+                      <StatusLabel
+                        label={tx.status}
+                        tone={tx.status === 'Completed' ? 'emerald' : tx.status === 'Cancelled' ? 'rose' : 'amber'}
+                      />
+                    </div>
+                    <p className="text-slate-600 mt-0.5 truncate">
+                      {tx.feeHead} · {formatShortDate(tx.date)} · {tx.paymentMode}
+                    </p>
+                  </div>
+                  <strong className="text-sm font-bold text-[#047857] tabular-nums shrink-0">
+                    {formatINR(tx.amount)}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

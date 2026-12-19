@@ -15,6 +15,15 @@ function resolveApiBase(): string {
 
 const API_BASE = resolveApiBase();
 
+export function resolveStorageUrl(url: string): string {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url) || url.startsWith('data:')) return url;
+  if (url.startsWith('/api/') && API_BASE !== '/api') {
+    return `${API_BASE}${url.slice('/api'.length)}`;
+  }
+  return url;
+}
+
 export interface RequestActorHeaders {
   role: UserRole;
   roles: UserRole[];
@@ -22,6 +31,7 @@ export interface RequestActorHeaders {
   studentId: string;
   teacherClass?: ClassName;
   teacherDivision?: DivisionName;
+  academicSession?: string;
 }
 
 let currentHeaders: RequestActorHeaders = {
@@ -48,7 +58,36 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       ...(currentHeaders.teacherDivision
         ? {'x-demo-teacher-division': currentHeaders.teacherDivision}
         : {}),
+      ...(currentHeaders.academicSession
+        ? {'x-academic-session': currentHeaders.academicSession}
+        : {}),
       ...(options.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as {error?: string; details?: string[]};
+      if (errBody.error) {
+        message = errBody.details?.length
+          ? `${errBody.error}: ${errBody.details.join(', ')}`
+          : errBody.error;
+      }
+    } catch {
+      // Ignore parse failure
+    }
+    throw new Error(message);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export async function apiPublicGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
     },
   });
 

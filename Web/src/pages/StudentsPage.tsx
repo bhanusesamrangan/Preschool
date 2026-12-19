@@ -9,6 +9,8 @@ export const StudentsPage: React.FC<{
   onSelectProfileTab?: (tab: StudentProfileTab) => void;
   onOpenBulkDryRun?: () => void;
   onAddStudent?: () => void;
+  onShiftToDaycare?: (studentId: string) => void;
+  onViewDaycareChild?: (daycareChildId: string) => void;
   onCloseSubView?: () => void;
 }> = ({
   selectedDetailId,
@@ -17,6 +19,8 @@ export const StudentsPage: React.FC<{
   onSelectProfileTab,
   onOpenBulkDryRun,
   onAddStudent,
+  onShiftToDaycare,
+  onViewDaycareChild,
   onCloseSubView,
 }) => (
   <StudentsView
@@ -26,6 +30,8 @@ export const StudentsPage: React.FC<{
     onSelectProfileTab={onSelectProfileTab}
     onOpenBulkDryRun={onOpenBulkDryRun}
     onAddStudent={onAddStudent}
+    onShiftToDaycare={onShiftToDaycare}
+    onViewDaycareChild={onViewDaycareChild}
     onCloseSubView={onCloseSubView}
   />
 );

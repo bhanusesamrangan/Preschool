@@ -43,9 +43,9 @@ diaryRouter.delete(
   },
 );
 
-diaryRouter.get('/syllabus', async (_req: Request, res: Response, next: NextFunction) => {
+diaryRouter.get('/syllabus', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    res.json(await diaryService.listSyllabus());
+    res.json(await diaryService.listSyllabus(req.actor));
   } catch (err) {
     next(err);
   }
@@ -57,7 +57,7 @@ diaryRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = createSyllabusSchema.parse(req.body);
-      res.status(201).json(await diaryService.createSyllabus(parsed));
+      res.status(201).json(await diaryService.createSyllabus(parsed, req.actor));
     } catch (err) {
       next(err);
     }
@@ -88,9 +88,9 @@ diaryRouter.delete(
   },
 );
 
-diaryRouter.get('/circulars', async (_req: Request, res: Response, next: NextFunction) => {
+diaryRouter.get('/circulars', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    res.json(await diaryService.listCirculars());
+    res.json(await diaryService.listCirculars(req.actor));
   } catch (err) {
     next(err);
   }

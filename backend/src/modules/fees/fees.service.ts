@@ -6,6 +6,10 @@ import {ActorContext} from '../../shared/types.js';
 import {auditRepository} from '../audit/audit.repository.js';
 import {HttpError} from '../../middleware/requireRole.js';
 import {
+  getActiveAcademicSessionName,
+  resolveParentStudentIdsForSession,
+} from '../../db/sessionPartitions.js';
+import {
   computeHeadDiscountTotal,
   computeStructureTotal,
   FeeHeadDiscountRule,
@@ -48,11 +52,36 @@ export const collectPaymentSchema = z.object({
   studentId: z.string().min(1),
   amount: z.number().min(0),
   discount: z.number().min(0).default(0),
-  paymentMode: z.enum(['Cash', 'UPI', 'Bank Transfer', 'Cheque']),
-  feeHead: z.string().min(2).max(64),
+  paymentMode: z.enum(['Cash', 'Cheque']),
+  feeHead: z.string().min(2).max(300),
+  feeHeads: z.array(z.string().min(1).max(80)).optional(),
   remarks: z.string().max(240).default('Fee payment recorded'),
   screenshotUrl: z.string().max(500).nullable().optional(),
 });
+
+export const parentOnlinePaymentSchema = z.object({
+  studentId: z.string().min(1),
+  amount: z.number().min(1, 'Payment amount must be greater than zero'),
+  feeHead: z.string().min(2).max(300),
+  feeHeads: z.array(z.string().min(1).max(80)).optional(),
+  gatewayChannel: z.enum(['UPI', 'Card', 'Net Banking']).default('UPI'),
+  gatewayReference: z.string().max(120).optional(),
+});
+
+const TX_RETURNING_COLS = `id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", COALESCE(academic_year, '') AS "academicYear", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl", COALESCE(forwarded_to_parent, TRUE) AS "forwardedToParent", forwarded_at::text AS "forwardedAt"`;
+
+let txColumnsEnsured = false;
+async function ensureTransactionColumns(): Promise<void> {
+  if (txColumnsEnsured) return;
+  await pool.query(`
+    ALTER TABLE fee_transactions ALTER COLUMN fee_head TYPE TEXT;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS screenshot_url TEXT;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_at TIMESTAMPTZ;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
+  `);
+  txColumnsEnsured = true;
+}
 
 const STRUCTURE_SELECT = `id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", admission_fee AS "admissionFee", tuition_fee AS "tuitionFee", term_fee AS "termFee", daycare_fee AS "daycareFee", kit_activity_fee AS "kitActivityFee", transport_fee AS "transportFee", COALESCE(head_amounts, '{}'::jsonb) AS "headAmounts"`;
 
@@ -122,6 +151,120 @@ async function syncAllStructuresTaggedStudents(client: PoolClient) {
     }
   }
   return Array.from(updatedById.values());
+}
+
+async function insertFeePaymentRecord(params: {
+  studentId: string;
+  amount: number;
+  discount: number;
+  paymentMode: string;
+  feeHead: string;
+  feeHeads?: string[];
+  remarks: string;
+  screenshotUrl?: string | null;
+  auditAction: string;
+  actor: ActorContext;
+}) {
+  await ensureTransactionColumns();
+  return withTransaction(async (client) => {
+    const stuRes = await client.query<{
+      id: string;
+      name: string;
+      branch_id: string;
+      academic_year: string | null;
+      parent_name: string;
+      parent_phone: string;
+      parent_email: string;
+      paid_amount: number;
+      discount_amount: number;
+    }>(
+      'SELECT id, name, branch_id, academic_year, parent_name, parent_phone, parent_email, paid_amount, discount_amount FROM students WHERE id = $1',
+      [params.studentId],
+    );
+    const student = stuRes.rows[0];
+    if (!student) throw new HttpError(404, 'Student not found');
+    if (params.actor.role === 'branch_head' && student.branch_id !== params.actor.assignedBranchId) {
+      throw new HttpError(403, 'Branch Head can only collect fees for their assigned branch.');
+    }
+    if (params.actor.role === 'parent' && params.actor.parentStudentId !== student.id) {
+      throw new HttpError(403, 'Parents can only pay fees for their own enrolled child.');
+    }
+
+    const brRes = await client.query<{receipt_prefix: string; academic_year: string}>(
+      'SELECT receipt_prefix, academic_year FROM branches WHERE id = $1',
+      [student.branch_id],
+    );
+    const prefix = brRes.rows[0]?.receipt_prefix || 'SK-26';
+    const studentAcademicYear =
+      student.academic_year?.trim() || brRes.rows[0]?.academic_year || '2026-27';
+    const cntRes = await client.query<{cnt: string}>(
+      'SELECT COUNT(*)::text AS cnt FROM fee_transactions WHERE academic_year = $1',
+      [studentAcademicYear],
+    );
+    const seq = Number(cntRes.rows[0]?.cnt || 0) + 151;
+    const receiptNo = `${prefix}-${String(seq).padStart(4, '0')}`;
+    const id = sanitizeId(`tx-${Date.now()}`);
+    const todayIso = '2026-12-08';
+
+    const resolvedFeeHead =
+      params.feeHeads && params.feeHeads.length > 0
+        ? params.feeHeads.map((h) => h.trim()).filter(Boolean).join(' + ')
+        : params.feeHead;
+    const resolvedScreenshotUrl =
+      params.paymentMode === 'Cheque' && params.screenshotUrl
+        ? clampStr(params.screenshotUrl, 500)
+        : null;
+
+    const cleanAmount = Math.max(0, Math.round(params.amount));
+    const cleanDiscount = Math.max(0, Math.round(params.discount));
+
+    const txRes = await client.query(
+      `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, academic_year, amount, discount, payment_mode, fee_head, date, status, remarks, screenshot_url, forwarded_to_parent, forwarded_at)
+       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,'Completed',$11,$12,TRUE,NOW())
+       RETURNING ${TX_RETURNING_COLS}`,
+      [
+        id,
+        receiptNo,
+        student.id,
+        student.branch_id,
+        studentAcademicYear,
+        cleanAmount,
+        cleanDiscount,
+        params.paymentMode,
+        clampStr(resolvedFeeHead, 300),
+        todayIso,
+        clampStr(params.remarks || 'Fee payment recorded', 240),
+        resolvedScreenshotUrl,
+      ],
+    );
+
+    const nextPaid = student.paid_amount + cleanAmount;
+    const nextDiscount = student.discount_amount + cleanDiscount;
+
+    await client.query(
+      'UPDATE students SET paid_amount = $1, discount_amount = $2 WHERE id = $3',
+      [nextPaid, nextDiscount, student.id],
+    );
+
+    const parentContact = student.parent_email || student.parent_phone || student.parent_name;
+    const auditLog = await auditRepository.append(
+      {
+        action: params.auditAction,
+        module: 'Fees',
+        actorName: params.actor.name,
+        actorRole: params.actor.roleLabel,
+        branchId: student.branch_id,
+        details: `Collected ₹${cleanAmount.toLocaleString('en-IN')} (${params.paymentMode}) for ${student.name} (${resolvedFeeHead}). Receipt ${receiptNo} auto-generated and forwarded to parent ${student.parent_name} (${parentContact}).`,
+      },
+      client,
+    );
+
+    return {
+      transaction: txRes.rows[0],
+      studentUpdate: {id: student.id, paidAmount: nextPaid, discountAmount: nextDiscount},
+      auditLog,
+    };
+  });
 }
 
 export const feesService = {
@@ -271,25 +414,34 @@ export const feesService = {
   },
 
   async listTransactions(actor: ActorContext) {
+    await ensureTransactionColumns();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     if (actor.role === 'parent') {
+      const parentIds = await resolveParentStudentIdsForSession(
+        pool,
+        actor.parentStudentId,
+        activeSession,
+      );
+      if (parentIds.length === 0) return [];
       const res = await pool.query(
-        `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"
-         FROM fee_transactions WHERE student_id = $1 ORDER BY date DESC, created_at DESC`,
-        [actor.parentStudentId],
+        `SELECT ${TX_RETURNING_COLS}
+         FROM fee_transactions WHERE student_id = ANY($1::text[]) AND academic_year = $2 ORDER BY date DESC, created_at DESC`,
+        [parentIds, activeSession],
       );
       return res.rows;
     }
     if (actor.role === 'branch_head') {
       const res = await pool.query(
-        `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"
-         FROM fee_transactions WHERE branch_id = $1 ORDER BY date DESC, created_at DESC`,
-        [actor.assignedBranchId],
+        `SELECT ${TX_RETURNING_COLS}
+         FROM fee_transactions WHERE branch_id = $1 AND academic_year = $2 ORDER BY date DESC, created_at DESC`,
+        [actor.assignedBranchId, activeSession],
       );
       return res.rows;
     }
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"
-       FROM fee_transactions ORDER BY date DESC, created_at DESC`,
+      `SELECT ${TX_RETURNING_COLS}
+       FROM fee_transactions WHERE academic_year = $1 ORDER BY date DESC, created_at DESC`,
+      [activeSession],
     );
     return res.rows;
   },
@@ -400,81 +552,38 @@ export const feesService = {
   },
 
   async collectPayment(input: z.infer<typeof collectPaymentSchema>, actor: ActorContext) {
-    return withTransaction(async (client) => {
-      const stuRes = await client.query<{
-        id: string;
-        name: string;
-        branch_id: string;
-        paid_amount: number;
-        discount_amount: number;
-      }>(
-        'SELECT id, name, branch_id, paid_amount, discount_amount FROM students WHERE id = $1',
-        [input.studentId],
-      );
-      const student = stuRes.rows[0];
-      if (!student) throw new HttpError(404, 'Student not found');
-      if (actor.role === 'branch_head' && student.branch_id !== actor.assignedBranchId) {
-        throw new HttpError(403, 'Branch Head can only collect fees for their assigned branch.');
-      }
-
-      const brRes = await client.query<{receipt_prefix: string}>(
-        'SELECT receipt_prefix FROM branches WHERE id = $1',
-        [student.branch_id],
-      );
-      const prefix = brRes.rows[0]?.receipt_prefix || 'SK-26';
-      const cntRes = await client.query<{cnt: string}>('SELECT COUNT(*)::text AS cnt FROM fee_transactions');
-      const seq = Number(cntRes.rows[0]?.cnt || 0) + 151;
-      const receiptNo = `${prefix}-${String(seq).padStart(4, '0')}`;
-      const id = sanitizeId(`tx-${Date.now()}`);
-      const todayIso = '2026-12-08';
-
-      const txRes = await client.query(
-        `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, amount, discount, payment_mode, fee_head, date, status, remarks, screenshot_url)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,'Completed',$10,$11)
-         RETURNING id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"`,
-        [
-          id,
-          receiptNo,
-          student.id,
-          student.branch_id,
-          Math.max(0, Math.round(input.amount)),
-          Math.max(0, Math.round(input.discount)),
-          input.paymentMode,
-          clampStr(input.feeHead, 64),
-          todayIso,
-          clampStr(input.remarks || 'Fee payment recorded', 240),
-          input.screenshotUrl ? clampStr(input.screenshotUrl, 500) : null,
-        ],
-      );
-
-      const nextPaid = student.paid_amount + Math.max(0, Math.round(input.amount));
-      const nextDiscount = student.discount_amount + Math.max(0, Math.round(input.discount));
-
-      await client.query(
-        'UPDATE students SET paid_amount = $1, discount_amount = $2 WHERE id = $3',
-        [nextPaid, nextDiscount, student.id],
-      );
-
-      let auditLog = null;
-      if (input.discount > 0) {
-        auditLog = await auditRepository.append(
-          {
-            action: 'Fee Discount Applied',
-            module: 'Fees',
-            actorName: actor.name,
-            actorRole: actor.roleLabel,
-            branchId: student.branch_id,
-            details: `Applied ₹${Math.round(input.discount).toLocaleString('en-IN')} discount on ${student.name} (${receiptNo}).`,
-          },
-          client,
-        );
-      }
-
-      return {transaction: txRes.rows[0], studentUpdate: {id: student.id, paidAmount: nextPaid, discountAmount: nextDiscount}, auditLog};
+    return insertFeePaymentRecord({
+      studentId: input.studentId,
+      amount: input.amount,
+      discount: input.discount,
+      paymentMode: input.paymentMode,
+      feeHead: input.feeHead,
+      feeHeads: input.feeHeads,
+      remarks: input.remarks || 'Fee payment recorded',
+      screenshotUrl: input.screenshotUrl,
+      auditAction: 'Fee Receipt Generated & Forwarded',
+      actor,
     });
   },
 
-  async cancelOrRequestReceipt(txId: string, actor: ActorContext) {
+  async payOnlineViaGateway(input: z.infer<typeof parentOnlinePaymentSchema>, actor: ActorContext) {
+    const gatewayRef =
+      input.gatewayReference?.trim() || `DUMMY-GW-${Date.now().toString().slice(-6)}`;
+    return insertFeePaymentRecord({
+      studentId: input.studentId,
+      amount: input.amount,
+      discount: 0,
+      paymentMode: input.gatewayChannel,
+      feeHead: input.feeHead,
+      feeHeads: input.feeHeads,
+      remarks: `Online payment via Dummy Gateway (${input.gatewayChannel}) · Ref ${gatewayRef}`,
+      screenshotUrl: null,
+      auditAction: 'Parent Online Fee Payment (Dummy Gateway)',
+      actor,
+    });
+  },
+
+  async cancelOrRequestReceipt(txId: string, actor: ActorContext, reason?: string) {
     return withTransaction(async (client) => {
       const txRes = await client.query<{
         id: string;
@@ -484,18 +593,32 @@ export const feesService = {
         amount: number;
         discount: number;
         status: string;
-      }>('SELECT id, receipt_no, student_id, branch_id, amount, discount, status FROM fee_transactions WHERE id = $1', [txId]);
+        remarks: string;
+      }>(
+        `SELECT id, receipt_no, student_id, branch_id, amount, discount, status, COALESCE(remarks, '') AS remarks
+         FROM fee_transactions WHERE id = $1`,
+        [txId],
+      );
       const tx = txRes.rows[0];
       if (!tx) throw new HttpError(404, 'Receipt not found');
       if (actor.role === 'branch_head' && tx.branch_id !== actor.assignedBranchId) {
         throw new HttpError(403, 'Branch Head cannot modify receipts of another branch.');
       }
 
+      const cleanReason = reason ? clampStr(reason.trim(), 300) : '';
+      const nextRemarks = cleanReason
+        ? tx.remarks.trim()
+          ? clampStr(`${tx.remarks.trim()} | Cancel Reason: ${cleanReason}`, 400)
+          : clampStr(`Cancel Reason: ${cleanReason}`, 400)
+        : tx.remarks;
+
       if (actor.role === 'super_admin') {
         const updatedTx = await client.query(
-          `UPDATE fee_transactions SET status = 'Cancelled' WHERE id = $1
-           RETURNING id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"`,
-          [txId],
+          `UPDATE fee_transactions
+           SET status = 'Cancelled', remarks = $2
+           WHERE id = $1
+           RETURNING ${TX_RETURNING_COLS}`,
+          [txId, nextRemarks],
         );
         const stuRes = await client.query<{paid_amount: number; discount_amount: number}>(
           'SELECT paid_amount, discount_amount FROM students WHERE id = $1',
@@ -519,16 +642,18 @@ export const feesService = {
             actorName: actor.name,
             actorRole: actor.roleLabel,
             branchId: tx.branch_id,
-            details: `Super Admin approved cancellation of receipt ${tx.receipt_no} (₹${tx.amount.toLocaleString('en-IN')}).`,
+            details: `Super Admin approved cancellation of receipt ${tx.receipt_no} (₹${tx.amount.toLocaleString('en-IN')}).${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
           },
           client,
         );
         return {transaction: updatedTx.rows[0], studentUpdate, auditLog};
       } else {
         const updatedTx = await client.query(
-          `UPDATE fee_transactions SET status = 'Pending Cancellation' WHERE id = $1
-           RETURNING id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"`,
-          [txId],
+          `UPDATE fee_transactions
+           SET status = 'Pending Cancellation', remarks = $2
+           WHERE id = $1
+           RETURNING ${TX_RETURNING_COLS}`,
+          [txId, nextRemarks],
         );
         const auditLog = await auditRepository.append(
           {
@@ -537,7 +662,7 @@ export const feesService = {
             actorName: actor.name,
             actorRole: actor.roleLabel,
             branchId: tx.branch_id,
-            details: `${actor.roleLabel} requested Super Admin approval to cancel receipt ${tx.receipt_no}.`,
+            details: `${actor.roleLabel} requested Super Admin approval to cancel receipt ${tx.receipt_no}.${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
           },
           client,
         );
@@ -565,7 +690,7 @@ export const feesService = {
 
       const updatedTx = await client.query(
         `UPDATE fee_transactions SET status = 'Paid' WHERE id = $1
-         RETURNING id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"`,
+         RETURNING ${TX_RETURNING_COLS}`,
         [txId],
       );
       const cleanReason = reason ? clampStr(reason, 300) : '';

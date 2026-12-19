@@ -3,14 +3,72 @@ import {
   bulkDryRunStudentsSchema,
   bulkStudentsSchema,
   createStudentSchema,
+  promoteStudentSchema,
   studentsRepository,
   studentsService,
   updateStudentFeeSchema,
+  updateStudentPhotoSchema,
   updateStudentSchema,
 } from './students.service.js';
+import {
+  createDocRequirementSchema,
+  studentDocumentsService,
+  updateDocRequirementSchema,
+  uploadStudentDocumentSchema,
+} from './studentDocuments.service.js';
 import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
 
 export const studentsRouter = Router();
+
+studentsRouter.get('/document-requirements', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await studentDocumentsService.listRequirements());
+  } catch (err) {
+    next(err);
+  }
+});
+
+studentsRouter.post(
+  '/document-requirements',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createDocRequirementSchema.parse(req.body);
+      res.status(201).json(await studentDocumentsService.createRequirement(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.patch(
+  '/document-requirements/:reqId',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateDocRequirementSchema.parse(req.body);
+      res.json(
+        await studentDocumentsService.updateRequirement(String(req.params.reqId), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.delete(
+  '/document-requirements/:reqId',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(
+        await studentDocumentsService.deleteRequirement(String(req.params.reqId), req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 studentsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -20,6 +78,19 @@ studentsRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
   }
 });
 
+studentsRouter.get(
+  '/promotable',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sourceSession = req.query.sourceSession ? String(req.query.sourceSession) : undefined;
+      res.json(await studentsRepository.listPromotableFromPrevious(req.actor, sourceSession));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 studentsRouter.get('/:id/fees', async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await studentsService.getFeeDetails(String(req.params.id), req.actor));
@@ -27,6 +98,50 @@ studentsRouter.get('/:id/fees', async (req: Request, res: Response, next: NextFu
     next(err);
   }
 });
+
+studentsRouter.get('/:id/documents', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(
+      await studentDocumentsService.listStudentDocuments(String(req.params.id), req.actor),
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+studentsRouter.post('/:id/documents', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = uploadStudentDocumentSchema.parse(req.body);
+    res
+      .status(201)
+      .json(
+        await studentDocumentsService.uploadStudentDocument(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
+  } catch (err) {
+    next(err);
+  }
+});
+
+studentsRouter.delete(
+  '/:id/documents/:docId',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(
+        await studentDocumentsService.deleteStudentDocument(
+          String(req.params.id),
+          String(req.params.docId),
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 studentsRouter.get(
   '/bulk-template',
@@ -90,6 +205,32 @@ studentsRouter.post(
       const parsed = createStudentSchema.parse(req.body);
       enforceBranchAccess(req, parsed.branchId);
       res.status(201).json(await studentsService.create(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.post(
+  '/:id/promote',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = promoteStudentSchema.parse(req.body);
+      enforceBranchAccess(req, parsed.branchId);
+      res.json(await studentsService.promote(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.patch(
+  '/:id/photo',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateStudentPhotoSchema.parse(req.body);
+      res.json(await studentsService.updatePhoto(String(req.params.id), parsed, req.actor));
     } catch (err) {
       next(err);
     }

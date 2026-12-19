@@ -6,6 +6,12 @@ import {clampStr, sanitizeId} from '../../shared/utils.js';
 import {ActorContext} from '../../shared/types.js';
 import {auditRepository} from '../audit/audit.repository.js';
 import {HttpError} from '../../middleware/requireRole.js';
+import {storageService} from '../storage/storage.service.js';
+import {
+  ensurePartitionsForSession,
+  getActiveAcademicSessionName,
+  resolveParentStudentIdsForSession,
+} from '../../db/sessionPartitions.js';
 import {
   backfillStudentFeeStructureLinks,
   computeHeadDiscountRupees,
@@ -61,10 +67,12 @@ export const createStudentSchema = z.object({
   parentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
   parentPhone: z.string().min(5).max(24),
   parentEmail: z.string().trim().email('Valid parent email is required').max(160),
+  parentOccupation: z.string().max(120).optional().default(''),
   secondaryParentName: z.string().max(80).optional().default(''),
   secondaryParentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
   secondaryParentPhone: z.string().max(24).optional().default(''),
   secondaryParentEmail: z.string().trim().email().max(160).optional().or(z.literal('')).default(''),
+  secondaryParentOccupation: z.string().max(120).optional().default(''),
   address: z.string().max(240).default('Pune'),
   bloodGroup: z.string().max(16).default('O+'),
   medicalNotes: z.string().max(400).default('No known allergies.'),
@@ -82,6 +90,19 @@ export const createStudentSchema = z.object({
 export const updateStudentSchema = createStudentSchema.omit({
   paidAmount: true,
   sourceEnquiryId: true,
+});
+
+export const updateStudentPhotoSchema = z.object({
+  dataUrl: z.string().min(10).max(10_500_000).nullable().optional(),
+});
+
+export const promoteStudentSchema = z.object({
+  academicYear: z.string().trim().min(4).max(32),
+  branchId: z.string().min(1),
+  className: z.string().trim().min(1).max(32),
+  divisionName: z.string().trim().max(32).optional().default(''),
+  dueDate: z.string().trim().max(24).optional(),
+  remarks: z.string().trim().max(240).optional().default(''),
 });
 
 export const updateStudentFeeSchema = z.object({
@@ -105,10 +126,12 @@ export const bulkStudentRowSchema = z.object({
   parentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
   parentPhone: z.string().trim().min(5).max(24),
   parentEmail: z.string().trim().email('Valid parent email is required').max(160),
+  parentOccupation: z.string().trim().max(120).optional().default(''),
   secondaryParentName: z.string().trim().max(80).optional().default(''),
   secondaryParentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
   secondaryParentPhone: z.string().trim().max(24).optional().default(''),
   secondaryParentEmail: z.string().trim().email().max(160).optional().or(z.literal('')).default(''),
+  secondaryParentOccupation: z.string().trim().max(120).optional().default(''),
   address: z.string().trim().max(240).optional().default('Pune'),
   bloodGroup: z.string().trim().max(16).optional().default('O+'),
   medicalNotes: z.string().trim().max(400).optional().default('No known allergies.'),
@@ -152,10 +175,10 @@ export const bulkDryRunStudentsSchema = z.object({
   rows: z.array(bulkDryRunRowSchema).min(1).max(500),
 });
 
-async function loadBulkContextData(client: PoolClient) {
+async function loadBulkContextData(client: PoolClient, targetSession: string) {
   const [branchRes, feeHeadRes, feeStructRes, existingStuRes, divisionRes] = await Promise.all([
-    client.query<{id: string; name: string; code: string; receipt_prefix: string}>(
-      'SELECT id, name, code, receipt_prefix FROM branches',
+    client.query<{id: string; name: string; code: string; receipt_prefix: string; academic_year: string}>(
+      `SELECT id, name, code, receipt_prefix, COALESCE(NULLIF(TRIM(academic_year), ''), '2026-27') AS academic_year FROM branches`,
     ),
     client.query<{id: string}>('SELECT id FROM fee_heads WHERE is_active = true'),
     client.query<{
@@ -178,7 +201,10 @@ async function loadBulkContextData(client: PoolClient) {
       name: string;
       dob: string;
       parent_phone: string;
-    }>('SELECT branch_id, admission_no, name, dob, parent_phone FROM students'),
+    }>(
+      'SELECT branch_id, admission_no, name, dob, parent_phone FROM students WHERE academic_year = $1',
+      [targetSession],
+    ),
     client.query<{branch_id: string; class_name: string; division_name: string}>(
       'SELECT branch_id, class_name, COALESCE(division_name, \'\') AS division_name FROM class_divisions',
     ),
@@ -212,13 +238,16 @@ async function loadBulkContextData(client: PoolClient) {
     branchSeqMap.set(row.branch_id, (branchSeqMap.get(row.branch_id) || 0) + 1);
   }
 
+  const yrMatch = /^(\d{4})/.exec(targetSession);
+  const yearPrefix = yrMatch ? yrMatch[1] : '2026';
+
   const allocateAdmissionNo = (branchId: string, prefix: string): string => {
     const shortPrefix = (prefix || 'SK-26').split('-')[0];
     let num = (branchSeqMap.get(branchId) || 0) + 1;
-    let candidate = `${shortPrefix}-2026-${String(num).padStart(3, '0')}`;
+    let candidate = `${shortPrefix}-${yearPrefix}-${String(num).padStart(3, '0')}`;
     while (takenAdmissionNos.has(candidate.toUpperCase())) {
       num += 1;
-      candidate = `${shortPrefix}-2026-${String(num).padStart(3, '0')}`;
+      candidate = `${shortPrefix}-${yearPrefix}-${String(num).padStart(3, '0')}`;
     }
     branchSeqMap.set(branchId, num);
     takenAdmissionNos.add(candidate.toUpperCase());
@@ -240,35 +269,74 @@ export const studentsRepository = {
   async list(actor: ActorContext) {
     await ensureStudentParentColumns();
     await withTransaction(backfillStudentFeeStructureLinks);
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const selectCols = STUDENT_RETURNING_COLS;
     if (actor.role === 'parent') {
+      const parentIds = await resolveParentStudentIdsForSession(
+        pool,
+        actor.parentStudentId,
+        activeSession,
+      );
+      if (parentIds.length === 0) return [];
       const res = await pool.query(
         `SELECT ${selectCols}
-         FROM students WHERE id = $1`,
-        [actor.parentStudentId],
+         FROM students
+         WHERE academic_year = $1 AND id = ANY($2::text[])
+         ORDER BY created_at DESC`,
+        [activeSession, parentIds],
       );
       return res.rows;
     }
     if (actor.role === 'teacher') {
       const res = await pool.query(
         `SELECT ${selectCols}
-         FROM students WHERE branch_id = $1 AND class_name = $2 AND division_name = $3
+         FROM students
+         WHERE academic_year = $1 AND branch_id = $2 AND class_name = $3 AND division_name = $4
          ORDER BY created_at DESC`,
-        [actor.teacherScope.branchId, actor.teacherScope.className, actor.teacherScope.divisionName],
+        [activeSession, actor.teacherScope.branchId, actor.teacherScope.className, actor.teacherScope.divisionName],
       );
       return res.rows;
     }
     if (actor.role === 'branch_head') {
       const res = await pool.query(
         `SELECT ${selectCols}
-         FROM students WHERE branch_id = $1 ORDER BY created_at DESC`,
-        [actor.assignedBranchId],
+         FROM students WHERE academic_year = $1 AND branch_id = $2 ORDER BY created_at DESC`,
+        [activeSession, actor.assignedBranchId],
       );
       return res.rows;
     }
     const res = await pool.query(
       `SELECT ${selectCols}
-       FROM students ORDER BY created_at DESC`,
+       FROM students WHERE academic_year = $1 ORDER BY created_at DESC`,
+      [activeSession],
+    );
+    return res.rows;
+  },
+
+  async listPromotableFromPrevious(actor: ActorContext, sourceSessionParam?: string) {
+    await ensureStudentParentColumns();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
+    const isBranchScoped = actor.role === 'branch_head';
+    const params: unknown[] = [activeSession];
+    const clauses = [
+      'academic_year <> $1',
+      `status = 'Active'`,
+      `(COALESCE(TRIM(promoted_to_session), '') = '' OR LOWER(TRIM(promoted_to_session)) <> LOWER(TRIM($1)))`,
+    ];
+    if (sourceSessionParam?.trim()) {
+      params.push(sourceSessionParam.trim());
+      clauses.push(`LOWER(TRIM(academic_year)) = LOWER(TRIM($${params.length}))`);
+    }
+    if (isBranchScoped) {
+      params.push(actor.assignedBranchId);
+      clauses.push(`branch_id = $${params.length}`);
+    }
+    const res = await pool.query(
+      `SELECT ${STUDENT_RETURNING_COLS}
+       FROM students
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY academic_year DESC, branch_id ASC, class_name ASC, name ASC`,
+      params,
     );
     return res.rows;
   },
@@ -279,18 +347,23 @@ export const studentsRepository = {
     actor: ActorContext,
   ) {
     await ensureStudentParentColumns();
+    const activeSession = await getActiveAcademicSessionName(client, actor);
     const id = sanitizeId(`stu-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
-    const branchRes = await client.query<{receipt_prefix: string}>(
-      'SELECT receipt_prefix FROM branches WHERE id = $1',
-      [input.branchId],
+    const branchRes = await client.query<{receipt_prefix: string; academic_year: string}>(
+      `SELECT receipt_prefix, COALESCE(NULLIF(TRIM(academic_year), ''), $2) AS academic_year FROM branches WHERE id = $1`,
+      [input.branchId, activeSession],
     );
     const prefix = branchRes.rows[0]?.receipt_prefix || 'SK-26';
+    const branchAcademicYear = activeSession;
+    await ensurePartitionsForSession(client, branchAcademicYear);
     const countRes = await client.query<{cnt: string}>(
-      'SELECT COUNT(*)::text AS cnt FROM students WHERE branch_id = $1',
-      [input.branchId],
+      'SELECT COUNT(*)::text AS cnt FROM students WHERE branch_id = $1 AND academic_year = $2',
+      [input.branchId, branchAcademicYear],
     );
     const count = Number(countRes.rows[0]?.cnt || 0) + 1;
-    const admissionNo = `${prefix.split('-')[0]}-2026-${String(count).padStart(3, '0')}`;
+    const yrMatch = /^(\d{4})/.exec(branchAcademicYear);
+    const yearPrefix = yrMatch ? yrMatch[1] : '2026';
+    const admissionNo = `${prefix.split('-')[0]}-${yearPrefix}-${String(count).padStart(3, '0')}`;
     const matchedFs = await findStructureForBranchClass(client, input.branchId, input.className);
     const resolvedStructureId = matchedFs?.id ?? null;
     const resolvedOverride =
@@ -310,8 +383,8 @@ export const studentsRepository = {
       : Math.round(input.discountAmount);
 
     const res = await client.query(
-      `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_relation, parent_phone, parent_email, secondary_parent_name, secondary_parent_relation, secondary_parent_phone, secondary_parent_email, address, blood_group, medical_notes, fee_structure_id, fee_override, fee_head_discounts, annual_fee, discount_amount, paid_amount, due_date, status)
-       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27)
+      `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, academic_year, parent_name, parent_relation, parent_phone, parent_email, parent_occupation, secondary_parent_name, secondary_parent_relation, secondary_parent_phone, secondary_parent_email, secondary_parent_occupation, address, blood_group, medical_notes, fee_structure_id, fee_override, fee_head_discounts, annual_fee, discount_amount, paid_amount, due_date, status)
+       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26,$27,$28,$29,$30)
        RETURNING ${STUDENT_RETURNING_COLS}`,
       [
         id,
@@ -322,14 +395,17 @@ export const studentsRepository = {
         input.branchId,
         input.className,
         input.divisionName,
+        branchAcademicYear,
         clampStr(input.parentName, 80),
         clampStr(input.parentRelation || '', 24),
         clampStr(input.parentPhone, 24),
         clampStr(input.parentEmail, 160),
+        clampStr(input.parentOccupation || '', 120),
         clampStr(input.secondaryParentName || '', 80),
         clampStr(input.secondaryParentRelation || '', 24),
         clampStr(input.secondaryParentPhone || '', 24),
         clampStr(input.secondaryParentEmail || '', 160),
+        clampStr(input.secondaryParentOccupation || '', 120),
         clampStr(input.address, 240),
         clampStr(input.bloodGroup, 16),
         clampStr(input.medicalNotes || 'No known allergies.', 400),
@@ -373,7 +449,7 @@ export const studentsRepository = {
                notes = $1,
                follow_ups = $2::jsonb
            WHERE id = $3
-           RETURNING id, owner_id AS "ownerId", child_name AS "childName", dob, target_class AS "targetClass", branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", source, status, follow_up_date AS "followUpDate", notes, COALESCE(follow_ups, '[]'::jsonb) AS "followUps"`,
+           RETURNING id, owner_id AS "ownerId", child_name AS "childName", dob, target_class AS "targetClass", branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", COALESCE(parent_occupation, '') AS "parentOccupation", source, status, follow_up_date AS "followUpDate", notes, COALESCE(follow_ups, '[]'::jsonb) AS "followUps"`,
           [
             `Admitted to ${student.className} ${student.divisionName} (${admissionNo}).`,
             JSON.stringify([...prevTimeline, conversionEntry]),
@@ -395,6 +471,77 @@ export const studentsRepository = {
       client,
     );
     return {student, convertedEnquiry, auditLog};
+  },
+
+  /**
+   * Public read-only student profile lookup for scannable ID Card QR codes.
+   * Intentionally excludes fee ledger financials and attendance records.
+   */
+  async getPublicProfile(idOrAdmissionNo: string) {
+    await ensureStudentParentColumns();
+    const lookup = String(idOrAdmissionNo || '').trim();
+    if (!lookup) {
+      throw new HttpError(404, 'Student profile not found');
+    }
+
+    const activeSession = await getActiveAcademicSessionName(pool);
+    const stuRes = await pool.query(
+      `SELECT id,
+              admission_no AS "admissionNo",
+              name,
+              dob,
+              gender,
+              branch_id AS "branchId",
+              class_name AS "className",
+              COALESCE(division_name, '') AS "divisionName",
+              parent_name AS "parentName",
+              COALESCE(parent_relation, '') AS "parentRelation",
+              parent_phone AS "parentPhone",
+              COALESCE(parent_email, '') AS "parentEmail",
+              COALESCE(parent_occupation, '') AS "parentOccupation",
+              COALESCE(secondary_parent_name, '') AS "secondaryParentName",
+              COALESCE(secondary_parent_relation, '') AS "secondaryParentRelation",
+              COALESCE(secondary_parent_phone, '') AS "secondaryParentPhone",
+              COALESCE(secondary_parent_email, '') AS "secondaryParentEmail",
+              COALESCE(secondary_parent_occupation, '') AS "secondaryParentOccupation",
+              COALESCE(address, '') AS address,
+              COALESCE(blood_group, '') AS "bloodGroup",
+              COALESCE(medical_notes, '') AS "medicalNotes",
+              COALESCE(photo_url, '') AS "photoUrl",
+              COALESCE(academic_year, '') AS "academicYear",
+              status
+       FROM students
+       WHERE LOWER(id) = LOWER($1) OR LOWER(admission_no) = LOWER($1)
+       ORDER BY (academic_year = $2) DESC, created_at DESC
+       LIMIT 1`,
+      [lookup, activeSession],
+    );
+
+    const student = stuRes.rows[0];
+    if (!student) {
+      throw new HttpError(404, 'Student profile not found');
+    }
+
+    const [branchRes, sessionRes] = await Promise.all([
+      pool.query(
+        `SELECT id, name, code, address, phone, academic_year AS "academicYear"
+         FROM branches WHERE id = $1 LIMIT 1`,
+        [student.branchId],
+      ),
+      pool.query(
+        `SELECT name FROM academic_sessions WHERE is_active = true ORDER BY name DESC LIMIT 1`,
+      ),
+    ]);
+
+    const branch = branchRes.rows[0] || null;
+    const academicSessionYear =
+      student.academicYear?.trim() || branch?.academicYear || sessionRes.rows[0]?.name || '2026-27';
+
+    return {
+      student,
+      branch,
+      academicSessionYear,
+    };
   },
 };
 
@@ -462,21 +609,23 @@ export const studentsService = {
              parent_relation = $8,
              parent_phone = $9,
              parent_email = $10,
-             secondary_parent_name = $11,
-             secondary_parent_relation = $12,
-             secondary_parent_phone = $13,
-             secondary_parent_email = $14,
-             address = $15,
-             blood_group = $16,
-             medical_notes = $17,
-             fee_structure_id = $18,
-             fee_override = $19,
-             fee_head_discounts = $20::jsonb,
-             annual_fee = $21,
-             discount_amount = $22,
-             due_date = $23,
-             status = $24
-         WHERE id = $25
+             parent_occupation = $11,
+             secondary_parent_name = $12,
+             secondary_parent_relation = $13,
+             secondary_parent_phone = $14,
+             secondary_parent_email = $15,
+             secondary_parent_occupation = $16,
+             address = $17,
+             blood_group = $18,
+             medical_notes = $19,
+             fee_structure_id = $20,
+             fee_override = $21,
+             fee_head_discounts = $22::jsonb,
+             annual_fee = $23,
+             discount_amount = $24,
+             due_date = $25,
+             status = $26
+         WHERE id = $27
          RETURNING ${STUDENT_RETURNING_COLS}`,
         [
           clampStr(input.name, 80),
@@ -489,10 +638,12 @@ export const studentsService = {
           clampStr(input.parentRelation || '', 24),
           clampStr(input.parentPhone, 24),
           clampStr(input.parentEmail, 160),
+          clampStr(input.parentOccupation || '', 120),
           clampStr(input.secondaryParentName || '', 80),
           clampStr(input.secondaryParentRelation || '', 24),
           clampStr(input.secondaryParentPhone || '', 24),
           clampStr(input.secondaryParentEmail || '', 160),
+          clampStr(input.secondaryParentOccupation || '', 120),
           clampStr(input.address, 240),
           clampStr(input.bloodGroup, 16),
           clampStr(input.medicalNotes || 'No known allergies.', 400),
@@ -642,8 +793,15 @@ export const studentsService = {
     const student = stuRes.rows[0];
     if (!student) throw new HttpError(404, 'Student not found');
 
-    if (actor.role === 'parent' && student.id !== actor.parentStudentId) {
-      throw new HttpError(403, 'Parents can only view their own child fee details.');
+    if (actor.role === 'parent') {
+      const allowedIds = await resolveParentStudentIdsForSession(
+        pool,
+        actor.parentStudentId,
+        student.academicYear || (await getActiveAcademicSessionName(pool, actor)),
+      );
+      if (!allowedIds.includes(student.id) && student.id !== actor.parentStudentId) {
+        throw new HttpError(403, 'Parents can only view their own child fee details.');
+      }
     }
     if (actor.role === 'branch_head' && student.branchId !== actor.assignedBranchId) {
       throw new HttpError(403, 'Branch Head can only view student fees in their assigned branch.');
@@ -657,7 +815,7 @@ export const studentsService = {
       throw new HttpError(403, 'Class Teacher can only view students in their assigned class.');
     }
 
-    const [headsRes, structRes, txRes] = await Promise.all([
+    const [headsRes, structRes, txRes, branchSesRes] = await Promise.all([
       pool.query<{
         id: string;
         ownerId: string;
@@ -682,13 +840,43 @@ export const studentsService = {
         [student.feeStructureId || '', student.branchId, student.className],
       ),
       pool.query(
-        `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl"
+        `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", COALESCE(academic_year, '') AS "academicYear", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl", COALESCE(forwarded_to_parent, TRUE) AS "forwardedToParent", forwarded_at::text AS "forwardedAt"
          FROM fee_transactions
          WHERE student_id = $1
          ORDER BY date DESC, created_at DESC`,
         [id],
       ),
+      pool.query<{
+        startDate: string | null;
+        endDate: string | null;
+      }>(
+        `SELECT s.start_date AS "startDate", s.end_date AS "endDate"
+         FROM branches b
+         LEFT JOIN academic_sessions s
+           ON LOWER(TRIM(s.name)) = LOWER(TRIM(COALESCE(NULLIF($2, ''), b.academic_year)))
+         WHERE b.id = $1
+         LIMIT 1`,
+        [student.branchId, student.academicYear || ''],
+      ),
     ]);
+
+    const sesRow = branchSesRes.rows[0];
+    const sessionEndDate = sesRow?.endDate || '2027-03-31';
+    const endYrMatch = /^(\d{4})-/.exec(sessionEndDate);
+    const defaultStartYear = (endYrMatch ? Number(endYrMatch[1]) : 2027) - 1;
+    const sessionStartDate = sesRow?.startDate || `${defaultStartYear}-04-01`;
+    const startMatch = /^(\d{4})-(\d{2})/.exec(sessionStartDate);
+    const startYear = startMatch ? Number(startMatch[1]) : defaultStartYear;
+    const startMonth = startMatch ? Number(startMatch[2]) : 4;
+    const term1Year = startMonth >= 11 ? startYear + 1 : startYear;
+    const term1EndDate = `${term1Year}-10-31`;
+    const term2StartDate = `${term1Year}-11-01`;
+
+    const splitTerm = (total: number) => {
+      const safe = Math.max(0, Math.round(Number(total) || 0));
+      const term1 = Math.ceil(safe / 2);
+      return {term1, term2: Math.max(0, safe - term1)};
+    };
 
     const feeHeads = headsRes.rows;
     const activeHeads = feeHeads.filter((h) => h.isActive);
@@ -720,6 +908,9 @@ export const studentsService = {
           : classAmount;
       const rule = customHeadDiscounts[head.id];
       const discountRupees = computeHeadDiscountRupees(studentAmount, rule);
+      const netAmount = Math.max(0, studentAmount - discountRupees);
+      const grossSplit = head.frequency === 'Term' ? splitTerm(studentAmount) : null;
+      const netSplit = head.frequency === 'Term' ? splitTerm(netAmount) : null;
       return {
         headId: head.id,
         name: head.name,
@@ -730,7 +921,19 @@ export const studentsService = {
         discountType: rule?.type ?? 'fixed',
         discountValue: rule?.value ?? 0,
         discountRupees,
-        netAmount: Math.max(0, studentAmount - discountRupees),
+        netAmount,
+        termSplit:
+          grossSplit && netSplit
+            ? {
+                term1Gross: grossSplit.term1,
+                term2Gross: grossSplit.term2,
+                term1Net: netSplit.term1,
+                term2Net: netSplit.term2,
+                term1EndDate,
+                term2StartDate,
+                term2EndDate: sessionEndDate,
+              }
+            : null,
       };
     });
 
@@ -758,8 +961,14 @@ export const studentsService = {
 
   async remove(id: string, actor: ActorContext) {
     return withTransaction(async (client) => {
-      const existing = await client.query<{branch_id: string; name: string; admission_no: string}>(
-        'SELECT branch_id, name, admission_no FROM students WHERE id = $1',
+      const existing = await client.query<{
+        branch_id: string;
+        name: string;
+        admission_no: string;
+        academic_year: string;
+      }>(
+        `SELECT branch_id, name, admission_no, COALESCE(NULLIF(TRIM(academic_year), ''), '2026-27') AS academic_year
+         FROM students WHERE id = $1`,
         [id],
       );
       const target = existing.rows[0];
@@ -767,7 +976,32 @@ export const studentsService = {
       if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
         throw new HttpError(403, 'Branch Head can only delete students in their branch.');
       }
-      await client.query('DELETE FROM students WHERE id = $1', [id]);
+      await Promise.all([
+        client.query('DELETE FROM attendance_records WHERE student_id = $1 AND academic_year = $2', [
+          id,
+          target.academic_year,
+        ]),
+        client.query('DELETE FROM fee_transactions WHERE student_id = $1 AND academic_year = $2', [
+          id,
+          target.academic_year,
+        ]),
+        client.query('DELETE FROM student_documents WHERE student_id = $1 AND academic_year = $2', [
+          id,
+          target.academic_year,
+        ]),
+        client.query(
+          'UPDATE daycare_children SET student_id = NULL WHERE student_id = $1 AND academic_year = $2',
+          [id, target.academic_year],
+        ),
+        client.query(
+          'UPDATE diary_entries SET student_id = NULL WHERE student_id = $1 AND academic_year = $2',
+          [id, target.academic_year],
+        ),
+      ]);
+      await client.query('DELETE FROM students WHERE id = $1 AND academic_year = $2', [
+        id,
+        target.academic_year,
+      ]);
       const auditLog = await auditRepository.append(
         {
           action: 'Student Deleted',
@@ -786,7 +1020,8 @@ export const studentsService = {
   async dryRunBulk(input: z.infer<typeof bulkDryRunStudentsSchema>, actor: ActorContext) {
     const client = await pool.connect();
     try {
-      const ctx = await loadBulkContextData(client);
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      const ctx = await loadBulkContextData(client, activeSession);
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -1028,7 +1263,9 @@ export const studentsService = {
   async bulkCreate(input: z.infer<typeof bulkStudentsSchema>, actor: ActorContext) {
     await ensureStudentParentColumns();
     return withTransaction(async (client) => {
-      const ctx = await loadBulkContextData(client);
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      await ensurePartitionsForSession(client, activeSession);
+      const ctx = await loadBulkContextData(client, activeSession);
 
       const createdStudents = [];
       const baseTs = Date.now();
@@ -1059,8 +1296,8 @@ export const studentsService = {
         const feeOverride = false;
 
         const inserted = await client.query(
-          `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, parent_name, parent_relation, parent_phone, parent_email, secondary_parent_name, secondary_parent_relation, secondary_parent_phone, secondary_parent_email, address, blood_group, medical_notes, fee_structure_id, fee_override, annual_fee, discount_amount, paid_amount, due_date, status)
-           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,0,$24,'Active')
+          `INSERT INTO students (id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name, academic_year, parent_name, parent_relation, parent_phone, parent_email, secondary_parent_name, secondary_parent_relation, secondary_parent_phone, secondary_parent_email, address, blood_group, medical_notes, fee_structure_id, fee_override, annual_fee, discount_amount, paid_amount, due_date, status)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,0,$25,'Active')
            RETURNING ${STUDENT_RETURNING_COLS}`,
           [
             id,
@@ -1071,6 +1308,7 @@ export const studentsService = {
             row.branchId,
             clampStr(row.className, 32),
             clampStr(row.divisionName || '', 32),
+            branch.academic_year || activeSession,
             clampStr(row.parentName, 80),
             clampStr(row.parentRelation || '', 24),
             clampStr(row.parentPhone, 24),
@@ -1465,5 +1703,352 @@ export const studentsService = {
       buffer: Buffer.from(out),
       filename: `Sanskar_${safeCode}_Students_Bulk_Template.xlsx`,
     };
+  },
+
+  async updatePhoto(
+    id: string,
+    input: z.infer<typeof updateStudentPhotoSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureStudentParentColumns();
+    return withTransaction(async (client) => {
+      const curRes = await client.query<{
+        id: string;
+        name: string;
+        admission_no: string;
+        branch_id: string;
+        photo_url: string | null;
+      }>('SELECT id, name, admission_no, branch_id, photo_url FROM students WHERE id = $1', [id]);
+      const existing = curRes.rows[0];
+      if (!existing) throw new HttpError(404, 'Student not found');
+
+      if (actor.role === 'parent') {
+        if (actor.parentStudentId !== existing.id) {
+          throw new HttpError(403, 'Parents can only update photo for their own enrolled child.');
+        }
+      } else if (actor.role === 'branch_head') {
+        if (existing.branch_id !== actor.assignedBranchId) {
+          throw new HttpError(403, 'Branch Head can only update students in their assigned branch.');
+        }
+      } else if (actor.role === 'teacher') {
+        throw new HttpError(403, 'Class Teacher cannot modify student photos.');
+      }
+
+      let nextPhotoUrl: string | null = existing.photo_url;
+      if (input.dataUrl === null) {
+        nextPhotoUrl = null;
+      } else if (input.dataUrl) {
+        const saved = storageService.saveBase64File({
+          category: 'images',
+          folder: 'students',
+          fileName: `${existing.admission_no}-photo`,
+          dataUrl: input.dataUrl,
+        });
+        nextPhotoUrl = saved.url;
+      }
+
+      const updRes = await client.query(
+        `UPDATE students SET photo_url = $1 WHERE id = $2 RETURNING ${STUDENT_RETURNING_COLS}`,
+        [nextPhotoUrl, id],
+      );
+      const student = updRes.rows[0];
+
+      if (
+        existing.photo_url &&
+        existing.photo_url !== nextPhotoUrl &&
+        existing.photo_url.startsWith('/api/storage/')
+      ) {
+        storageService.deleteByUrl(existing.photo_url);
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: nextPhotoUrl ? 'Student Photo Updated' : 'Student Photo Removed',
+          module: 'Students',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: existing.branch_id,
+          details: `${actor.name} (${actor.roleLabel}) ${nextPhotoUrl ? 'updated' : 'removed'} photo for ${existing.name} (${existing.admission_no}).`,
+        },
+        client,
+      );
+
+      return {student, auditLog};
+    });
+  },
+
+  async promote(
+    id: string,
+    input: z.infer<typeof promoteStudentSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureStudentParentColumns();
+    return withTransaction(async (client) => {
+      const curRes = await client.query<{
+        id: string;
+        owner_id: string;
+        name: string;
+        dob: string;
+        gender: string;
+        admission_no: string;
+        branch_id: string;
+        class_name: string;
+        division_name: string;
+        parent_name: string;
+        parent_relation: string;
+        parent_phone: string;
+        parent_email: string;
+        parent_occupation: string;
+        secondary_parent_name: string;
+        secondary_parent_relation: string;
+        secondary_parent_phone: string;
+        secondary_parent_email: string;
+        secondary_parent_occupation: string;
+        address: string;
+        blood_group: string;
+        medical_notes: string;
+        photo_url: string | null;
+        academic_year: string | null;
+        annual_fee: number;
+        paid_amount: number;
+        promotion_history: unknown[] | null;
+        promoted_to_session: string;
+      }>(
+        `SELECT id, owner_id, name, dob, gender, admission_no, branch_id, class_name, division_name,
+                parent_name, COALESCE(parent_relation, '') AS parent_relation, parent_phone, parent_email,
+                COALESCE(parent_occupation, '') AS parent_occupation,
+                COALESCE(secondary_parent_name, '') AS secondary_parent_name,
+                COALESCE(secondary_parent_relation, '') AS secondary_parent_relation,
+                COALESCE(secondary_parent_phone, '') AS secondary_parent_phone,
+                COALESCE(secondary_parent_email, '') AS secondary_parent_email,
+                COALESCE(secondary_parent_occupation, '') AS secondary_parent_occupation,
+                address, blood_group, medical_notes, photo_url, academic_year,
+                annual_fee, paid_amount, COALESCE(promotion_history, '[]'::jsonb) AS promotion_history,
+                COALESCE(promoted_to_session, '') AS promoted_to_session
+         FROM students WHERE id = $1
+         ORDER BY created_at DESC LIMIT 1`,
+        [id],
+      );
+      const existing = curRes.rows[0];
+      if (!existing) throw new HttpError(404, 'Student not found');
+
+      if (
+        actor.role === 'branch_head' &&
+        (existing.branch_id !== actor.assignedBranchId || input.branchId !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          'Branch Head can only promote students within their assigned branch.',
+        );
+      }
+
+      const [branchRes, sessionRes] = await Promise.all([
+        client.query<{id: string; academic_year: string}>(
+          'SELECT id, academic_year FROM branches WHERE id = $1 LIMIT 1',
+          [existing.branch_id],
+        ),
+        client.query<{name: string; end_date: string}>(
+          'SELECT name, end_date FROM academic_sessions WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1',
+          [input.academicYear],
+        ),
+      ]);
+
+      const prevSession =
+        existing.academic_year?.trim() || branchRes.rows[0]?.academic_year || '2026-27';
+      const targetAcademicYear = sessionRes.rows[0]?.name || clampStr(input.academicYear, 32);
+      const targetDueDate =
+        input.dueDate?.trim() || sessionRes.rows[0]?.end_date || '2028-03-31';
+
+      if (targetAcademicYear.toLowerCase() === prevSession.toLowerCase()) {
+        throw new HttpError(400, 'Target academic session must be a forward session.');
+      }
+
+      await ensurePartitionsForSession(client, targetAcademicYear);
+
+      const alreadyPromotedRes = await client.query<{id: string}>(
+        `SELECT id FROM students
+         WHERE academic_year = $1
+           AND (promoted_from_student_id = $2 OR LOWER(admission_no) = LOWER($3))
+         LIMIT 1`,
+        [targetAcademicYear, existing.id, existing.admission_no],
+      );
+      if (
+        alreadyPromotedRes.rows[0] ||
+        existing.promoted_to_session.trim().toLowerCase() === targetAcademicYear.toLowerCase()
+      ) {
+        throw new HttpError(
+          409,
+          `${existing.name} (${existing.admission_no}) has already been promoted to ${targetAcademicYear}.`,
+        );
+      }
+
+      const mappedStruct = await findStructureForBranchClass(
+        client,
+        input.branchId,
+        input.className,
+      );
+      const nextAnnualFee = mappedStruct ? mappedStruct.total : 0;
+
+      const prevHistory = Array.isArray(existing.promotion_history)
+        ? existing.promotion_history
+        : [];
+      const historyEntry = {
+        id: sanitizeId(`promo-${Date.now()}`),
+        fromAcademicYear: prevSession,
+        toAcademicYear: targetAcademicYear,
+        fromClass: existing.class_name,
+        toClass: clampStr(input.className, 32),
+        fromDivision: existing.division_name || '',
+        toDivision: clampStr(input.divisionName || '', 32),
+        previousAnnualFee: Number(existing.annual_fee || 0),
+        previousPaidAmount: Number(existing.paid_amount || 0),
+        newAnnualFee: nextAnnualFee,
+        promotedAt: new Date().toISOString(),
+        promotedBy: actor.name,
+        remarks: clampStr(input.remarks || 'Promoted to next class', 240),
+      };
+      const nextHistory = [historyEntry, ...prevHistory];
+
+      // Mark source session enrollment as promoted WITHOUT mutating its class, fee ledger, receipts, or attendance partition!
+      await client.query(
+        `UPDATE students
+         SET promoted_to_session = $1
+         WHERE id = $2 AND academic_year = $3`,
+        [targetAcademicYear, existing.id, prevSession],
+      );
+
+      const newStudentId = sanitizeId(`stu-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
+      const insRes = await client.query(
+        `INSERT INTO students (
+           id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name,
+           parent_name, parent_relation, parent_phone, parent_email, parent_occupation,
+           secondary_parent_name, secondary_parent_relation, secondary_parent_phone,
+           secondary_parent_email, secondary_parent_occupation,
+           address, blood_group, medical_notes, photo_url,
+           fee_structure_id, fee_override, fee_head_amounts, fee_head_discounts,
+           annual_fee, discount_amount, paid_amount, due_date, status,
+           academic_year, promotion_history, promoted_from_student_id, promoted_to_session
+         )
+         VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,
+           $10,$11,$12,$13,$14,
+           $15,$16,$17,$18,$19,
+           $20,$21,$22,$23,
+           $24,FALSE,'{}'::jsonb,'{}'::jsonb,
+           $25,0,0,$26,'Active',
+           $27,$28::jsonb,$29,''
+         )
+         RETURNING ${STUDENT_RETURNING_COLS}`,
+        [
+          newStudentId,
+          existing.owner_id || 'demo-owner',
+          existing.admission_no,
+          existing.name,
+          existing.dob,
+          existing.gender,
+          input.branchId,
+          clampStr(input.className, 32),
+          clampStr(input.divisionName || '', 32),
+          existing.parent_name,
+          existing.parent_relation || '',
+          existing.parent_phone,
+          existing.parent_email,
+          existing.parent_occupation || '',
+          existing.secondary_parent_name || '',
+          existing.secondary_parent_relation || '',
+          existing.secondary_parent_phone || '',
+          existing.secondary_parent_email || '',
+          existing.secondary_parent_occupation || '',
+          existing.address,
+          existing.blood_group,
+          existing.medical_notes,
+          existing.photo_url || null,
+          mappedStruct?.id || null,
+          nextAnnualFee,
+          targetDueDate,
+          targetAcademicYear,
+          JSON.stringify(nextHistory),
+          existing.id,
+        ],
+      );
+      const student = insRes.rows[0];
+
+      // Copy existing verified student documents into the new session partition for the promoted student
+      const prevDocsRes = await client.query<{
+        requirement_id: string;
+        file_url: string;
+        file_name: string;
+        mime_type: string;
+        file_size: number;
+        uploaded_by: string;
+        uploaded_by_role: string;
+        remarks: string;
+      }>(
+        `SELECT requirement_id, file_url, file_name, mime_type, file_size, uploaded_by, uploaded_by_role, remarks
+         FROM student_documents
+         WHERE student_id = $1 AND academic_year = $2`,
+        [existing.id, prevSession],
+      );
+      for (const doc of prevDocsRes.rows) {
+        const docCopyId = sanitizeId(`sdoc-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
+        await client.query(
+          `INSERT INTO student_documents (
+             id, owner_id, student_id, requirement_id, file_url, file_name, mime_type, file_size,
+             uploaded_by, uploaded_by_role, remarks, academic_year, uploaded_at
+           )
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+           ON CONFLICT (student_id, requirement_id, academic_year) DO NOTHING`,
+          [
+            docCopyId,
+            student.id,
+            doc.requirement_id,
+            doc.file_url,
+            doc.file_name,
+            doc.mime_type,
+            doc.file_size,
+            doc.uploaded_by,
+            doc.uploaded_by_role,
+            doc.remarks,
+            targetAcademicYear,
+          ],
+        );
+      }
+
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      const [txRes, attRes] = await Promise.all([
+        client.query(
+          `SELECT id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", COALESCE(academic_year, '') AS "academicYear", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl", COALESCE(forwarded_to_parent, TRUE) AS "forwardedToParent", forwarded_at::text AS "forwardedAt"
+           FROM fee_transactions WHERE academic_year = $1 ORDER BY date DESC, created_at DESC`,
+          [activeSession],
+        ),
+        client.query(
+          `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
+           FROM attendance_records WHERE academic_year = $1 ORDER BY date DESC`,
+          [activeSession],
+        ),
+      ]);
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Student Promoted to Next Class',
+          module: 'Students',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: input.branchId,
+          details: `Promoted ${existing.name} (${existing.admission_no}) from ${existing.class_name}${existing.division_name ? ` (${existing.division_name})` : ''} [AY ${prevSession}] to ${student.className}${student.divisionName ? ` (${student.divisionName})` : ''} [AY ${targetAcademicYear}] (prior session preserved intact). New annual fee: ₹${nextAnnualFee.toLocaleString('en-IN')}.`,
+        },
+        client,
+      );
+
+      return {
+        student,
+        sourceStudentId: existing.id,
+        targetAcademicYear,
+        activeSession,
+        transactions: txRes.rows,
+        attendance: attRes.rows,
+        auditLog,
+      };
+    });
   },
 };

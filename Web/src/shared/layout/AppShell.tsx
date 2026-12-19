@@ -3,12 +3,15 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
   Baby,
+  BookOpen,
   BookOpenCheck,
   Building2,
   CalendarCheck2,
+  CalendarClock,
   CalendarDays,
   CalendarOff,
   ChevronDown,
+  FileCheck2,
   GraduationCap,
   History,
   Home,
@@ -18,6 +21,7 @@ import {
   ReceiptIndianRupee,
   ScanLine,
   SlidersHorizontal,
+  User,
   UserCog,
   UserPlus,
   UsersRound,
@@ -41,7 +45,7 @@ import {
 } from '../utils/locationPermission';
 import { LoginScreen, ProfileMenu } from './ProfileMenu';
 import { NotificationMenu } from './NotificationMenu';
-import { BranchScopeControl, ViewAsRoleToggle } from './TempRoleSwitcher';
+import { BranchScopeControl, SessionScopeControl, ViewAsRoleToggle } from './TempRoleSwitcher';
 import { UniversalSearch } from './UniversalSearch';
 
 type NavGroup = 'overview' | 'setup' | 'daycare' | 'daily' | 'operations';
@@ -123,6 +127,19 @@ const NAV_ITEMS: NavItem[] = [
     androidShadow: 'shadow-blue-200/80',
   },
   {
+    id: 'subjects',
+    group: 'setup',
+    label: 'Subjects',
+    shortLabel: 'Subjects',
+    icon: BookOpen,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
+    pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
+    pastelIconBg: 'bg-[#EDE9FE]',
+    pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
+  },
+  {
     id: 'fee-setup',
     group: 'setup',
     label: 'Fee Management',
@@ -136,17 +153,17 @@ const NAV_ITEMS: NavItem[] = [
     androidShadow: 'shadow-amber-200/80',
   },
   {
-    id: 'attendance-setup',
+    id: 'document-setup',
     group: 'setup',
-    label: 'Staff Attendance',
-    shortLabel: 'Staff Att.',
-    icon: QrCode,
+    label: 'Documents',
+    shortLabel: 'Docs',
+    icon: FileCheck2,
     roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
-    pastelActive: 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]',
-    pastelIconBg: 'bg-[#DCFCE7]',
-    pastelIconText: 'text-[#15803D]',
-    androidGradient: 'from-[#4ADE80] to-[#16A34A]',
-    androidShadow: 'shadow-emerald-200/80',
+    pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
+    pastelIconBg: 'bg-[#EDE9FE]',
+    pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
   },
   {
     id: 'staff',
@@ -162,12 +179,25 @@ const NAV_ITEMS: NavItem[] = [
     androidShadow: 'shadow-emerald-200/80',
   },
   {
+    id: 'attendance-setup',
+    group: 'setup',
+    label: 'Staff Attendance',
+    shortLabel: 'Staff Att.',
+    icon: QrCode,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
+    pastelActive: 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]',
+    pastelIconBg: 'bg-[#DCFCE7]',
+    pastelIconText: 'text-[#15803D]',
+    androidGradient: 'from-[#4ADE80] to-[#16A34A]',
+    androidShadow: 'shadow-emerald-200/80',
+  },
+  {
     id: 'daycare',
     group: 'daycare',
     label: 'Daycare',
     shortLabel: 'Daycare',
     icon: Baby,
-    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'parent'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
@@ -194,6 +224,20 @@ const NAV_ITEMS: NavItem[] = [
     shortLabel: 'Students',
     icon: UsersRound,
     roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher'],
+    pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
+    pastelIconBg: 'bg-[#EDE9FE]',
+    pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
+  },
+  {
+    id: 'student-profile',
+    group: 'daily',
+    parentMenu: 'students',
+    label: 'Student Profile',
+    shortLabel: 'Profile',
+    icon: User,
+    roles: ['parent'],
     pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
     pastelIconBg: 'bg-[#EDE9FE]',
     pastelIconText: 'text-[#6D28D9]',
@@ -241,6 +285,19 @@ const NAV_ITEMS: NavItem[] = [
     pastelIconText: 'text-[#BE123C]',
     androidGradient: 'from-[#FB7185] to-[#E11D48]',
     androidShadow: 'shadow-rose-200/80',
+  },
+  {
+    id: 'timetable',
+    group: 'daily',
+    label: 'Time Table',
+    shortLabel: 'Time Table',
+    icon: CalendarClock,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
+    pastelActive: 'bg-[#EEF2FF] text-[#3730A3] border-[#C7D2FE]',
+    pastelIconBg: 'bg-[#E0E7FF]',
+    pastelIconText: 'text-[#4338CA]',
+    androidGradient: 'from-[#818CF8] to-[#4F46E5]',
+    androidShadow: 'shadow-indigo-200/80',
   },
   {
     id: 'my-attendance',
@@ -310,6 +367,14 @@ export const AppShell: React.FC<{
     role,
     branchHeadBranchId,
     branches,
+    parentStudentId,
+    students,
+    daycareChildren,
+    academicSessions,
+    viewingSession,
+    globalActiveSession,
+    isViewingPreviousSession,
+    setSelectedSessionName,
     toastMessage,
     showToast,
     refreshData,
@@ -422,7 +487,7 @@ export const AppShell: React.FC<{
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(() =>
-    ['sessions', 'branches', 'classes', 'fee-setup', 'attendance-setup', 'staff'].includes(
+    ['sessions', 'branches', 'classes', 'subjects', 'fee-setup', 'document-setup', 'attendance-setup', 'staff'].includes(
       activeSection,
     ),
   );
@@ -432,7 +497,7 @@ export const AppShell: React.FC<{
 
   useEffect(() => {
     if (
-      ['sessions', 'branches', 'classes', 'fee-setup', 'attendance-setup', 'staff'].includes(
+      ['sessions', 'branches', 'classes', 'subjects', 'fee-setup', 'document-setup', 'attendance-setup', 'staff'].includes(
         activeSection,
       )
     ) {
@@ -449,14 +514,27 @@ export const AppShell: React.FC<{
     return Boolean(branch?.daycareAvailable);
   }, [role, branches, branchHeadBranchId]);
 
+  const isDaycareOnlyParent = useMemo(
+    () =>
+      role === 'parent' &&
+      !students.some(
+        (s) => s.id === parentStudentId || s.promotedFromStudentId === parentStudentId,
+      ) &&
+      daycareChildren.some((d) => d.id === parentStudentId),
+    [role, students, daycareChildren, parentStudentId],
+  );
+
   const allowedNav = useMemo(
     () =>
-      NAV_ITEMS.filter(
-        (item) =>
-          item.roles.includes(role) &&
-          (item.id !== 'daycare' || branchHeadDaycareAllowed),
-      ),
-    [role, branchHeadDaycareAllowed],
+      NAV_ITEMS.filter((item) => {
+        if (!item.roles.includes(role)) return false;
+        if (item.id === 'daycare' && !branchHeadDaycareAllowed) return false;
+        if (isDaycareOnlyParent) {
+          return ['dashboard', 'daycare', 'fees', 'notifications'].includes(item.id);
+        }
+        return true;
+      }),
+    [role, branchHeadDaycareAllowed, isDaycareOnlyParent],
   );
 
   useEffect(() => {
@@ -473,8 +551,16 @@ export const AppShell: React.FC<{
         .map((id) => allowedNav.find((n) => n.id === id))
         .filter((x): x is NavItem => Boolean(x));
     }
-    if (role === 'teacher' || role === 'parent') {
+    if (role === 'teacher') {
       return allowedNav.slice(0, 4);
+    }
+    if (role === 'parent') {
+      const priority: NavSection[] = isDaycareOnlyParent
+        ? ['dashboard', 'daycare', 'fees', 'notifications']
+        : ['dashboard', 'student-profile', 'fees', 'attendance'];
+      return priority
+        .map((id) => allowedNav.find((n) => n.id === id))
+        .filter((x): x is NavItem => Boolean(x));
     }
     const priority: NavSection[] = ['dashboard', 'attendance', 'fees', 'admissions'];
     return priority
@@ -780,6 +866,9 @@ export const AppShell: React.FC<{
 
       {/* Bottom Temporary Role Switcher & Install App */}
       <div className="px-3 py-3 border-t border-[#EFEBF5] bg-[#FAF9FC]/70 space-y-2 shrink-0">
+        <div className="lg:hidden">
+          <SessionScopeControl compact />
+        </div>
         <ViewAsRoleToggle />
         <PWAInstallButton />
       </div>
@@ -869,6 +958,9 @@ export const AppShell: React.FC<{
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <NotificationMenu activeSection={activeSection} onNavigate={onSelectSection} />
+            <div className="hidden sm:block">
+              <SessionScopeControl />
+            </div>
             <BranchScopeControl />
             <ProfileMenu />
           </div>
@@ -891,11 +983,60 @@ export const AppShell: React.FC<{
             <LoadingSkeleton />
           ) : (
             <motion.div
-              key={`${activeSection}-${role}`}
+              key={`${activeSection}-${role}-${viewingSession}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             >
+              {isViewingPreviousSession &&
+                (() => {
+                  const viewingObj = academicSessions.find((s) => s.name === viewingSession);
+                  const activeObj = academicSessions.find((s) => s.name === globalActiveSession);
+                  const isUpcoming = Boolean(
+                    viewingObj &&
+                      activeObj &&
+                      viewingObj.startDate > activeObj.startDate,
+                  );
+                  return (
+                    <div
+                      className={`mb-4 rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        isUpcoming
+                          ? 'border-sky-200 bg-sky-50/90 text-sky-900'
+                          : 'border-amber-200 bg-amber-50/90 text-amber-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {isUpcoming ? (
+                          <CalendarDays className="w-4 h-4 text-sky-700 shrink-0" />
+                        ) : (
+                          <History className="w-4 h-4 text-amber-700 shrink-0" />
+                        )}
+                        <span>
+                          {isUpcoming ? (
+                            <>
+                              <strong>Viewing Upcoming Session ({viewingSession})</strong> — New session preview with carried-forward setup &amp; blank academic records.
+                            </>
+                          ) : (
+                            <>
+                              <strong>Viewing Previous Session ({viewingSession})</strong> — Showing historical records from {viewingSession}. Previous sessions are read-only for parents &amp; staff.
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSessionName('')}
+                        className={`px-3 py-1 rounded-xl bg-white border font-semibold transition-colors ${
+                          isUpcoming
+                            ? 'border-sky-300 text-sky-900 hover:bg-sky-100'
+                            : 'border-amber-300 text-amber-900 hover:bg-amber-100'
+                        }`}
+                      >
+                        Return to {globalActiveSession}
+                      </button>
+                    </div>
+                  );
+                })()}
               {children}
             </motion.div>
           )}

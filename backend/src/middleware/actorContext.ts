@@ -51,6 +51,7 @@ export function actorContext(req: Request, _res: Response, next: NextFunction) {
   let studentHeader = 'stu-01';
   let teacherClassHeader = '';
   let teacherDivisionHeader = '';
+  let requestedSessionHeader = '';
 
   if (env.allowTempRoleSwitch) {
     const rawRole = String(req.header('x-demo-role') || 'super_admin') as UserRole;
@@ -83,6 +84,11 @@ export function actorContext(req: Request, _res: Response, next: NextFunction) {
 
     const rawDiv = req.header('x-demo-teacher-division');
     if (rawDiv) teacherDivisionHeader = rawDiv;
+  }
+
+  const rawRequestedSession = req.header('x-academic-session');
+  if (rawRequestedSession && rawRequestedSession.trim()) {
+    requestedSessionHeader = rawRequestedSession.trim();
   }
 
   const assignedBranchId =
@@ -120,6 +126,7 @@ export function actorContext(req: Request, _res: Response, next: NextFunction) {
           teacherName: 'Ananya Deshmukh',
         },
     parentStudentId: studentHeader,
+    ...(requestedSessionHeader ? {requestedAcademicYear: requestedSessionHeader} : {}),
   };
 
   next();

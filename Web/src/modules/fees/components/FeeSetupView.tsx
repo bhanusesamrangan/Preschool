@@ -22,6 +22,7 @@ import {
   getDistinctClasses,
   getStructureHeadAmount,
   getStructureTotal,
+  splitTermAmount,
 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
@@ -606,14 +607,29 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                             </p>
                           </td>
 
-                          {activeHeads.map((head) => (
-                            <td
-                              key={head.id}
-                              className="py-3.5 px-3 text-right tabular-nums text-slate-700"
-                            >
-                              {fs ? formatINR(getStructureHeadAmount(fs, head.id)) : '—'}
-                            </td>
-                          ))}
+                          {activeHeads.map((head) => {
+                            const amt = fs ? getStructureHeadAmount(fs, head.id) : 0;
+                            const termSplit = head.frequency === 'Term' && fs ? splitTermAmount(amt) : null;
+                            return (
+                              <td
+                                key={head.id}
+                                className="py-3.5 px-3 text-right tabular-nums text-slate-700"
+                              >
+                                {fs ? (
+                                  <>
+                                    <span>{formatINR(amt)}</span>
+                                    {termSplit && (
+                                      <span className="block text-[10px] font-medium text-slate-500">
+                                        T1 {formatINR(termSplit.term1)} · T2 {formatINR(termSplit.term2)}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                            );
+                          })}
 
                           <td className="py-3.5 px-4 text-right tabular-nums font-bold text-[#6D28D9]">
                             {fs ? formatINR(total) : 'Not set'}
@@ -778,7 +794,12 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                 onChange={(v) => setHFrequency(v as FeeHeadFrequency)}
                 options={FREQUENCIES.map((f) => ({
                   value: f,
-                  label: f === 'Annual' ? 'Annual (Full Academic Year)' : f,
+                  label:
+                    f === 'Annual'
+                      ? 'Annual (Full Academic Year)'
+                      : f === 'Term'
+                        ? 'Term (1st Term: Till 31 Oct · 2nd Term: Nov Onwards)'
+                        : f,
                 }))}
               />
             </div>
@@ -904,25 +925,34 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {activeHeads.map((head) => (
-                <div key={head.id}>
-                  <FieldLabel
-                    label={`${head.name} (${head.frequency}${head.isOptional ? ' · Optional' : ''})`}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={sHeadAmounts[head.id] ?? 0}
-                    onChange={(e) =>
-                      setSHeadAmounts((prev) => ({
-                        ...prev,
-                        [head.id]: Math.max(0, Number(e.target.value) || 0),
-                      }))
-                    }
-                    className={inputClassName}
-                  />
-                </div>
-              ))}
+              {activeHeads.map((head) => {
+                const rawAmt = sHeadAmounts[head.id] ?? 0;
+                const termSplit = head.frequency === 'Term' ? splitTermAmount(rawAmt) : null;
+                return (
+                  <div key={head.id}>
+                    <FieldLabel
+                      label={`${head.name} (${head.frequency}${head.isOptional ? ' · Optional' : ''})`}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={rawAmt}
+                      onChange={(e) =>
+                        setSHeadAmounts((prev) => ({
+                          ...prev,
+                          [head.id]: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className={inputClassName}
+                    />
+                    {termSplit && (
+                      <p className="mt-1 text-[11px] font-medium text-[#5B21B6] tabular-nums">
+                        1st Term (Till 31 Oct): {formatINR(termSplit.term1)} · 2nd Term (Nov Onwards): {formatINR(termSplit.term2)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

@@ -42,3 +42,48 @@ export function readCompressedImageDataUrl(file: File, maxDim = 480): Promise<st
     reader.readAsDataURL(file);
   });
 }
+
+const ALLOWED_DOCUMENT_MIME = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+export function readStudentDocumentDataUrl(file: File): Promise<{
+  dataUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+}> {
+  return new Promise((resolve, reject) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const allowedExt = ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'].includes(ext);
+    if (!ALLOWED_DOCUMENT_MIME.has(file.type) && !allowedExt) {
+      reject(new Error('Supported formats: PDF, JPG, PNG, DOC, DOCX.'));
+      return;
+    }
+    if (file.size > 7 * 1024 * 1024) {
+      reject(new Error('Document size must be under 7 MB.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Unable to read the selected document file.'));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error('Unable to read the selected document file.'));
+        return;
+      }
+      resolve({
+        dataUrl,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        fileSize: file.size,
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}

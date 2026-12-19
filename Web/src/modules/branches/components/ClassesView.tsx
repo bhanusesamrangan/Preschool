@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Building2, Clock, Edit3, GraduationCap, Plus, ReceiptIndianRupee, Trash2 } from 'lucide-react';
+import { ArrowRight, BookOpen, Building2, Clock, Edit3, GraduationCap, Plus, Trash2 } from 'lucide-react';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
   CLASS_NAMES,
@@ -209,12 +209,12 @@ export const ClassesView: React.FC<{
             {onNavigate && (
               <button
                 type="button"
-                onClick={() => onNavigate('fee-setup')}
+                onClick={() => onNavigate('subjects')}
                 className={secondaryButtonClassName}
               >
-                <ReceiptIndianRupee className="w-4 h-4 text-[#B45309]" />
-                <span>Next: Fee Management</span>
-                <ArrowRight className="w-4 h-4 text-[#B45309]" />
+                <BookOpen className="w-4 h-4 text-[#6D28D9]" />
+                <span>Next: Subjects</span>
+                <ArrowRight className="w-4 h-4 text-[#6D28D9]" />
               </button>
             )}
             {canManageClasses && (

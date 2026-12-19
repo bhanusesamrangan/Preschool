@@ -20,7 +20,7 @@ export interface FeeHeadDiscountRule {
   value: number;
 }
 
-export const STUDENT_RETURNING_COLS = `id, owner_id AS "ownerId", admission_no AS "admissionNo", name, dob, gender, branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", parent_name AS "parentName", COALESCE(parent_relation, '') AS "parentRelation", parent_phone AS "parentPhone", parent_email AS "parentEmail", COALESCE(secondary_parent_name, '') AS "secondaryParentName", COALESCE(secondary_parent_relation, '') AS "secondaryParentRelation", COALESCE(secondary_parent_phone, '') AS "secondaryParentPhone", COALESCE(secondary_parent_email, '') AS "secondaryParentEmail", address, blood_group AS "bloodGroup", medical_notes AS "medicalNotes", fee_structure_id AS "feeStructureId", COALESCE(fee_override, FALSE) AS "feeOverride", COALESCE(fee_head_amounts, '{}'::jsonb) AS "feeHeadAmounts", COALESCE(fee_head_discounts, '{}'::jsonb) AS "feeHeadDiscounts", annual_fee AS "annualFee", discount_amount AS "discountAmount", paid_amount AS "paidAmount", due_date AS "dueDate", status`;
+export const STUDENT_RETURNING_COLS = `id, owner_id AS "ownerId", admission_no AS "admissionNo", name, dob, gender, branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", parent_name AS "parentName", COALESCE(parent_relation, '') AS "parentRelation", parent_phone AS "parentPhone", parent_email AS "parentEmail", COALESCE(parent_occupation, '') AS "parentOccupation", COALESCE(secondary_parent_name, '') AS "secondaryParentName", COALESCE(secondary_parent_relation, '') AS "secondaryParentRelation", COALESCE(secondary_parent_phone, '') AS "secondaryParentPhone", COALESCE(secondary_parent_email, '') AS "secondaryParentEmail", COALESCE(secondary_parent_occupation, '') AS "secondaryParentOccupation", address, blood_group AS "bloodGroup", medical_notes AS "medicalNotes", COALESCE(photo_url, '') AS "photoUrl", COALESCE(academic_year, '') AS "academicYear", COALESCE(promotion_history, '[]'::jsonb) AS "promotionHistory", COALESCE(promoted_from_student_id, '') AS "promotedFromStudentId", COALESCE(promoted_to_session, '') AS "promotedToSession", fee_structure_id AS "feeStructureId", COALESCE(fee_override, FALSE) AS "feeOverride", COALESCE(fee_head_amounts, '{}'::jsonb) AS "feeHeadAmounts", COALESCE(fee_head_discounts, '{}'::jsonb) AS "feeHeadDiscounts", annual_fee AS "annualFee", discount_amount AS "discountAmount", paid_amount AS "paidAmount", due_date AS "dueDate", status`;
 
 export function getStructureHeadAmountsMap(
   fs: Pick<
@@ -110,14 +110,21 @@ export async function ensureStudentAllColumns(clientOrPool?: PoolClient): Promis
   if (!studentColumnsEnsured) {
     await runner.query(`
       ALTER TABLE students ADD COLUMN IF NOT EXISTS parent_relation VARCHAR(24) NOT NULL DEFAULT '';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS parent_occupation VARCHAR(120) NOT NULL DEFAULT '';
       ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_name VARCHAR(80) NOT NULL DEFAULT '';
       ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_relation VARCHAR(24) NOT NULL DEFAULT '';
       ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_phone VARCHAR(24) NOT NULL DEFAULT '';
       ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_email VARCHAR(160) NOT NULL DEFAULT '';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_occupation VARCHAR(120) NOT NULL DEFAULT '';
       ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_structure_id VARCHAR(64) REFERENCES fee_structures(id) ON DELETE SET NULL;
       ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_override BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb;
       ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_discounts JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS photo_url TEXT;
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS promotion_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS promoted_from_student_id VARCHAR(64) NOT NULL DEFAULT '';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS promoted_to_session VARCHAR(32) NOT NULL DEFAULT '';
     `);
     studentColumnsEnsured = true;
   }

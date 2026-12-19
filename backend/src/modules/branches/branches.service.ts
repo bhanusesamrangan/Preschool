@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import {PoolClient} from 'pg';
 import {z} from 'zod';
 import {pool, withTransaction} from '../../config/db.js';
 import {clampStr, sanitizeId} from '../../shared/utils.js';
@@ -26,6 +27,97 @@ export const createDivisionSchema = z.object({
   teacherName: z.string().max(80).optional().default(''),
   roomNumber: z.string().max(32).optional().default(''),
 });
+
+export const createSubjectSchema = z.object({
+  branchId: z.string().trim().max(64).optional().nullable(),
+  className: z.string().trim().max(32).optional().default('All Classes'),
+  name: z.string().trim().min(1, 'Subject name is required').max(80),
+  code: z.string().trim().max(24).optional().default(''),
+  assignedBranches: z.array(z.string().trim().min(1).max(64)).max(50).optional().default([]),
+  assignedClasses: z.array(z.string().trim().min(1).max(32)).max(50).optional().default([]),
+});
+
+export const assignSubjectClassesSchema = z.object({
+  assignedBranches: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  assignedClasses: z.array(z.string().trim().min(1).max(32)).max(50).optional(),
+});
+
+function normalizeStringTags(raw: Array<string | null | undefined> | undefined | null, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = clampStr((item || '').trim(), maxLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+function buildLetterOnlySubjectCode(subjectName: string, usedCodes: Set<string>): string {
+  const tokens = subjectName
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return 'SUB';
+
+  const candidates: string[] = [];
+  if (tokens.length === 1) {
+    const word = tokens[0].replace(/[0-9]/g, '') || tokens[0];
+    for (let len = 3; len <= word.length; len += 1) {
+      candidates.push(word.slice(0, len));
+    }
+    if (word.length < 3) {
+      candidates.unshift(word);
+    }
+  } else {
+    candidates.push(tokens.map((w) => w[0]).join(''));
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const expanded = tokens.map((w, i) => (i === idx ? w.slice(0, 2) : w[0])).join('');
+      candidates.push(expanded);
+    }
+    candidates.push(tokens.map((w) => w.slice(0, 2)).join(''));
+  }
+
+  for (const cand of candidates) {
+    const clean = cand.slice(0, 12);
+    if (clean && !usedCodes.has(clean)) {
+      return clean;
+    }
+  }
+
+  const base = (candidates[0] || 'SUB').slice(0, 10);
+  for (let ch = 65; ch <= 90; ch += 1) {
+    const next = `${base}${String.fromCharCode(ch)}`;
+    if (!usedCodes.has(next)) {
+      return next;
+    }
+  }
+  return base;
+}
+
+async function generateSubjectCode(
+  runner: Pick<PoolClient, 'query'>,
+  subjectName: string,
+  excludeId?: string,
+): Promise<string> {
+  const existing = await runner.query<{id: string; code: string}>(
+    `SELECT id, code FROM class_subjects`,
+  );
+  const used = new Set(
+    existing.rows
+      .filter((r) => !excludeId || r.id !== excludeId)
+      .map((r) => (r.code || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
+  return buildLetterOnlySubjectCode(subjectName, used);
+}
 
 export const FIXED_ATTENDANCE_RADIUS_METERS = 50;
 
@@ -75,6 +167,73 @@ async function ensureBranchAttendanceColumns(): Promise<void> {
   branchAttendanceColumnsEnsured = true;
 }
 
+let classSubjectsTableEnsured = false;
+async function ensureClassSubjectsTable(): Promise<void> {
+  if (classSubjectsTableEnsured) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS class_subjects (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      branch_id VARCHAR(64) REFERENCES branches(id) ON DELETE SET NULL,
+      class_name VARCHAR(32) NOT NULL DEFAULT 'All Classes',
+      name VARCHAR(80) NOT NULL,
+      code VARCHAR(24) NOT NULL DEFAULT '',
+      assigned_branches JSONB NOT NULL DEFAULT '[]'::jsonb,
+      assigned_classes JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE class_subjects ALTER COLUMN branch_id DROP NOT NULL;
+    ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS assigned_branches JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS assigned_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+    UPDATE class_subjects
+    SET assigned_branches = jsonb_build_array(branch_id)
+    WHERE jsonb_array_length(COALESCE(assigned_branches, '[]'::jsonb)) = 0
+      AND COALESCE(branch_id, '') <> '';
+    DROP INDEX IF EXISTS uq_class_subjects_branch_class_name;
+    DROP INDEX IF EXISTS uq_class_subjects_branch_name;
+  `);
+  // Merge any duplicate names across legacy branch-scoped rows before creating global unique index
+  const rows = await pool.query<{
+    id: string;
+    owner_id: string;
+    name: string;
+    assigned_branches: string[] | null;
+    assigned_classes: string[] | null;
+  }>(
+    `SELECT id, owner_id, name, assigned_branches, assigned_classes
+     FROM class_subjects ORDER BY created_at ASC, id ASC`,
+  );
+  const byName = new Map<string, (typeof rows.rows)[number]>();
+  for (const r of rows.rows) {
+    const key = `${r.owner_id}::${r.name.trim().toLowerCase()}`;
+    const keeper = byName.get(key);
+    if (!keeper) {
+      byName.set(key, r);
+      continue;
+    }
+    const mergedBranches = normalizeStringTags(
+      [...(keeper.assigned_branches || []), ...(r.assigned_branches || [])],
+      64,
+    );
+    const mergedClasses = normalizeStringTags(
+      [...(keeper.assigned_classes || []), ...(r.assigned_classes || [])],
+      32,
+    );
+    keeper.assigned_branches = mergedBranches;
+    keeper.assigned_classes = mergedClasses;
+    await pool.query(
+      `UPDATE class_subjects SET assigned_branches = $1::jsonb, assigned_classes = $2::jsonb WHERE id = $3`,
+      [JSON.stringify(mergedBranches), JSON.stringify(mergedClasses), keeper.id],
+    );
+    await pool.query('DELETE FROM class_subjects WHERE id = $1', [r.id]);
+  }
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_class_subjects_owner_name
+      ON class_subjects (owner_id, LOWER(TRIM(name)));
+  `);
+  classSubjectsTableEnsured = true;
+}
+
 export const branchesRepository = {
   async listBranches() {
     await ensureBranchAttendanceColumns();
@@ -90,6 +249,27 @@ export const branchesRepository = {
     const res = await pool.query(
       `SELECT id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", shift, capacity, teacher_name AS "teacherName", room_number AS "roomNumber"
        FROM class_divisions ${hasFilter ? 'WHERE branch_id = $1' : ''} ORDER BY created_at ASC`,
+      hasFilter ? [branchId] : [],
+    );
+    return res.rows;
+  },
+
+  async listSubjects(branchId?: string) {
+    await ensureClassSubjectsTable();
+    const hasFilter = branchId && branchId !== 'ALL';
+    const res = await pool.query(
+      `SELECT id,
+              owner_id AS "ownerId",
+              branch_id AS "branchId",
+              class_name AS "className",
+              name,
+              code,
+              COALESCE(assigned_branches, '[]'::jsonb) AS "assignedBranches",
+              COALESCE(assigned_classes, '[]'::jsonb) AS "assignedClasses",
+              created_at::text AS "createdAt"
+       FROM class_subjects
+       ${hasFilter ? `WHERE (COALESCE(assigned_branches, '[]'::jsonb) @> to_jsonb(ARRAY[$1]::text[]) OR branch_id = $1)` : ''}
+       ORDER BY name ASC, created_at ASC`,
       hasFilter ? [branchId] : [],
     );
     return res.rows;
@@ -462,6 +642,211 @@ export const branchesService = {
           actorRole: actor.roleLabel,
           branchId: target.branch_id,
           details: `Deleted class ${target.class_name}${target.division_name ? ` — ${target.division_name}` : ''}.`,
+        },
+        client,
+      );
+      return {id: target.id, auditLog};
+    });
+  },
+
+  async createSubject(input: z.infer<typeof createSubjectSchema>, actor: ActorContext) {
+    await ensureClassSubjectsTable();
+    const id = sanitizeId(`sub-${Date.now()}`);
+    const className = clampStr(input.className?.trim() || 'All Classes', 32);
+    const name = clampStr(input.name, 80);
+    const explicitCode = clampStr(input.code || '', 24).toUpperCase();
+    const assignedBranches = normalizeStringTags(
+      input.assignedBranches && input.assignedBranches.length > 0
+        ? input.assignedBranches
+        : input.branchId
+          ? [input.branchId]
+          : [],
+      64,
+    );
+    const primaryBranchId = assignedBranches[0] || null;
+    const assignedClasses = normalizeStringTags(input.assignedClasses, 32);
+    return withTransaction(async (client) => {
+      const dup = await client.query<{id: string}>(
+        `SELECT id FROM class_subjects
+         WHERE owner_id = 'demo-owner' AND LOWER(TRIM(name)) = LOWER(TRIM($1))`,
+        [name],
+      );
+      if (dup.rows[0]) {
+        throw new HttpError(409, `Subject "${name}" already exists.`);
+      }
+      const code = explicitCode || (await generateSubjectCode(client, name));
+      const res = await client.query(
+        `INSERT INTO class_subjects (id, owner_id, branch_id, class_name, name, code, assigned_branches, assigned_classes)
+         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6::jsonb, $7::jsonb)
+         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", name, code, COALESCE(assigned_branches, '[]'::jsonb) AS "assignedBranches", COALESCE(assigned_classes, '[]'::jsonb) AS "assignedClasses", created_at::text AS "createdAt"`,
+        [
+          id,
+          primaryBranchId,
+          className,
+          name,
+          code,
+          JSON.stringify(assignedBranches),
+          JSON.stringify(assignedClasses),
+        ],
+      );
+      const subject = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Subject Added',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: primaryBranchId || 'ALL',
+          details: `Added subject "${subject.name}"${subject.code ? ` (${subject.code})` : ''}${assignedBranches.length > 0 ? ` · Branches: ${assignedBranches.length}` : ''}${assignedClasses.length > 0 ? ` · Classes: ${assignedClasses.join(', ')}` : ''}.`,
+        },
+        client,
+      );
+      return {subject, auditLog};
+    });
+  },
+
+  async updateSubject(
+    id: string,
+    input: z.infer<typeof createSubjectSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureClassSubjectsTable();
+    const className = clampStr(input.className?.trim() || 'All Classes', 32);
+    const name = clampStr(input.name, 80);
+    const explicitCode = clampStr(input.code || '', 24).toUpperCase();
+    const assignedBranches = normalizeStringTags(
+      input.assignedBranches !== undefined
+        ? input.assignedBranches
+        : input.branchId
+          ? [input.branchId]
+          : [],
+      64,
+    );
+    const primaryBranchId = assignedBranches[0] || null;
+    const assignedClasses = normalizeStringTags(input.assignedClasses, 32);
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; code: string}>(
+        'SELECT id, code FROM class_subjects WHERE id = $1',
+        [id],
+      );
+      if (!existing.rows[0]) {
+        throw new HttpError(404, 'Subject not found');
+      }
+      const dup = await client.query<{id: string}>(
+        `SELECT id FROM class_subjects
+         WHERE owner_id = 'demo-owner' AND LOWER(TRIM(name)) = LOWER(TRIM($1)) AND id <> $2`,
+        [name, id],
+      );
+      if (dup.rows[0]) {
+        throw new HttpError(409, `Subject "${name}" already exists.`);
+      }
+      const code =
+        explicitCode ||
+        existing.rows[0].code ||
+        (await generateSubjectCode(client, name));
+      const res = await client.query(
+        `UPDATE class_subjects
+         SET branch_id = $1, class_name = $2, name = $3, code = $4, assigned_branches = $5::jsonb, assigned_classes = $6::jsonb
+         WHERE id = $7
+         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", name, code, COALESCE(assigned_branches, '[]'::jsonb) AS "assignedBranches", COALESCE(assigned_classes, '[]'::jsonb) AS "assignedClasses", created_at::text AS "createdAt"`,
+        [
+          primaryBranchId,
+          className,
+          name,
+          code,
+          JSON.stringify(assignedBranches),
+          JSON.stringify(assignedClasses),
+          id,
+        ],
+      );
+      const subject = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Subject Updated',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: primaryBranchId || 'ALL',
+          details: `Updated subject "${subject.name}"${subject.code ? ` (${subject.code})` : ''}${assignedBranches.length > 0 ? ` · Branches: ${assignedBranches.length}` : ''}${assignedClasses.length > 0 ? ` · Classes: ${assignedClasses.join(', ')}` : ''}.`,
+        },
+        client,
+      );
+      return {subject, auditLog};
+    });
+  },
+
+  async assignSubjectClasses(
+    id: string,
+    input: z.infer<typeof assignSubjectClassesSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureClassSubjectsTable();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        branch_id: string | null;
+        name: string;
+        assigned_branches: string[] | null;
+        assigned_classes: string[] | null;
+      }>(
+        'SELECT id, branch_id, name, assigned_branches, assigned_classes FROM class_subjects WHERE id = $1',
+        [id],
+      );
+      const cur = existing.rows[0];
+      if (!cur) {
+        throw new HttpError(404, 'Subject not found');
+      }
+      const nextBranches =
+        input.assignedBranches !== undefined
+          ? normalizeStringTags(input.assignedBranches, 64)
+          : normalizeStringTags(cur.assigned_branches, 64);
+      const nextClasses =
+        input.assignedClasses !== undefined
+          ? normalizeStringTags(input.assignedClasses, 32)
+          : normalizeStringTags(cur.assigned_classes, 32);
+      const primaryBranchId = nextBranches[0] || null;
+
+      const res = await client.query(
+        `UPDATE class_subjects
+         SET branch_id = $1, assigned_branches = $2::jsonb, assigned_classes = $3::jsonb
+         WHERE id = $4
+         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", class_name AS "className", name, code, COALESCE(assigned_branches, '[]'::jsonb) AS "assignedBranches", COALESCE(assigned_classes, '[]'::jsonb) AS "assignedClasses", created_at::text AS "createdAt"`,
+        [primaryBranchId, JSON.stringify(nextBranches), JSON.stringify(nextClasses), id],
+      );
+      const subject = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Subject Assignments Updated',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: primaryBranchId || 'ALL',
+          details: `Tagged "${subject.name}" to ${nextBranches.length} branch(es) and ${nextClasses.length > 0 ? `class(es): ${nextClasses.join(', ')}` : 'no classes yet'}.`,
+        },
+        client,
+      );
+      return {subject, auditLog};
+    });
+  },
+
+  async deleteSubject(id: string, actor: ActorContext) {
+    await ensureClassSubjectsTable();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{id: string; branch_id: string | null; class_name: string; name: string}>(
+        'SELECT id, branch_id, class_name, name FROM class_subjects WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Subject not found');
+      await client.query('DELETE FROM class_subjects WHERE id = $1', [id]);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Subject Deleted',
+          module: 'Branches',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id || 'ALL',
+          details: `Deleted subject "${target.name}".`,
         },
         client,
       );

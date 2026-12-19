@@ -25,6 +25,20 @@ export type ShiftTiming = string;
 
 export type BranchStatus = 'Active' | 'Inactive';
 
+export interface SessionPrerequisitesSummary {
+  branches?: number;
+  classes?: number;
+  divisions?: number;
+  subjects?: number;
+  feeHeads?: number;
+  feeStructures?: number;
+  documentRequirements?: number;
+  staff?: number;
+  inventory?: number;
+  studentsExcluded?: boolean;
+  partitionedTables?: number;
+}
+
 export interface AcademicSession {
   id: string;
   ownerId: string;
@@ -32,6 +46,8 @@ export interface AcademicSession {
   startDate: string;
   endDate: string;
   isActive: boolean;
+  carriedFromSession?: string;
+  prerequisitesSummary?: SessionPrerequisitesSummary;
 }
 
 export interface Branch {
@@ -63,6 +79,18 @@ export interface ClassDivision {
   capacity?: number;
   teacherName?: string;
   roomNumber?: string;
+}
+
+export interface ClassSubject {
+  id: string;
+  ownerId: string;
+  branchId?: string | null;
+  className: ClassName;
+  name: string;
+  code: string;
+  assignedBranches?: string[];
+  assignedClasses?: ClassName[];
+  createdAt?: string;
 }
 
 export type EnquiryStatus = 'New' | 'Tour Scheduled' | 'Follow-Up' | 'Converted' | 'Lost';
@@ -99,11 +127,28 @@ export interface Enquiry {
   branchId: string;
   parentName: string;
   parentPhone: string;
+  parentOccupation?: string;
   source: EnquirySource;
   status: EnquiryStatus;
   followUpDate: string;
   notes: string;
   followUps?: EnquiryFollowUp[];
+}
+
+export interface StudentPromotionRecord {
+  id: string;
+  fromAcademicYear: string;
+  toAcademicYear: string;
+  fromClass: ClassName;
+  toClass: ClassName;
+  fromDivision: DivisionName;
+  toDivision: DivisionName;
+  previousAnnualFee: number;
+  previousPaidAmount: number;
+  newAnnualFee: number;
+  promotedAt: string;
+  promotedBy: string;
+  remarks: string;
 }
 
 export interface Student {
@@ -120,13 +165,20 @@ export interface Student {
   parentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
   parentPhone: string;
   parentEmail: string;
+  parentOccupation?: string;
   secondaryParentName?: string;
   secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
   secondaryParentPhone?: string;
   secondaryParentEmail?: string;
+  secondaryParentOccupation?: string;
   address: string;
   bloodGroup: string;
   medicalNotes: string;
+  photoUrl?: string | null;
+  academicYear?: string;
+  promotionHistory?: StudentPromotionRecord[];
+  promotedFromStudentId?: string;
+  promotedToSession?: string;
   feeStructureId?: string | null;
   feeOverride?: boolean;
   feeHeadAmounts?: Record<string, number>;
@@ -147,6 +199,7 @@ export interface AttendanceRecord {
   branchId: string;
   className: ClassName;
   divisionName: DivisionName;
+  academicYear?: string;
   date: string;
   status: AttendanceStatus;
   checkInTime?: string | null;
@@ -186,7 +239,7 @@ export interface FeeStructure {
   headAmounts?: Record<string, number>;
 }
 
-export type PaymentMode = 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque';
+export type PaymentMode = 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque' | 'Card' | 'Net Banking';
 export type TransactionStatus = 'Completed' | 'Pending Cancellation' | 'Cancelled';
 
 export interface FeeTransaction {
@@ -195,6 +248,7 @@ export interface FeeTransaction {
   receiptNo: string;
   studentId: string;
   branchId: string;
+  academicYear?: string;
   amount: number;
   discount: number;
   paymentMode: PaymentMode;
@@ -203,6 +257,8 @@ export interface FeeTransaction {
   status: TransactionStatus;
   remarks: string;
   screenshotUrl?: string | null;
+  forwardedToParent?: boolean;
+  forwardedAt?: string | null;
 }
 
 export type MoodOption = 'Cheerful' | 'Calm' | 'Curious' | 'Sleepy' | 'Needs Comfort';
@@ -233,6 +289,30 @@ export interface SyllabusItem {
   completed: boolean;
 }
 
+export const TIMETABLE_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export type TimetableDay = (typeof TIMETABLE_DAYS)[number];
+export type TimetableEntryType = 'Period' | 'Break' | 'Activity' | 'Assembly';
+
+export interface TimeTableEntry {
+  id: string;
+  ownerId: string;
+  branchId: string;
+  className: ClassName;
+  divisionName: DivisionName;
+  dayOfWeek: TimetableDay;
+  startTime: string;
+  endTime: string;
+  entryType: TimetableEntryType;
+  subjectId?: string | null;
+  subjectName: string;
+  subjectCode?: string;
+  staffId?: string | null;
+  teacherName?: string;
+  roomNumber?: string;
+  notes?: string;
+  academicYear?: string;
+}
+
 export interface Circular {
   id: string;
   ownerId: string;
@@ -246,7 +326,7 @@ export interface Circular {
   priority: 'Standard' | 'Important';
 }
 
-export type StaffAttendanceStatus = 'Present' | 'Absent' | 'Half-Day' | 'On Leave';
+export type StaffAttendanceStatus = 'Present' | 'Absent' | 'Half-Day' | 'On Leave' | 'Not Marked';
 export type LeaveStatus = 'None' | 'Pending' | 'Approved' | 'Rejected';
 export type StaffRoleAssignment =
   | 'principal'
@@ -273,6 +353,7 @@ export interface StaffEmailDispatch {
   branchName: string;
   assignedClass?: string | null;
   assignedDivision?: string | null;
+  assignedSubjects?: string[];
   dispatchedVia: 'smtp' | 'prepared';
   note: string;
 }
@@ -289,6 +370,7 @@ export interface StaffMember {
   roles: StaffRoleAssignment[];
   assignedClass?: ClassName | null;
   assignedDivision?: DivisionName | null;
+  assignedSubjects?: string[];
   loginUsername?: string;
   tempPassword?: string;
   credentialsSentAt?: string | null;
@@ -296,6 +378,7 @@ export interface StaffMember {
   todayStatus: StaffAttendanceStatus;
   leaveStatus: LeaveStatus;
   leaveReason: string;
+  joinedSession?: string;
 }
 
 export type ExpenseCategory = 'Rent' | 'Snacks' | 'Stationery' | 'Utilities' | 'Maintenance';
@@ -360,8 +443,15 @@ export interface DaycareChild {
   branchId: string;
   parentName: string;
   parentPhone: string;
+  parentEmail?: string;
+  parentOccupation?: string;
+  studentId?: string | null;
   emergencyContact: string;
   medicalNotes: string;
+  photoUrl?: string | null;
+  bloodGroup?: string;
+  gatePassToken?: string;
+  gatePassGeneratedAt?: string | null;
   scheduledInTime: string;
   scheduledOutTime: string;
   daysOfWeek?: DaycareWeekday[];
@@ -388,6 +478,21 @@ export interface DaycarePayment {
   periodLabel: string;
   date: string;
   remarks: string;
+}
+
+export interface DaycareAttendanceLog {
+  id: string;
+  ownerId: string;
+  childId: string;
+  branchId: string;
+  date: string;
+  status: 'Present' | 'Absent';
+  inTime?: string | null;
+  outTime?: string | null;
+  durationHours: number;
+  hourlyFee: number;
+  notes: string;
+  markedBy: string;
 }
 
 export interface StaffAttendanceRegularizationRequest {
@@ -462,27 +567,57 @@ export interface StaffLeaveRequestItem {
   createdAt: string;
 }
 
+export interface StudentDocumentRequirement {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  isMandatory: boolean;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface StudentDocumentRecord {
+  id: string;
+  ownerId: string;
+  studentId: string;
+  requirementId: string;
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedBy: string;
+  uploadedByRole: string;
+  remarks: string;
+  uploadedAt: string;
+}
+
 export type NavSection =
   | 'dashboard'
   | 'sessions'
   | 'branches'
   | 'classes'
+  | 'subjects'
   | 'fee-setup'
+  | 'document-setup'
   | 'attendance-setup'
   | 'staff'
   | 'daycare'
   | 'admissions'
   | 'students'
+  | 'student-profile'
   | 'attendance'
   | 'my-attendance'
   | 'fees'
   | 'diary'
+  | 'timetable'
   | 'operations'
   | 'leaves'
   | 'audit'
   | 'notifications';
 
 export type StudentProfileTab = 'profile' | 'id-card' | 'fees';
+export type DaycareDetailTab = 'profile' | 'gate-pass' | 'edit';
 
 export const ROLE_LABELS: Record<
   UserRole,

@@ -174,13 +174,14 @@ export const AdmissionsView: React.FC<{
   const activeEnquiryId =
     selectedEnquiryId !== undefined ? selectedEnquiryId : localSelectedId;
   const isAdmFormRoute = Boolean(activeEnquiryId && activeEnquiryId.startsWith('adm-form:'));
+  const isEnqFormRoute = activeEnquiryId === 'enq-form:new';
 
   const selectedEnquiry = useMemo(
     () =>
-      !isAdmFormRoute && activeEnquiryId
+      !isAdmFormRoute && !isEnqFormRoute && activeEnquiryId
         ? enquiries.find((e) => e.id === activeEnquiryId) || null
         : null,
-    [enquiries, activeEnquiryId, isAdmFormRoute],
+    [enquiries, activeEnquiryId, isAdmFormRoute, isEnqFormRoute],
   );
 
   const openEnquiryDetail = (id: string) => {
@@ -210,9 +211,10 @@ export const AdmissionsView: React.FC<{
     }
   };
 
-  // New Enquiry modal state
-  const [enquiryModalOpen, setEnquiryModalOpen] = useState(false);
-  const [childName, setChildName] = useState('');
+  // New Enquiry form state
+  const [childFirstName, setChildFirstName] = useState('');
+  const [childMiddleName, setChildMiddleName] = useState('');
+  const [childSurname, setChildSurname] = useState('');
   const [dob, setDob] = useState('2022-06-15');
   const [targetClass, setTargetClass] = useState<ClassName>('Playgroup');
   const [branchId, setBranchId] = useState(
@@ -220,6 +222,7 @@ export const AdmissionsView: React.FC<{
   );
   const [parentName, setParentName] = useState('');
   const [parentPhone, setParentPhone] = useState('');
+  const [parentOccupation, setParentOccupation] = useState('');
   const [source, setSource] = useState<EnquirySource>('Walk-in');
   const [followUpDate, setFollowUpDate] = useState(addDaysIso(TODAY_ISO, 1));
   const [notes, setNotes] = useState('');
@@ -274,11 +277,13 @@ export const AdmissionsView: React.FC<{
   const [admParentName, setAdmParentName] = useState('');
   const [admParentRelation, setAdmParentRelation] = useState<'Father' | 'Mother' | 'Guardian'>('Father');
   const [admParentPhone, setAdmParentPhone] = useState('');
+  const [admParentOccupation, setAdmParentOccupation] = useState('');
   const [showSecondParent, setShowSecondParent] = useState(false);
   const [admSecondParentName, setAdmSecondParentName] = useState('');
   const [admSecondParentRelation, setAdmSecondParentRelation] = useState<'Father' | 'Mother' | 'Guardian'>('Mother');
   const [admSecondParentPhone, setAdmSecondParentPhone] = useState('');
   const [admSecondParentEmail, setAdmSecondParentEmail] = useState('');
+  const [admSecondParentOccupation, setAdmSecondParentOccupation] = useState('');
   const [admDivision, setAdmDivision] = useState<DivisionName>('Division A');
   const [admGender, setAdmGender] = useState<'Female' | 'Male' | 'Other'>('Female');
   const [admEmail, setAdmEmail] = useState('');
@@ -490,11 +495,13 @@ export const AdmissionsView: React.FC<{
     setAdmParentName(enq.parentName);
     setAdmParentRelation(parentRel);
     setAdmParentPhone(enq.parentPhone);
+    setAdmParentOccupation(enq.parentOccupation || '');
     setShowSecondParent(false);
     setAdmSecondParentName('');
     setAdmSecondParentRelation(parentRel === 'Mother' ? 'Father' : 'Mother');
     setAdmSecondParentPhone('');
     setAdmSecondParentEmail('');
+    setAdmSecondParentOccupation('');
     setAdmDivision(branchDivs[0] || '');
     setAdmGender('Female');
     setAdmFeeMode(fs ? 'structure' : 'manual');
@@ -563,11 +570,13 @@ export const AdmissionsView: React.FC<{
     setAdmParentName('');
     setAdmParentRelation('Father');
     setAdmParentPhone('');
+    setAdmParentOccupation('');
     setShowSecondParent(false);
     setAdmSecondParentName('');
     setAdmSecondParentRelation('Mother');
     setAdmSecondParentPhone('');
     setAdmSecondParentEmail('');
+    setAdmSecondParentOccupation('');
     setAdmGender('Female');
     setAdmDiscount('0');
     setAdmDueDate(DEFAULT_ANNUAL_DUE_DATE);
@@ -633,6 +642,7 @@ export const AdmissionsView: React.FC<{
     setAdmParentName(stu.parentName);
     setAdmParentRelation(parentRel);
     setAdmParentPhone(stu.parentPhone);
+    setAdmParentOccupation(stu.parentOccupation || '');
     setShowSecondParent(hasSecond);
     setAdmSecondParentName(stu.secondaryParentName || '');
     setAdmSecondParentRelation(
@@ -643,6 +653,7 @@ export const AdmissionsView: React.FC<{
     );
     setAdmSecondParentPhone(stu.secondaryParentPhone || '');
     setAdmSecondParentEmail(stu.secondaryParentEmail || '');
+    setAdmSecondParentOccupation(stu.secondaryParentOccupation || '');
     setAdmDivision(stu.divisionName || '');
     setAdmGender(stu.gender);
     setAdmFeeMode(matchesStructure ? 'structure' : 'manual');
@@ -728,6 +739,22 @@ export const AdmissionsView: React.FC<{
     openEnquiryDetail(key);
   };
 
+  const openNewEnquiryPage = () => {
+    setChildFirstName('');
+    setChildMiddleName('');
+    setChildSurname('');
+    setDob('2022-06-15');
+    setTargetClass('Playgroup');
+    setBranchId(effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch);
+    setParentName('');
+    setParentPhone('');
+    setParentOccupation('');
+    setSource('Walk-in');
+    setFollowUpDate(addDaysIso(TODAY_ISO, 1));
+    setNotes('');
+    openEnquiryDetail('enq-form:new');
+  };
+
   const openEditAdmissionModal = (stu: Student) => {
     const key = `adm-form:edit:${stu.id}`;
     hydratedFormKeyRef.current = key;
@@ -738,24 +765,32 @@ export const AdmissionsView: React.FC<{
 
   const handleSaveEnquiry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!childName.trim() || !parentPhone.trim()) return;
+    const fullChildName = joinFullName(childFirstName, childMiddleName, childSurname);
+    if (!childFirstName.trim() || !childSurname.trim() || !fullChildName || !parentPhone.trim()) {
+      return;
+    }
     await addEnquiry({
-      childName,
+      childName: fullChildName,
       dob,
       targetClass,
       branchId: role === 'branch_head' ? branchHeadBranchId : branchId,
       parentName: parentName || 'Parent',
       parentPhone,
+      parentOccupation: parentOccupation.trim(),
       source,
       status: 'New',
       followUpDate,
       notes,
     });
-    setChildName('');
+    setChildFirstName('');
+    setChildMiddleName('');
+    setChildSurname('');
     setParentName('');
     setParentPhone('');
+    setParentOccupation('');
     setNotes('');
-    setEnquiryModalOpen(false);
+    setActiveTab('enquiries');
+    closeEnquiryDetail();
   };
 
   const handleDecisionChange = (nextDecision: EnquiryParentDecision) => {
@@ -810,9 +845,11 @@ export const AdmissionsView: React.FC<{
     const pName = admParentName.trim();
     const pPhone = admParentPhone.trim();
     const pEmail = admEmail.trim();
+    const pOccupation = admParentOccupation.trim();
     const p2Name = showSecondParent ? admSecondParentName.trim() : '';
     const p2Phone = showSecondParent ? admSecondParentPhone.trim() : '';
     const p2Email = showSecondParent ? admSecondParentEmail.trim() : '';
+    const p2Occupation = showSecondParent ? admSecondParentOccupation.trim() : '';
     if (!activeAdmBranch) {
       setAdmFormError('Please select a Branch before submitting.');
       return;
@@ -852,10 +889,12 @@ export const AdmissionsView: React.FC<{
       parentRelation: admParentRelation,
       parentPhone: pPhone,
       parentEmail: pEmail,
+      parentOccupation: pOccupation,
       secondaryParentName: p2Name,
       secondaryParentRelation: p2Name ? admSecondParentRelation : ('' as const),
       secondaryParentPhone: p2Name ? p2Phone : '',
       secondaryParentEmail: p2Name ? p2Email : '',
+      secondaryParentOccupation: p2Name ? p2Occupation : '',
       address: admAddress || 'Pune',
       bloodGroup: admBlood,
       medicalNotes: admMedical,
@@ -1713,7 +1752,7 @@ export const AdmissionsView: React.FC<{
                 Parent 1 (Primary Contact)
               </p>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <div>
                 <FieldLabel label="Parent Name" required />
                 <input
@@ -1759,6 +1798,15 @@ export const AdmissionsView: React.FC<{
                   className={inputClassName}
                 />
               </div>
+              <div>
+                <FieldLabel label="Occupation" />
+                <input
+                  value={admParentOccupation}
+                  onChange={(e) => setAdmParentOccupation(e.target.value)}
+                  placeholder="e.g. Engineer, Business, Doctor"
+                  className={inputClassName}
+                />
+              </div>
             </div>
           </div>
 
@@ -1789,13 +1837,14 @@ export const AdmissionsView: React.FC<{
                     setAdmSecondParentName('');
                     setAdmSecondParentPhone('');
                     setAdmSecondParentEmail('');
+                    setAdmSecondParentOccupation('');
                   }}
                   className="text-xs font-semibold text-slate-500 hover:text-[#BE123C]"
                 >
                   Remove
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <div>
                   <FieldLabel label="2nd Parent Name" />
                   <input
@@ -1835,6 +1884,15 @@ export const AdmissionsView: React.FC<{
                     value={admSecondParentEmail}
                     onChange={(e) => setAdmSecondParentEmail(e.target.value)}
                     placeholder="second.parent@example.com"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Occupation" />
+                  <input
+                    value={admSecondParentOccupation}
+                    onChange={(e) => setAdmSecondParentOccupation(e.target.value)}
+                    placeholder="e.g. Teacher, Architect"
                     className={inputClassName}
                   />
                 </div>
@@ -2007,6 +2065,274 @@ export const AdmissionsView: React.FC<{
   }
 
   // ==========================================================
+  // FULL-PAGE NEW ENQUIRY FORM (#/admissions/enquiry/new)
+  // ==========================================================
+  if (isEnqFormRoute) {
+    const activeEnqBranch = role === 'branch_head' ? branchHeadBranchId : branchId;
+    const enqMastheadBranchName = activeEnqBranch ? getBranchName(activeEnqBranch) : '';
+
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          eyebrow="Enquiry Form"
+          title="New Student Enquiry"
+          subtitle="Record child, parent, and follow-up details for an admission enquiry"
+          actions={
+            <button
+              type="button"
+              onClick={closeEnquiryDetail}
+              className={secondaryButtonClassName}
+            >
+              <ArrowLeft className="w-4 h-4 text-slate-600" />
+              <span>Back to Enquiries</span>
+            </button>
+          }
+        />
+
+        <form
+          onSubmit={handleSaveEnquiry}
+          className="w-full rounded-3xl border border-[#C4B5FD] admission-form-surface shadow-[0_18px_46px_rgba(30,27,75,0.12)] overflow-hidden"
+        >
+          <div className="h-[5px] w-full pastel-ribbon" />
+
+          {/* Enquiry Form Masthead */}
+          <div className="px-5 sm:px-8 py-5 border-b border-[#E5E0EE] bg-gradient-to-r from-[#FFF0F3] via-[#FAF7FF] to-[#EEF4FF] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 text-[11px] font-bold tracking-wide text-[#BE123C]">
+                <MessageSquareText className="w-3.5 h-3.5" />
+                <span>Sanskar Preschool · Admission Enquiry</span>
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+                Admission Enquiry Form
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                {enqMastheadBranchName && (
+                  <>
+                    <span>
+                      Branch: <strong className="text-slate-900">{enqMastheadBranchName}</strong>
+                    </span>
+                    <span className="text-slate-300">•</span>
+                  </>
+                )}
+                <span>
+                  Enquiry Date: <strong className="text-slate-900">{formatShortDate(TODAY_ISO)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#EAE6F0] bg-white px-4 py-2.5 flex items-center justify-center shrink-0 shadow-2xs">
+              <img
+                src="/logo.jpg"
+                alt="Sanskar Pre-school and Daycare"
+                className="h-12 sm:h-14 w-auto object-contain"
+              />
+            </div>
+          </div>
+
+          <div className="p-5 sm:p-8 space-y-5">
+            {/* Child Details */}
+            <section className="rounded-2xl border border-[#FECDD6] overflow-hidden shadow-2xs">
+              <div className="bg-[#FFF1F3] border-b border-[#FECDD6] px-4 sm:px-5 py-3 flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-white text-[#BE123C] shadow-2xs flex items-center justify-center shrink-0">
+                  <Baby className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Child &amp; Class Details</h3>
+                  <p className="text-xs text-slate-600">
+                    Child name, date of birth, target class, and branch campus
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-[#FCFBFE] p-4 sm:p-5 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <FieldLabel label="Name" required />
+                    <input
+                      value={childFirstName}
+                      onChange={(e) => setChildFirstName(e.target.value)}
+                      placeholder="First name"
+                      required
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Middle Name" />
+                    <input
+                      value={childMiddleName}
+                      onChange={(e) => setChildMiddleName(e.target.value)}
+                      placeholder="Middle name"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Surname" required />
+                    <input
+                      value={childSurname}
+                      onChange={(e) => setChildSurname(e.target.value)}
+                      placeholder="Surname"
+                      required
+                      className={inputClassName}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <FieldLabel label="Date of Birth" required />
+                    <input
+                      type="date"
+                      value={dob}
+                      onChange={(e) => setDob(e.target.value)}
+                      required
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Class Looking For" required />
+                    <PastelSelect
+                      ariaLabel="Class Looking For"
+                      value={targetClass}
+                      onChange={(v) => setTargetClass(v as ClassName)}
+                      options={getDistinctClasses(
+                        divisions,
+                        activeEnqBranch,
+                        CLASS_NAMES,
+                      ).map((cls) => ({value: cls, label: cls}))}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Branch" required />
+                    <PastelSelect
+                      ariaLabel="Branch"
+                      disabled={role === 'branch_head'}
+                      value={activeEnqBranch}
+                      onChange={setBranchId}
+                      options={branches.map((br) => ({value: br.id, label: br.name}))}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Parent Details */}
+            <section className="rounded-2xl border border-[#DDD6FE] overflow-hidden shadow-2xs">
+              <div className="bg-[#F5F3FF] border-b border-[#DDD6FE] px-4 sm:px-5 py-3 flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-white text-[#6D28D9] shadow-2xs flex items-center justify-center shrink-0">
+                  <Phone className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Parent Details</h3>
+                  <p className="text-xs text-slate-600">
+                    Parent contact information and occupation
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-[#FAF9FC] p-4 sm:p-5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <FieldLabel label="Parent Name" required />
+                    <input
+                      value={parentName}
+                      onChange={(e) => setParentName(e.target.value)}
+                      placeholder="Parent / Guardian name"
+                      required
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Parent Phone" required />
+                    <input
+                      value={parentPhone}
+                      onChange={(e) => setParentPhone(e.target.value)}
+                      placeholder="+91 98XXX XXXXX"
+                      required
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Occupation" />
+                    <input
+                      value={parentOccupation}
+                      onChange={(e) => setParentOccupation(e.target.value)}
+                      placeholder="e.g. Engineer, Business"
+                      className={inputClassName}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Follow-up & Source Details */}
+            <section className="rounded-2xl border border-[#BFDBFE] overflow-hidden shadow-2xs">
+              <div className="bg-[#EFF6FF] border-b border-[#BFDBFE] px-4 sm:px-5 py-3 flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-white text-[#1D4ED8] shadow-2xs flex items-center justify-center shrink-0">
+                  <Calendar className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Source &amp; Follow-Up</h3>
+                  <p className="text-xs text-slate-600">
+                    Lead source, next follow-up date, and enquiry notes
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-[#F8FAFC] p-4 sm:p-5 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <FieldLabel label="How Did They Hear About Us?" />
+                    <PastelSelect
+                      ariaLabel="How Did They Hear About Us?"
+                      value={source}
+                      onChange={(v) => setSource(v as EnquirySource)}
+                      options={SOURCES.map((s) => ({value: s, label: s}))}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel label="Next Follow-Up Date" />
+                    <input
+                      type="date"
+                      value={followUpDate}
+                      onChange={(e) => setFollowUpDate(e.target.value)}
+                      className={inputClassName}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel label="Notes" />
+                  <textarea
+                    rows={3}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Preferred timing, daycare needs, bus transport request..."
+                    className="w-full rounded-lg border border-[#E5E0EE] bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
+                  />
+                </div>
+              </div>
+            </section>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#EFEBF5]">
+              <button
+                type="button"
+                onClick={closeEnquiryDetail}
+                className={secondaryButtonClassName}
+              >
+                Cancel
+              </button>
+              <button type="submit" className={primaryButtonClassName}>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Save Enquiry</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  // ==========================================================
   // DETAIL PAGE: ENQUIRY TRACKING, FOLLOW-UP & TIMELINE
   // ==========================================================
   if (activeEnquiryId) {
@@ -2116,6 +2442,12 @@ export const AdmissionsView: React.FC<{
                     <Phone className="w-3.5 h-3.5" />
                     <span>{selectedEnquiry.parentPhone}</span>
                   </a>
+                  {selectedEnquiry.parentOccupation && (
+                    <>
+                      <span>·</span>
+                      <span>Occupation: {selectedEnquiry.parentOccupation}</span>
+                    </>
+                  )}
                   <span>·</span>
                   <span>DOB: {formatShortDate(selectedEnquiry.dob)}</span>
                   <span>·</span>
@@ -2540,12 +2872,7 @@ export const AdmissionsView: React.FC<{
           activeTab === 'enquiries' ? (
             <button
               type="button"
-              onClick={() => {
-                setBranchId(
-                  effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
-                );
-                setEnquiryModalOpen(true);
-              }}
+              onClick={openNewEnquiryPage}
               className={primaryButtonClassName}
             >
               <Plus className="w-4 h-4" />
@@ -3172,6 +3499,9 @@ export const AdmissionsView: React.FC<{
                     </p>
                     <p className="text-xs text-slate-600">
                       {selectedAdmission.parentPhone} · {selectedAdmission.parentEmail}
+                      {selectedAdmission.parentOccupation
+                        ? ` · ${selectedAdmission.parentOccupation}`
+                        : ''}
                     </p>
                   </div>
                   {selectedAdmission.secondaryParentName && (
@@ -3189,6 +3519,9 @@ export const AdmissionsView: React.FC<{
                         {selectedAdmission.secondaryParentPhone || '—'}
                         {selectedAdmission.secondaryParentEmail
                           ? ` · ${selectedAdmission.secondaryParentEmail}`
+                          : ''}
+                        {selectedAdmission.secondaryParentOccupation
+                          ? ` · ${selectedAdmission.secondaryParentOccupation}`
                           : ''}
                       </p>
                     </div>
@@ -3266,132 +3599,6 @@ export const AdmissionsView: React.FC<{
         })()}
       </Modal>
 
-      {/* New Enquiry Modal */}
-      <Modal
-        open={enquiryModalOpen}
-        onClose={() => setEnquiryModalOpen(false)}
-        title="Add New Enquiry"
-        subtitle="Save details of a child interested in joining"
-      >
-        <form onSubmit={handleSaveEnquiry} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Child Name" required />
-              <input
-                value={childName}
-                onChange={(e) => setChildName(e.target.value)}
-                placeholder="Full name"
-                required
-                className={inputClassName}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Date of Birth" required />
-              <input
-                type="date"
-                value={dob}
-                onChange={(e) => setDob(e.target.value)}
-                required
-                className={inputClassName}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Class Looking For" required />
-              <PastelSelect
-                ariaLabel="Class Looking For"
-                value={targetClass}
-                onChange={(v) => setTargetClass(v as ClassName)}
-                options={getDistinctClasses(
-                  divisions,
-                  role === 'branch_head' ? branchHeadBranchId : branchId,
-                  CLASS_NAMES,
-                ).map((cls) => ({value: cls, label: cls}))}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Branch" required />
-              <PastelSelect
-                ariaLabel="Branch"
-                disabled={role === 'branch_head'}
-                value={role === 'branch_head' ? branchHeadBranchId : branchId}
-                onChange={setBranchId}
-                options={branches.map((br) => ({value: br.id, label: br.name}))}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Parent Name" required />
-              <input
-                value={parentName}
-                onChange={(e) => setParentName(e.target.value)}
-                placeholder="Parent / Guardian name"
-                required
-                className={inputClassName}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Parent Phone" required />
-              <input
-                value={parentPhone}
-                onChange={(e) => setParentPhone(e.target.value)}
-                placeholder="+91 98XXX XXXXX"
-                required
-                className={inputClassName}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="How Did They Hear About Us?" />
-              <PastelSelect
-                ariaLabel="How Did They Hear About Us?"
-                value={source}
-                onChange={(v) => setSource(v as EnquirySource)}
-                options={SOURCES.map((s) => ({value: s, label: s}))}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Next Follow-Up Date" />
-              <input
-                type="date"
-                value={followUpDate}
-                onChange={(e) => setFollowUpDate(e.target.value)}
-                className={inputClassName}
-              />
-            </div>
-          </div>
-
-          <div>
-            <FieldLabel label="Notes" />
-            <textarea
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Preferred timing, daycare needs, bus transport request..."
-              className="w-full rounded-lg border border-[#E5E0EE] bg-[#FCFBFE] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-[#FB7185] focus:ring-4 focus:ring-[#FFE4E8]/70"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setEnquiryModalOpen(false)}
-              className={secondaryButtonClassName}
-            >
-              Cancel
-            </button>
-            <button type="submit" className={primaryButtonClassName}>
-              Save Enquiry
-            </button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 };

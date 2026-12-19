@@ -58,6 +58,7 @@ export const MyAttendanceView: React.FC<{
   const {
     role,
     profile,
+    viewingSession,
     staffRegularizations,
     decideStaffRegularization,
     refreshData,
@@ -113,7 +114,7 @@ export const MyAttendanceView: React.FC<{
 
   useEffect(() => {
     void fetchMyAttendance();
-  }, [fetchMyAttendance]);
+  }, [fetchMyAttendance, viewingSession]);
 
   useEffect(() => {
     return subscribeGeoPermission((state) => setGeoPermission(state));

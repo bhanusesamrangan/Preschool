@@ -39,6 +39,7 @@ export interface ActorContext {
     teacherName: string;
   };
   parentStudentId: string;
+  requestedAcademicYear?: string;
 }
 
 export const EXPENSE_APPROVAL_THRESHOLD = 10000;

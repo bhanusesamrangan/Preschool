@@ -7,8 +7,13 @@ CREATE TABLE IF NOT EXISTS academic_sessions (
   start_date VARCHAR(24) NOT NULL,
   end_date VARCHAR(24) NOT NULL,
   is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  carried_from_session VARCHAR(32) NOT NULL DEFAULT '',
+  prerequisites_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE academic_sessions ADD COLUMN IF NOT EXISTS carried_from_session VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE academic_sessions ADD COLUMN IF NOT EXISTS prerequisites_summary JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS branches (
   id VARCHAR(64) PRIMARY KEY,
@@ -53,6 +58,25 @@ CREATE TABLE IF NOT EXISTS class_divisions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS class_subjects (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  branch_id VARCHAR(64) REFERENCES branches(id) ON DELETE SET NULL,
+  class_name VARCHAR(32) NOT NULL DEFAULT 'All Classes',
+  name VARCHAR(80) NOT NULL,
+  code VARCHAR(24) NOT NULL DEFAULT '',
+  assigned_branches JSONB NOT NULL DEFAULT '[]'::jsonb,
+  assigned_classes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE class_subjects ALTER COLUMN branch_id DROP NOT NULL;
+ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS assigned_branches JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS assigned_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_class_subjects_owner_name
+  ON class_subjects (owner_id, LOWER(TRIM(name)));
+
 CREATE TABLE IF NOT EXISTS enquiries (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
@@ -62,6 +86,7 @@ CREATE TABLE IF NOT EXISTS enquiries (
   branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
   parent_name VARCHAR(100) NOT NULL,
   parent_phone VARCHAR(32) NOT NULL,
+  parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
   source VARCHAR(32) NOT NULL,
   status VARCHAR(32) NOT NULL,
   follow_up_date VARCHAR(24) NOT NULL,
@@ -71,11 +96,12 @@ CREATE TABLE IF NOT EXISTS enquiries (
 );
 
 ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS follow_ups JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS parent_occupation VARCHAR(120) NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS students (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  admission_no VARCHAR(40) NOT NULL UNIQUE,
+  admission_no VARCHAR(40) NOT NULL,
   name VARCHAR(100) NOT NULL,
   dob VARCHAR(24) NOT NULL,
   gender VARCHAR(16) NOT NULL,
@@ -85,6 +111,8 @@ CREATE TABLE IF NOT EXISTS students (
   parent_name VARCHAR(100) NOT NULL,
   parent_phone VARCHAR(32) NOT NULL,
   parent_email VARCHAR(160) NOT NULL,
+  parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
+  secondary_parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
   address VARCHAR(280) NOT NULL,
   blood_group VARCHAR(16) NOT NULL,
   medical_notes TEXT NOT NULL DEFAULT 'No known allergies.',
@@ -93,13 +121,14 @@ CREATE TABLE IF NOT EXISTS students (
   paid_amount INTEGER NOT NULL DEFAULT 0,
   due_date VARCHAR(24) NOT NULL,
   status VARCHAR(24) NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Withdrawn')),
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS attendance_records (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  student_id VARCHAR(64) NOT NULL,
   branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
   class_name VARCHAR(32) NOT NULL,
   division_name VARCHAR(32) NOT NULL,
@@ -108,8 +137,8 @@ CREATE TABLE IF NOT EXISTS attendance_records (
   check_in_time VARCHAR(16),
   check_out_time VARCHAR(16),
   marked_by VARCHAR(100) NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (student_id, date)
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS fee_heads (
@@ -139,31 +168,41 @@ CREATE TABLE IF NOT EXISTS fee_structures (
   UNIQUE (branch_id, class_name)
 );
 
-ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
 
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_structure_id VARCHAR(64) REFERENCES fee_structures(id) ON DELETE SET NULL;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_override BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_discounts JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS promotion_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS fee_transactions (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  receipt_no VARCHAR(40) NOT NULL UNIQUE,
-  student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  receipt_no VARCHAR(40) NOT NULL,
+  student_id VARCHAR(64) NOT NULL,
   branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
   amount INTEGER NOT NULL DEFAULT 0,
   discount INTEGER NOT NULL DEFAULT 0,
   payment_mode VARCHAR(32) NOT NULL,
-  fee_head VARCHAR(80) NOT NULL,
+  fee_head TEXT NOT NULL,
   date VARCHAR(24) NOT NULL,
   status VARCHAR(32) NOT NULL CHECK (status IN ('Completed', 'Pending Cancellation', 'Cancelled')),
   remarks TEXT NOT NULL DEFAULT '',
   screenshot_url TEXT,
+  forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE,
+  forwarded_at TIMESTAMPTZ,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE fee_transactions ALTER COLUMN fee_head TYPE TEXT;
 ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS screenshot_url TEXT;
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS diary_entries (
   id VARCHAR(64) PRIMARY KEY,
@@ -219,6 +258,7 @@ CREATE TABLE IF NOT EXISTS staff_members (
   roles JSONB NOT NULL DEFAULT '[]'::jsonb,
   assigned_class VARCHAR(32),
   assigned_division VARCHAR(32),
+  assigned_subjects JSONB NOT NULL DEFAULT '[]'::jsonb,
   login_username VARCHAR(160) NOT NULL DEFAULT '',
   temp_password VARCHAR(80) NOT NULL DEFAULT '',
   credentials_sent_at TIMESTAMPTZ,
@@ -226,14 +266,17 @@ CREATE TABLE IF NOT EXISTS staff_members (
   today_status VARCHAR(24) NOT NULL,
   leave_status VARCHAR(24) NOT NULL DEFAULT 'None',
   leave_reason TEXT NOT NULL DEFAULT '',
+  joined_session VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Safe incremental migrations for existing PostgreSQL volumes
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS joined_session VARCHAR(32) NOT NULL DEFAULT '2026-27';
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS assigned_class VARCHAR(32);
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS assigned_division VARCHAR(32);
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS assigned_subjects JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS login_username VARCHAR(160) NOT NULL DEFAULT '';
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS temp_password VARCHAR(80) NOT NULL DEFAULT '';
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS credentials_sent_at TIMESTAMPTZ;
@@ -307,14 +350,21 @@ ALTER TABLE demo_users ADD CONSTRAINT demo_users_role_check CHECK (role IN ('sup
 CREATE TABLE IF NOT EXISTS daycare_children (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  enrollment_no VARCHAR(40) NOT NULL UNIQUE,
+  enrollment_no VARCHAR(40) NOT NULL,
   child_name VARCHAR(100) NOT NULL,
   dob VARCHAR(24) NOT NULL,
   branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
   parent_name VARCHAR(100) NOT NULL,
   parent_phone VARCHAR(32) NOT NULL,
+  parent_email VARCHAR(160) NOT NULL DEFAULT '',
+  parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
+  student_id VARCHAR(64),
   emergency_contact VARCHAR(100) NOT NULL DEFAULT '',
   medical_notes TEXT NOT NULL DEFAULT 'No known allergies.',
+  photo_url TEXT,
+  blood_group VARCHAR(16) NOT NULL DEFAULT '',
+  gate_pass_token VARCHAR(120) NOT NULL DEFAULT '',
+  gate_pass_generated_at TIMESTAMPTZ,
   scheduled_in_time VARCHAR(16) NOT NULL DEFAULT '09:00',
   scheduled_out_time VARCHAR(16) NOT NULL DEFAULT '17:30',
   days_of_week JSONB NOT NULL DEFAULT '["Mon","Tue","Wed","Thu","Fri"]'::jsonb,
@@ -326,18 +376,29 @@ CREATE TABLE IF NOT EXISTS daycare_children (
   total_billed INTEGER NOT NULL DEFAULT 0,
   paid_amount INTEGER NOT NULL DEFAULT 0,
   status VARCHAR(24) NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Inactive')),
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS billing_month VARCHAR(24) NOT NULL DEFAULT '2026-12';
 ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS due_date VARCHAR(24) NOT NULL DEFAULT '2026-12-10';
 ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS days_of_week JSONB NOT NULL DEFAULT '["Mon","Tue","Wed","Thu","Fri"]'::jsonb;
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS blood_group VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS gate_pass_token VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS gate_pass_generated_at TIMESTAMPTZ;
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS parent_email VARCHAR(160) NOT NULL DEFAULT '';
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS parent_occupation VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS student_id VARCHAR(64);
+ALTER TABLE daycare_children ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27';
+DROP INDEX IF EXISTS idx_daycare_children_gate_pass_token;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daycare_children_gate_pass_token ON daycare_children(gate_pass_token, academic_year) WHERE gate_pass_token <> '';
 
 CREATE TABLE IF NOT EXISTS daycare_payments (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  receipt_no VARCHAR(40) NOT NULL UNIQUE,
-  child_id VARCHAR(64) NOT NULL REFERENCES daycare_children(id) ON DELETE CASCADE,
+  receipt_no VARCHAR(40) NOT NULL,
+  child_id VARCHAR(64) NOT NULL,
   branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
   billing_type VARCHAR(16) NOT NULL CHECK (billing_type IN ('hourly', 'monthly')),
   hours_billed NUMERIC(6,2) NOT NULL DEFAULT 0,
@@ -346,8 +407,28 @@ CREATE TABLE IF NOT EXISTS daycare_payments (
   period_label VARCHAR(80) NOT NULL,
   date VARCHAR(24) NOT NULL,
   remarks TEXT NOT NULL DEFAULT '',
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS daycare_attendance_logs (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  child_id VARCHAR(64) NOT NULL,
+  branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+  date VARCHAR(24) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'Present' CHECK (status IN ('Present', 'Absent')),
+  in_time VARCHAR(16),
+  out_time VARCHAR(16),
+  duration_hours NUMERIC(6,2) NOT NULL DEFAULT 0,
+  hourly_fee INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  marked_by VARCHAR(100) NOT NULL DEFAULT '',
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_daycare_att_date ON daycare_attendance_logs(date);
+CREATE INDEX IF NOT EXISTS idx_daycare_att_child ON daycare_attendance_logs(child_id);
 
 -- Clean up any legacy 'Daycare' academic class records on existing DBs
 DELETE FROM class_divisions WHERE class_name = 'Daycare';
@@ -387,8 +468,8 @@ CREATE TABLE IF NOT EXISTS staff_attendance_logs (
   punch_out_latitude DOUBLE PRECISION,
   punch_out_longitude DOUBLE PRECISION,
   verification_method VARCHAR(32) NOT NULL DEFAULT 'qr_geo',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (user_id, date)
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE staff_attendance_logs ADD COLUMN IF NOT EXISTS punch_out_branch_id VARCHAR(64) REFERENCES branches(id) ON DELETE SET NULL;
@@ -401,7 +482,7 @@ CREATE INDEX IF NOT EXISTS idx_staff_attendance_user_date ON staff_attendance_lo
 CREATE TABLE IF NOT EXISTS staff_attendance_regularizations (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  attendance_log_id VARCHAR(64) NOT NULL REFERENCES staff_attendance_logs(id) ON DELETE CASCADE,
+  attendance_log_id VARCHAR(64) NOT NULL,
   user_id VARCHAR(64) NOT NULL REFERENCES demo_users(id) ON DELETE CASCADE,
   staff_id VARCHAR(64) REFERENCES staff_members(id) ON DELETE SET NULL,
   user_name VARCHAR(120) NOT NULL,
@@ -419,6 +500,7 @@ CREATE TABLE IF NOT EXISTS staff_attendance_regularizations (
   reviewed_by_role VARCHAR(32),
   review_note TEXT NOT NULL DEFAULT '',
   reviewed_at TIMESTAMPTZ,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -453,3 +535,59 @@ ALTER TABLE staff_leave_requests ADD COLUMN IF NOT EXISTS duration_type VARCHAR(
 
 CREATE INDEX IF NOT EXISTS idx_staff_leave_status ON staff_leave_requests(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_staff_leave_branch ON staff_leave_requests(branch_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS student_document_requirements (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  name VARCHAR(120) NOT NULL,
+  description VARCHAR(300) NOT NULL DEFAULT '',
+  is_mandatory BOOLEAN NOT NULL DEFAULT TRUE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INTEGER NOT NULL DEFAULT 10,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS student_documents (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  student_id VARCHAR(64) NOT NULL,
+  requirement_id VARCHAR(64) NOT NULL REFERENCES student_document_requirements(id) ON DELETE CASCADE,
+  file_url TEXT NOT NULL,
+  file_name VARCHAR(200) NOT NULL DEFAULT '',
+  mime_type VARCHAR(120) NOT NULL DEFAULT '',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  uploaded_by VARCHAR(120) NOT NULL DEFAULT '',
+  uploaded_by_role VARCHAR(40) NOT NULL DEFAULT '',
+  remarks VARCHAR(240) NOT NULL DEFAULT '',
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS timetable_entries (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+  class_name VARCHAR(32) NOT NULL,
+  division_name VARCHAR(32) NOT NULL DEFAULT '',
+  day_of_week VARCHAR(8) NOT NULL CHECK (day_of_week IN ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat')),
+  start_time VARCHAR(16) NOT NULL,
+  end_time VARCHAR(16) NOT NULL,
+  entry_type VARCHAR(24) NOT NULL DEFAULT 'Period' CHECK (entry_type IN ('Period', 'Break', 'Activity', 'Assembly')),
+  subject_id VARCHAR(64),
+  subject_name VARCHAR(100) NOT NULL,
+  staff_id VARCHAR(64),
+  teacher_name VARCHAR(100) NOT NULL DEFAULT '',
+  room_number VARCHAR(32) NOT NULL DEFAULT '',
+  notes VARCHAR(240) NOT NULL DEFAULT '',
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_student_docs_student ON student_documents(student_id, uploaded_at DESC);
+
+ALTER TABLE students ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS promotion_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS promoted_from_student_id VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS promoted_to_session VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27';
+ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27';

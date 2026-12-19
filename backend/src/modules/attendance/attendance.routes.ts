@@ -69,7 +69,7 @@ attendanceRouter.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
-      res.json(await attendanceService.listTodayStaffAttendanceOverview(branchId));
+      res.json(await attendanceService.listTodayStaffAttendanceOverview(branchId, req.actor));
     } catch (err) {
       next(err);
     }

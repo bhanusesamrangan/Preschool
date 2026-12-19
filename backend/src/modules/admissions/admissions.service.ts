@@ -4,6 +4,7 @@ import {clampStr, sanitizeId} from '../../shared/utils.js';
 import {ActorContext} from '../../shared/types.js';
 import {HttpError} from '../../middleware/requireRole.js';
 import {auditRepository} from '../audit/audit.repository.js';
+import {getActiveAcademicSessionName} from '../../db/sessionPartitions.js';
 
 export const enquiryStatusEnum = z.enum([
   'New',
@@ -30,6 +31,7 @@ export const createEnquirySchema = z.object({
   branchId: z.string().min(1),
   parentName: z.string().min(2).max(80),
   parentPhone: z.string().min(5).max(24),
+  parentOccupation: z.string().max(120).optional().default(''),
   source: z.enum(['Walk-in', 'Website', 'Referral', 'Instagram', 'Google Maps']),
   status: enquiryStatusEnum.default('New'),
   followUpDate: z.string().min(4).max(20),
@@ -50,21 +52,35 @@ export const addEnquiryFollowUpSchema = z.object({
   notes: z.string().max(600).default(''),
 });
 
-const ENQUIRY_SELECT = `id, owner_id AS "ownerId", child_name AS "childName", dob, target_class AS "targetClass", branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", source, status, follow_up_date AS "followUpDate", notes, COALESCE(follow_ups, '[]'::jsonb) AS "followUps"`;
+const ENQUIRY_SELECT = `id, owner_id AS "ownerId", child_name AS "childName", dob, target_class AS "targetClass", branch_id AS "branchId", parent_name AS "parentName", parent_phone AS "parentPhone", COALESCE(parent_occupation, '') AS "parentOccupation", source, status, follow_up_date AS "followUpDate", notes, COALESCE(follow_ups, '[]'::jsonb) AS "followUps"`;
+
+let enquiryColumnsEnsured = false;
+async function ensureEnquiryColumns(): Promise<void> {
+  if (enquiryColumnsEnsured) return;
+  await pool.query(
+    `ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS parent_occupation VARCHAR(120) NOT NULL DEFAULT ''`,
+  );
+  enquiryColumnsEnsured = true;
+}
 
 export const admissionsService = {
   async list(actor: ActorContext) {
+    await ensureEnquiryColumns();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
       `SELECT ${ENQUIRY_SELECT}
-       FROM enquiries ${isBranchScoped ? 'WHERE branch_id = $1' : ''}
+       FROM enquiries
+       WHERE academic_year = $1 ${isBranchScoped ? 'AND branch_id = $2' : ''}
        ORDER BY created_at DESC`,
-      isBranchScoped ? [actor.assignedBranchId] : [],
+      isBranchScoped ? [activeSession, actor.assignedBranchId] : [activeSession],
     );
     return res.rows;
   },
 
   async create(input: z.infer<typeof createEnquirySchema>, actor: ActorContext) {
+    await ensureEnquiryColumns();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const id = sanitizeId(`enq-${Date.now()}`);
     const today = new Date().toISOString().slice(0, 10);
     const initialFollowUps = [
@@ -85,8 +101,8 @@ export const admissionsService = {
     ];
 
     const res = await pool.query(
-      `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, source, status, follow_up_date, notes, follow_ups)
-       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+      `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, parent_occupation, source, status, follow_up_date, notes, follow_ups, academic_year)
+       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)
        RETURNING ${ENQUIRY_SELECT}`,
       [
         id,
@@ -96,11 +112,13 @@ export const admissionsService = {
         input.branchId,
         clampStr(input.parentName, 80),
         clampStr(input.parentPhone, 24),
+        clampStr(input.parentOccupation || '', 120),
         input.source,
         input.status,
         clampStr(input.followUpDate, 20),
         clampStr(input.notes, 400),
         JSON.stringify(initialFollowUps),
+        activeSession,
       ],
     );
     return res.rows[0];

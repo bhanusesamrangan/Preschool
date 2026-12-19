@@ -85,6 +85,7 @@ export const AttendanceSetupView: React.FC<{
     branches,
     staff,
     academicSessions,
+    viewingSession,
     selectedBranchId,
     setSelectedSetupBranchId,
     regenerateBranchAttendanceQr,
@@ -139,7 +140,7 @@ export const AttendanceSetupView: React.FC<{
 
   useEffect(() => {
     void fetchTodayOverview();
-  }, [fetchTodayOverview]);
+  }, [fetchTodayOverview, viewingSession]);
 
   const visibleBranches = useMemo(
     () =>

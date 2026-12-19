@@ -5,6 +5,11 @@ import {ActorContext, ROLE_LABELS} from '../../shared/types.js';
 import {HttpError} from '../../middleware/requireRole.js';
 import {auditRepository} from '../audit/audit.repository.js';
 import {FIXED_ATTENDANCE_RADIUS_METERS} from '../branches/branches.service.js';
+import {upsertStaffSessionStatus} from '../operations/operations.service.js';
+import {
+  getActiveAcademicSessionName,
+  resolveParentStudentIdsForSession,
+} from '../../db/sessionPartitions.js';
 
 export const markAttendanceSchema = z.object({
   studentId: z.string().min(1),
@@ -42,57 +47,6 @@ async function ensureStaffAttendanceTable() {
   await pool.query(`
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
-    CREATE TABLE IF NOT EXISTS staff_attendance_logs (
-      id VARCHAR(64) PRIMARY KEY,
-      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-      user_id VARCHAR(64) NOT NULL REFERENCES demo_users(id) ON DELETE CASCADE,
-      staff_id VARCHAR(64) REFERENCES staff_members(id) ON DELETE SET NULL,
-      user_name VARCHAR(120) NOT NULL,
-      user_role VARCHAR(32) NOT NULL,
-      branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
-      punch_out_branch_id VARCHAR(64) REFERENCES branches(id) ON DELETE SET NULL,
-      date VARCHAR(24) NOT NULL,
-      status VARCHAR(16) NOT NULL DEFAULT 'Present' CHECK (status IN ('Present')),
-      check_in_time VARCHAR(16) NOT NULL,
-      check_out_time VARCHAR(16),
-      latitude DOUBLE PRECISION NOT NULL,
-      longitude DOUBLE PRECISION NOT NULL,
-      punch_out_latitude DOUBLE PRECISION,
-      punch_out_longitude DOUBLE PRECISION,
-      verification_method VARCHAR(32) NOT NULL DEFAULT 'qr_geo',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (user_id, date)
-    );
-    ALTER TABLE staff_attendance_logs ADD COLUMN IF NOT EXISTS punch_out_branch_id VARCHAR(64) REFERENCES branches(id) ON DELETE SET NULL;
-    ALTER TABLE staff_attendance_logs ADD COLUMN IF NOT EXISTS check_out_time VARCHAR(16);
-    ALTER TABLE staff_attendance_logs ADD COLUMN IF NOT EXISTS punch_out_latitude DOUBLE PRECISION;
-    ALTER TABLE staff_attendance_logs ADD COLUMN IF NOT EXISTS punch_out_longitude DOUBLE PRECISION;
-    CREATE INDEX IF NOT EXISTS idx_staff_attendance_user_date ON staff_attendance_logs(user_id, date DESC);
-    CREATE TABLE IF NOT EXISTS staff_attendance_regularizations (
-      id VARCHAR(64) PRIMARY KEY,
-      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-      attendance_log_id VARCHAR(64) NOT NULL REFERENCES staff_attendance_logs(id) ON DELETE CASCADE,
-      user_id VARCHAR(64) NOT NULL REFERENCES demo_users(id) ON DELETE CASCADE,
-      staff_id VARCHAR(64) REFERENCES staff_members(id) ON DELETE SET NULL,
-      user_name VARCHAR(120) NOT NULL,
-      user_role VARCHAR(32) NOT NULL,
-      branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
-      date VARCHAR(24) NOT NULL,
-      original_in_time VARCHAR(16) NOT NULL,
-      original_out_time VARCHAR(16),
-      requested_in_time VARCHAR(16) NOT NULL,
-      requested_out_time VARCHAR(16) NOT NULL,
-      reason TEXT NOT NULL DEFAULT '',
-      status VARCHAR(24) NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected')),
-      reviewed_by_id VARCHAR(64),
-      reviewed_by_name VARCHAR(120),
-      reviewed_by_role VARCHAR(32),
-      review_note TEXT NOT NULL DEFAULT '',
-      reviewed_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_staff_reg_status ON staff_attendance_regularizations(status, created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_staff_reg_log ON staff_attendance_regularizations(attendance_log_id, created_at DESC);
   `);
   staffAttendanceTableEnsured = true;
 }
@@ -210,48 +164,72 @@ export interface StaffSelfAttendanceRow {
   regularizations?: StaffAttendanceRegularizationRow[];
 }
 
+let studentAttColumnsEnsured = false;
+async function ensureStudentAttendanceColumns() {
+  if (studentAttColumnsEnsured) return;
+  await pool.query(
+    `ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';`,
+  );
+  studentAttColumnsEnsured = true;
+}
+
 export const attendanceService = {
   async list(actor: ActorContext) {
+    await ensureStudentAttendanceColumns();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     if (actor.role === 'parent') {
+      const parentIds = await resolveParentStudentIdsForSession(
+        pool,
+        actor.parentStudentId,
+        activeSession,
+      );
+      if (parentIds.length === 0) return [];
       const res = await pool.query(
-        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
-         FROM attendance_records WHERE student_id = $1 ORDER BY date DESC`,
-        [actor.parentStudentId],
+        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
+         FROM attendance_records WHERE student_id = ANY($1::text[]) AND academic_year = $2 ORDER BY date DESC`,
+        [parentIds, activeSession],
       );
       return res.rows;
     }
     if (actor.role === 'teacher') {
       const res = await pool.query(
-        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
-         FROM attendance_records WHERE branch_id = $1 AND class_name = $2 AND division_name = $3`,
-        [actor.teacherScope.branchId, actor.teacherScope.className, actor.teacherScope.divisionName],
+        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
+         FROM attendance_records WHERE branch_id = $1 AND class_name = $2 AND division_name = $3 AND academic_year = $4`,
+        [actor.teacherScope.branchId, actor.teacherScope.className, actor.teacherScope.divisionName, activeSession],
       );
       return res.rows;
     }
     if (actor.role === 'branch_head') {
       const res = await pool.query(
-        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
-         FROM attendance_records WHERE branch_id = $1`,
-        [actor.assignedBranchId],
+        `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
+         FROM attendance_records WHERE branch_id = $1 AND academic_year = $2`,
+        [actor.assignedBranchId, activeSession],
       );
       return res.rows;
     }
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
-       FROM attendance_records`,
+      `SELECT id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"
+       FROM attendance_records WHERE academic_year = $1`,
+      [activeSession],
     );
     return res.rows;
   },
 
   async mark(input: z.infer<typeof markAttendanceSchema>, actor: ActorContext) {
+    await ensureStudentAttendanceColumns();
     const stuRes = await pool.query<{
       id: string;
       branch_id: string;
       class_name: string;
       division_name: string;
-    }>('SELECT id, branch_id, class_name, division_name FROM students WHERE id = $1', [
-      input.studentId,
-    ]);
+      academic_year: string;
+    }>(
+      `SELECT s.id, s.branch_id, s.class_name, s.division_name, COALESCE(NULLIF(TRIM(s.academic_year), ''), b.academic_year, '2026-27') AS academic_year
+       FROM students s
+       LEFT JOIN branches b ON b.id = s.branch_id
+       WHERE s.id = $1`,
+      [input.studentId],
+    );
     const stu = stuRes.rows[0];
     if (!stu) throw new HttpError(404, 'Student not found');
     if (actor.role === 'branch_head' && stu.branch_id !== actor.assignedBranchId) {
@@ -260,18 +238,28 @@ export const attendanceService = {
 
     const id = sanitizeId(`att-${stu.id}-${input.date}`);
     const res = await pool.query(
-      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, date, status, marked_by)
-       VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (student_id, date) DO UPDATE
+      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, academic_year, date, status, marked_by)
+       VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (student_id, date, academic_year) DO UPDATE
        SET status = EXCLUDED.status, marked_by = EXCLUDED.marked_by
-       RETURNING id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"`,
-      [id, stu.id, stu.branch_id, stu.class_name, stu.division_name, input.date, input.status, actor.name],
+       RETURNING id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"`,
+      [
+        id,
+        stu.id,
+        stu.branch_id,
+        stu.class_name,
+        stu.division_name,
+        stu.academic_year,
+        input.date,
+        input.status,
+        actor.name,
+      ],
     );
 
     // Since all active students start as Present by default, persist any unrecorded classmates as Present
-    // whenever attendance is marked on a date for this class & division.
+    // whenever attendance is marked on a date for this class & division in the same session.
     await pool.query(
-      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, date, status, marked_by)
+      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, academic_year, date, status, marked_by)
        SELECT
          'att-' || s.id || '-' || $5,
          'demo-owner',
@@ -279,6 +267,7 @@ export const attendanceService = {
          s.branch_id,
          s.class_name,
          s.division_name,
+         $7,
          $5,
          'Present',
          $6
@@ -288,8 +277,9 @@ export const attendanceService = {
          AND s.branch_id = $2
          AND s.class_name = $3
          AND COALESCE(s.division_name, '') = COALESCE($4, '')
-       ON CONFLICT (student_id, date) DO NOTHING`,
-      [stu.id, stu.branch_id, stu.class_name, stu.division_name || '', input.date, actor.name],
+         AND s.academic_year = $7
+       ON CONFLICT (student_id, date, academic_year) DO NOTHING`,
+      [stu.id, stu.branch_id, stu.class_name, stu.division_name || '', input.date, actor.name, stu.academic_year],
     );
 
     return res.rows[0];
@@ -301,7 +291,8 @@ export const attendanceService = {
       branch_id: string;
       class_name: string;
       division_name: string;
-    }>('SELECT id, branch_id, class_name, division_name FROM students WHERE id = $1', [
+      academic_year: string;
+    }>('SELECT id, branch_id, class_name, division_name, COALESCE(NULLIF(TRIM(academic_year), \'\'), \'2026-27\') AS academic_year FROM students WHERE id = $1', [
       input.studentId,
     ]);
     const stu = stuRes.rows[0];
@@ -313,8 +304,8 @@ export const attendanceService = {
     const time = nowTimeHHMM();
     const id = sanitizeId(`att-${stu.id}-${input.date}`);
     const existing = await pool.query<{check_in_time: string | null; check_out_time: string | null; status: string}>(
-      'SELECT check_in_time, check_out_time, status FROM attendance_records WHERE student_id = $1 AND date = $2',
-      [stu.id, input.date],
+      'SELECT check_in_time, check_out_time, status FROM attendance_records WHERE student_id = $1 AND date = $2 AND academic_year = $3',
+      [stu.id, input.date, stu.academic_year],
     );
     const prev = existing.rows[0];
     const checkIn = input.type === 'checkIn' ? time : prev?.check_in_time || time;
@@ -322,18 +313,19 @@ export const attendanceService = {
     const status = prev?.status || 'Present';
 
     const res = await pool.query(
-      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, date, status, check_in_time, check_out_time, marked_by)
-       VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       ON CONFLICT (student_id, date) DO UPDATE
+      `INSERT INTO attendance_records (id, owner_id, student_id, branch_id, class_name, division_name, academic_year, date, status, check_in_time, check_out_time, marked_by)
+       VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       ON CONFLICT (student_id, date, academic_year) DO UPDATE
        SET status = EXCLUDED.status, check_in_time = EXCLUDED.check_in_time, check_out_time = EXCLUDED.check_out_time, marked_by = EXCLUDED.marked_by
-       RETURNING id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"`,
-      [id, stu.id, stu.branch_id, stu.class_name, stu.division_name, input.date, status, checkIn, checkOut, actor.name],
+       RETURNING id, owner_id AS "ownerId", student_id AS "studentId", branch_id AS "branchId", class_name AS "className", division_name AS "divisionName", COALESCE(academic_year, '') AS "academicYear", date, status, check_in_time AS "checkInTime", check_out_time AS "checkOutTime", marked_by AS "markedBy"`,
+      [id, stu.id, stu.branch_id, stu.class_name, stu.division_name, stu.academic_year, input.date, status, checkIn, checkOut, actor.name],
     );
     return {record: res.rows[0], time};
   },
 
   async listMyStaffAttendance(actor: ActorContext) {
     await ensureStaffAttendanceTable();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const today = todayDateStr();
     const [historyRes, regRes] = await Promise.all([
       pool.query<StaffSelfAttendanceRow>(
@@ -357,10 +349,10 @@ export const attendanceService = {
          FROM staff_attendance_logs l
          JOIN branches b ON b.id = l.branch_id
          LEFT JOIN branches pb ON pb.id = l.punch_out_branch_id
-         WHERE l.user_id = $1
+         WHERE l.user_id = $1 AND l.academic_year = $2
          ORDER BY l.date DESC, l.created_at DESC
          LIMIT 60`,
-        [actor.userId],
+        [actor.userId, activeSession],
       ),
       pool.query<StaffAttendanceRegularizationRow>(
         `SELECT r.id,
@@ -386,9 +378,9 @@ export const attendanceService = {
                 r.created_at::text AS "createdAt"
          FROM staff_attendance_regularizations r
          JOIN branches b ON b.id = r.branch_id
-         WHERE r.user_id = $1
+         WHERE r.user_id = $1 AND r.academic_year = $2
          ORDER BY r.created_at DESC`,
-        [actor.userId],
+        [actor.userId, activeSession],
       ),
     ]);
 
@@ -437,8 +429,9 @@ export const attendanceService = {
         date: string;
         check_in_time: string;
         check_out_time: string | null;
+        academic_year: string;
       }>(
-        `SELECT l.id, l.user_id, l.staff_id, l.user_name, l.user_role, l.branch_id, b.name AS branch_name, l.date, l.check_in_time, l.check_out_time
+        `SELECT l.id, l.user_id, l.staff_id, l.user_name, l.user_role, l.branch_id, b.name AS branch_name, l.date, l.check_in_time, l.check_out_time, COALESCE(NULLIF(TRIM(l.academic_year), ''), '2026-27') AS academic_year
          FROM staff_attendance_logs l
          JOIN branches b ON b.id = l.branch_id
          WHERE l.id = $1
@@ -465,9 +458,9 @@ export const attendanceService = {
       const inserted = await client.query<StaffAttendanceRegularizationRow>(
         `INSERT INTO staff_attendance_regularizations (
            id, owner_id, attendance_log_id, user_id, staff_id, user_name, user_role, branch_id, date,
-           original_in_time, original_out_time, requested_in_time, requested_out_time, reason, status
+           original_in_time, original_out_time, requested_in_time, requested_out_time, reason, status, academic_year
          )
-         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'Pending')
+         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'Pending', $15)
          RETURNING id,
                    attendance_log_id AS "attendanceLogId",
                    user_id AS "userId",
@@ -526,13 +519,14 @@ export const attendanceService = {
     });
   },
 
-  async listTodayStaffAttendanceOverview(branchId?: string) {
+  async listTodayStaffAttendanceOverview(branchId?: string, actor?: ActorContext) {
     await ensureStaffAttendanceTable();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const today = todayDateStr();
     const hasBranchFilter = Boolean(branchId && branchId !== 'ALL');
-    const queryParams = hasBranchFilter ? [today, branchId] : [today];
+    const queryParams = hasBranchFilter ? [today, activeSession, branchId] : [today, activeSession];
     const branchClause = hasBranchFilter
-      ? 'AND (l.branch_id = $2 OR l.punch_out_branch_id = $2)'
+      ? 'AND (l.branch_id = $3 OR l.punch_out_branch_id = $3)'
       : '';
 
     const res = await pool.query<
@@ -567,7 +561,7 @@ export const attendanceService = {
        LEFT JOIN branches pb ON pb.id = l.punch_out_branch_id
        LEFT JOIN staff_members sm ON sm.id = l.staff_id
        LEFT JOIN demo_users du ON du.id = l.user_id
-       WHERE l.date = $1 ${branchClause}
+       WHERE l.date = $1 AND l.academic_year = $2 ${branchClause}
        ORDER BY l.check_in_time ASC, l.created_at ASC`,
       queryParams,
     );
@@ -578,8 +572,9 @@ export const attendanceService = {
     };
   },
 
-  async listStaffRegularizations(_actor: ActorContext): Promise<StaffAttendanceRegularizationRow[]> {
+  async listStaffRegularizations(actor: ActorContext): Promise<StaffAttendanceRegularizationRow[]> {
     await ensureStaffAttendanceTable();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
     const res = await pool.query<StaffAttendanceRegularizationRow>(
       `SELECT r.id,
               r.attendance_log_id AS "attendanceLogId",
@@ -604,8 +599,10 @@ export const attendanceService = {
               r.created_at::text AS "createdAt"
        FROM staff_attendance_regularizations r
        JOIN branches b ON b.id = r.branch_id
+       WHERE r.academic_year = $1
        ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at DESC
        LIMIT 100`,
+      [activeSession],
     );
     return res.rows;
   },
@@ -782,6 +779,7 @@ export const attendanceService = {
         );
       }
 
+      const activeSession = await getActiveAcademicSessionName(client, actor);
       const today = todayDateStr();
       const existingRes = await client.query<{
         id: string;
@@ -804,9 +802,9 @@ export const attendanceService = {
          FROM staff_attendance_logs l
          JOIN branches b ON b.id = l.branch_id
          LEFT JOIN branches pb ON pb.id = l.punch_out_branch_id
-         WHERE l.user_id = $1 AND l.date = $2
+         WHERE l.user_id = $1 AND l.date = $2 AND l.academic_year = $3
          LIMIT 1`,
-        [actor.userId, today],
+        [actor.userId, today, activeSession],
       );
       const existing = existingRes.rows[0];
 
@@ -905,16 +903,18 @@ export const attendanceService = {
       const matchedStaffId = staffRes.rows[0]?.id || null;
 
       if (matchedStaffId) {
-        await client.query(`UPDATE staff_members SET today_status = 'Present' WHERE id = $1`, [matchedStaffId]);
+        await upsertStaffSessionStatus(client, matchedStaffId, activeSession, {
+          todayStatus: 'Present',
+        });
       }
 
       const checkInTime = nowTimeHHMM();
       const logId = sanitizeId(`staff-att-${actor.userId}-${today}`);
       const inserted = await client.query<StaffSelfAttendanceRow>(
         `INSERT INTO staff_attendance_logs (
-           id, owner_id, user_id, staff_id, user_name, user_role, branch_id, punch_out_branch_id, date, status, check_in_time, check_out_time, latitude, longitude, verification_method
+           id, owner_id, user_id, staff_id, user_name, user_role, branch_id, punch_out_branch_id, date, status, check_in_time, check_out_time, latitude, longitude, verification_method, academic_year
          )
-         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, NULL, $7, 'Present', $8, NULL, $9, $10, 'qr_geo')
+         VALUES ($1, 'demo-owner', $2, $3, $4, $5, $6, NULL, $7, 'Present', $8, NULL, $9, $10, 'qr_geo', $13)
          RETURNING id,
                    user_id AS "userId",
                    staff_id AS "staffId",
@@ -945,6 +945,7 @@ export const attendanceService = {
           input.longitude,
           branch.name,
           branch.code,
+          activeSession,
         ],
       );
 
