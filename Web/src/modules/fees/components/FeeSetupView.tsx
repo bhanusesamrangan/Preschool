@@ -936,11 +936,12 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                     <input
                       type="number"
                       min={0}
-                      value={rawAmt}
+                      placeholder="0"
+                      value={rawAmt || ''}
                       onChange={(e) =>
                         setSHeadAmounts((prev) => ({
                           ...prev,
-                          [head.id]: Math.max(0, Number(e.target.value) || 0),
+                          [head.id]: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0),
                         }))
                       }
                       className={inputClassName}

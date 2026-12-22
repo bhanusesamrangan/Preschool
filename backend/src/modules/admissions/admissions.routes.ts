@@ -11,7 +11,7 @@ export const admissionsRouter = Router();
 
 admissionsRouter.get(
   '/enquiries',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await admissionsService.list(req.actor));

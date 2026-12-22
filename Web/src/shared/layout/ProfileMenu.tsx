@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Landmark,
   Lock,
   LogIn,
   LogOut,
@@ -45,6 +46,13 @@ export const ProfileMenu: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [bankHolder, setBankHolder] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [bankAccountNo, setBankAccountNo] = useState('');
+  const [bankIfsc, setBankIfsc] = useState('');
+  const [bankBranchName, setBankBranchName] = useState('');
+  const [upiId, setUpiId] = useState('');
+
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const displayTitle = profile?.displayName || ROLE_LABELS[role];
@@ -52,6 +60,7 @@ export const ProfileMenu: React.FC = () => {
   const displayEmail = profile?.email || '';
   const activePhotoUrl = profile?.photoUrl || null;
   const canEditContact = isSuperOrAdminRole(role);
+  const canEditBankDetails = ['admin', 'principal', 'vice_principal', 'branch_head', 'teacher'].includes(role);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -85,6 +94,12 @@ export const ProfileMenu: React.FC = () => {
     setPasswordSectionOpen(false);
     setShowPasswords(false);
     setFormError(null);
+    setBankHolder(profile?.bankDetails?.accountHolderName || '');
+    setBankName(profile?.bankDetails?.bankName || '');
+    setBankAccountNo(profile?.bankDetails?.accountNumber || '');
+    setBankIfsc(profile?.bankDetails?.ifscCode || '');
+    setBankBranchName(profile?.bankDetails?.bankBranchName || '');
+    setUpiId(profile?.bankDetails?.upiId || '');
     setEditModalOpen(true);
   };
 
@@ -125,6 +140,18 @@ export const ProfileMenu: React.FC = () => {
         photoUrl,
         currentPassword: wantsPasswordChange ? currentPassword : '',
         newPassword: wantsPasswordChange ? newPassword.trim() : '',
+        ...(canEditBankDetails
+          ? {
+              bankDetails: {
+                accountHolderName: bankHolder.trim(),
+                bankName: bankName.trim(),
+                accountNumber: bankAccountNo.replace(/\s+/g, ''),
+                ifscCode: bankIfsc.trim().toUpperCase(),
+                bankBranchName: bankBranchName.trim(),
+                upiId: upiId.trim(),
+              },
+            }
+          : {}),
       });
       setEditModalOpen(false);
     } catch (err) {
@@ -344,6 +371,89 @@ export const ProfileMenu: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Bank Details Section (for salary transfer) */}
+          {canEditBankDetails && (
+            <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5]/50 p-4 space-y-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center shrink-0">
+                  <Landmark className="w-4 h-4" />
+                </span>
+                <div>
+                  <p className="text-xs font-semibold text-[#065F46]">Bank Details (For Salary)</p>
+                  <p className="text-[11px] text-[#047857]">
+                    Used by the Owner for monthly bank bulk salary transfers
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel label="Account Holder Name" />
+                  <input
+                    type="text"
+                    value={bankHolder}
+                    onChange={(e) => setBankHolder(e.target.value)}
+                    placeholder="As per bank passbook"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Bank Name" />
+                  <input
+                    type="text"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    placeholder="e.g. HDFC Bank / SBI"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Account Number" />
+                  <input
+                    type="text"
+                    data-no-autocase="true"
+                    value={bankAccountNo}
+                    onChange={(e) => setBankAccountNo(e.target.value)}
+                    placeholder="Enter account number"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="IFSC Code" />
+                  <input
+                    type="text"
+                    data-no-autocase="true"
+                    value={bankIfsc}
+                    onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
+                    placeholder="e.g. HDFC0001234"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Bank Branch Name" />
+                  <input
+                    type="text"
+                    value={bankBranchName}
+                    onChange={(e) => setBankBranchName(e.target.value)}
+                    placeholder="e.g. Kothrud, Pune"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="UPI ID (Optional)" />
+                  <input
+                    type="text"
+                    data-no-autocase="true"
+                    value={upiId}
+                    onChange={(e) => setUpiId(e.target.value)}
+                    placeholder="name@upi"
+                    className={inputClassName}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Collapsible Security / Password Section */}
           <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF9FC] p-4 space-y-3">

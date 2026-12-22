@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   GraduationCap,
   KeyRound,
+  Landmark,
   LayoutGrid,
   Mail,
   MailCheck,
@@ -22,6 +23,8 @@ import {
   Plus,
   Save,
   Search,
+  ShieldCheck,
+  ShieldOff,
   Table2,
   Trash2,
   Upload,
@@ -31,6 +34,7 @@ import { apiDownloadBlob } from '../../../shared/api/client';
 import { ProfilePhotoPicker } from '../../../shared/components/ProfilePhotoPicker';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
+  BankDetails,
   CLASS_NAMES,
   ClassName,
   DIVISION_NAMES,
@@ -40,8 +44,10 @@ import {
   StaffEmailDispatch,
   StaffMember,
   StaffRoleAssignment,
+  StaffType,
 } from '../../../shared/types/erp';
 import {
+  formatINR,
   formatTimestamp12,
   getDistinctClasses,
   getInitials,
@@ -81,7 +87,101 @@ const DESIGNATION_SUGGESTIONS = [
   'Activity Teacher',
   'Caregiver',
   'Center Administrator',
+  'Ayah / Helper',
+  'Peon',
+  'Driver',
+  'Security Guard',
+  'Cleaner / Housekeeping',
+  'Cook / Kitchen Staff',
+  'Accountant',
+  'Receptionist',
 ];
+
+const EMPTY_BANK_DETAILS: BankDetails = {
+  accountHolderName: '',
+  bankName: '',
+  accountNumber: '',
+  ifscCode: '',
+  bankBranchName: '',
+  upiId: '',
+};
+
+const BankDetailsFields: React.FC<{
+  value: BankDetails;
+  onChange: (next: BankDetails) => void;
+  subtitle?: string;
+}> = ({ value, onChange, subtitle }) => (
+  <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5]/45 p-4 space-y-3">
+    <div className="flex items-center gap-2">
+      <span className="w-7 h-7 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center shrink-0">
+        <Landmark className="w-3.5 h-3.5" />
+      </span>
+      <div>
+        <p className="text-xs font-semibold text-[#065F46]">Bank Details (Optional — For Salary)</p>
+        {subtitle && <p className="text-[11px] text-[#047857]">{subtitle}</p>}
+      </div>
+    </div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <div>
+        <FieldLabel label="Account Holder Name" />
+        <input
+          value={value.accountHolderName}
+          onChange={(e) => onChange({ ...value, accountHolderName: e.target.value })}
+          placeholder="As per bank passbook"
+          className={inputClassName}
+        />
+      </div>
+      <div>
+        <FieldLabel label="Bank Name" />
+        <input
+          value={value.bankName}
+          onChange={(e) => onChange({ ...value, bankName: e.target.value })}
+          placeholder="e.g. HDFC Bank / SBI"
+          className={inputClassName}
+        />
+      </div>
+      <div>
+        <FieldLabel label="Account Number" />
+        <input
+          data-no-autocase="true"
+          value={value.accountNumber}
+          onChange={(e) => onChange({ ...value, accountNumber: e.target.value })}
+          placeholder="Enter account number"
+          className={inputClassName}
+        />
+      </div>
+      <div>
+        <FieldLabel label="IFSC Code" />
+        <input
+          data-no-autocase="true"
+          value={value.ifscCode}
+          onChange={(e) => onChange({ ...value, ifscCode: e.target.value.toUpperCase() })}
+          placeholder="e.g. HDFC0001234"
+          className={inputClassName}
+        />
+      </div>
+      <div>
+        <FieldLabel label="Bank Branch Name" />
+        <input
+          value={value.bankBranchName}
+          onChange={(e) => onChange({ ...value, bankBranchName: e.target.value })}
+          placeholder="e.g. Kothrud, Pune"
+          className={inputClassName}
+        />
+      </div>
+      <div>
+        <FieldLabel label="UPI ID (Optional)" />
+        <input
+          data-no-autocase="true"
+          value={value.upiId || ''}
+          onChange={(e) => onChange({ ...value, upiId: e.target.value })}
+          placeholder="name@upi"
+          className={inputClassName}
+        />
+      </div>
+    </div>
+  </div>
+);
 
 function inferRolesFromDesignation(designation: string): StaffRoleAssignment[] | null {
   const normalized = designation.trim().toLowerCase();
@@ -220,6 +320,7 @@ export const StaffView: React.FC<{
     getBranchName,
     addStaffMember,
     updateStaffProfile,
+    updateStaffAccess,
     updateStaffRoles,
     resendStaffCredentials,
     deleteStaffMember,
@@ -228,13 +329,16 @@ export const StaffView: React.FC<{
     updateStaffLeave,
   } = useERP();
 
-  const canManageStaff = hasRole('super_admin') || hasRole('admin');
+  const isOwner = role === 'owner';
+  const canManageStaff = !isOwner && (hasRole('super_admin') || hasRole('admin'));
+  const canEditAppAccess = role === 'super_admin' || role === 'admin';
   const canDecideLeaves =
-    hasRole('super_admin') || hasRole('admin') || hasRole('branch_head');
+    !isOwner && (hasRole('super_admin') || hasRole('admin') || hasRole('branch_head'));
 
   const [branchFilter, setBranchFilter] = useState<string>(
     role === 'branch_head' ? branchHeadBranchId : selectedBranchId || 'ALL',
   );
+  const [typeFilter, setTypeFilter] = useState<'ALL' | StaffType>('ALL');
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : branchFilter;
@@ -251,6 +355,9 @@ export const StaffView: React.FC<{
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [fStaffType, setFStaffType] = useState<StaffType>('teaching');
+  const [fHasAppAccess, setFHasAppAccess] = useState<boolean>(true);
+  const [fBankDetails, setFBankDetails] = useState<BankDetails>(EMPTY_BANK_DETAILS);
   const [fName, setFName] = useState('');
   const [fEmail, setFEmail] = useState('');
   const [fPhone, setFPhone] = useState('');
@@ -270,10 +377,19 @@ export const StaffView: React.FC<{
   const [epEmail, setEpEmail] = useState('');
   const [epPhone, setEpPhone] = useState('');
   const [epDesignation, setEpDesignation] = useState('');
+  const [epStaffType, setEpStaffType] = useState<StaffType>('teaching');
+  const [epBankDetails, setEpBankDetails] = useState<BankDetails>(EMPTY_BANK_DETAILS);
   const [epPhotoUrl, setEpPhotoUrl] = useState<string | null>(null);
   const [epPhotoError, setEpPhotoError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+
+  // App Access Edit Modal (Admin & Super Admin only)
+  const [accessModalTarget, setAccessModalTarget] = useState<StaffMember | null>(null);
+  const [accessEnabled, setAccessEnabled] = useState(false);
+  const [accessEmail, setAccessEmail] = useState('');
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [savingAccess, setSavingAccess] = useState(false);
 
   // Detail page Role Edit state
   const [eBranchId, setEBranchId] = useState('');
@@ -340,6 +456,8 @@ export const StaffView: React.FC<{
     const q = search.trim().toLowerCase();
     return staff.filter((s) => {
       if (effectiveBranch !== 'ALL' && s.branchId !== effectiveBranch) return false;
+      const stType: StaffType = s.staffType === 'non_teaching' ? 'non_teaching' : 'teaching';
+      if (typeFilter !== 'ALL' && stType !== typeFilter) return false;
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
@@ -350,7 +468,7 @@ export const StaffView: React.FC<{
         (s.assignedSubjects || []).some((sub) => sub.toLowerCase().includes(q))
       );
     });
-  }, [staff, effectiveBranch, search]);
+  }, [staff, effectiveBranch, typeFilter, search]);
 
   const toggleRoleInList = (
     current: StaffRoleAssignment[],
@@ -584,27 +702,42 @@ export const StaffView: React.FC<{
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fName.trim() || !fEmail.trim() || !fPhone.trim() || !fDesignation.trim() || fRoles.length === 0 || submitting) {
+    const isNonTeaching = fStaffType === 'non_teaching';
+    if (!fName.trim() || !fPhone.trim() || !fDesignation.trim() || submitting) {
+      return;
+    }
+    if (fHasAppAccess && !fEmail.trim()) {
+      setAddError('Email ID is required when app access is enabled.');
+      return;
+    }
+    if (!isNonTeaching && fRoles.length === 0) {
+      setAddError('Select at least one role for teaching staff.');
       return;
     }
     setAddError(null);
     setSubmitting(true);
     try {
-      const allowsClass = showsClassPlacement(fRoles);
+      const allowsClass = !isNonTeaching && showsClassPlacement(fRoles);
       const cleanClass = allowsClass && fClass.trim() ? fClass.trim() : null;
       const cleanDiv = cleanClass && fDivision.trim() ? fDivision.trim() : null;
       const dispatch = await addStaffMember({
         name: fName.trim(),
+        staffType: fStaffType,
+        hasAppAccess: fHasAppAccess,
         email: fEmail.trim(),
         phone: fPhone.trim(),
         designation: fDesignation.trim() || undefined,
         branchId: fBranchId || branches[0]?.id || 'br-main',
-        roles: fRoles,
+        roles: isNonTeaching ? [] : fRoles,
         assignedClass: cleanClass,
         assignedDivision: cleanDiv,
-        assignedSubjects: fSubjects,
+        assignedSubjects: isNonTeaching ? [] : fSubjects,
         photoUrl: fPhotoUrl,
+        bankDetails: fBankDetails,
       });
+      setFStaffType('teaching');
+      setFHasAppAccess(true);
+      setFBankDetails(EMPTY_BANK_DETAILS);
       setFName('');
       setFEmail('');
       setFPhone('');
@@ -616,8 +749,10 @@ export const StaffView: React.FC<{
       setFPhotoUrl(null);
       setFPhotoError(null);
       setAddModalOpen(false);
-      setEmailDispatch(dispatch);
-      setCopied(false);
+      if (dispatch) {
+        setEmailDispatch(dispatch);
+        setCopied(false);
+      }
     } catch (err) {
       setAddError(err instanceof Error ? err.message : 'Unable to add staff member.');
     } finally {
@@ -631,6 +766,8 @@ export const StaffView: React.FC<{
     setEpEmail(stf.email || '');
     setEpPhone(stf.phone);
     setEpDesignation(stf.designation || '');
+    setEpStaffType(stf.staffType === 'non_teaching' ? 'non_teaching' : 'teaching');
+    setEpBankDetails(stf.bankDetails || EMPTY_BANK_DETAILS);
     setEpPhotoUrl(stf.photoUrl || null);
     setEpPhotoError(null);
     setProfileError(null);
@@ -641,8 +778,13 @@ export const StaffView: React.FC<{
     e.preventDefault();
     if (!editTargetStaff || savingProfile) return;
     setProfileError(null);
-    if (!epName.trim() || !epEmail.trim() || !epPhone.trim()) {
-      setProfileError('Name, email ID, and mobile number are required.');
+    const requiresEmail = editTargetStaff.hasAppAccess !== false;
+    if (!epName.trim() || !epPhone.trim() || (requiresEmail && !epEmail.trim())) {
+      setProfileError(
+        requiresEmail
+          ? 'Name, email ID, and mobile number are required.'
+          : 'Name and mobile number are required.',
+      );
       return;
     }
     setSavingProfile(true);
@@ -652,7 +794,9 @@ export const StaffView: React.FC<{
         email: epEmail.trim(),
         phone: epPhone.trim(),
         designation: epDesignation.trim() || undefined,
+        staffType: epStaffType,
         photoUrl: epPhotoUrl,
+        bankDetails: epBankDetails,
       });
       setEditProfileModalOpen(false);
       setEditTargetStaff(null);
@@ -660,6 +804,39 @@ export const StaffView: React.FC<{
       setProfileError(err instanceof Error ? err.message : 'Unable to update staff profile.');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const openAccessModal = (stf: StaffMember) => {
+    setAccessModalTarget(stf);
+    setAccessEnabled(stf.hasAppAccess !== false);
+    setAccessEmail(stf.email || '');
+    setAccessError(null);
+  };
+
+  const handleSaveAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessModalTarget || savingAccess) return;
+    setAccessError(null);
+    if (accessEnabled && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accessEmail.trim())) {
+      setAccessError('Enter a valid email address to enable app access.');
+      return;
+    }
+    setSavingAccess(true);
+    try {
+      const res = await updateStaffAccess(accessModalTarget.id, {
+        hasAppAccess: accessEnabled,
+        email: accessEmail.trim(),
+      });
+      setAccessModalTarget(null);
+      if (res.emailDispatch) {
+        setEmailDispatch(res.emailDispatch);
+        setCopied(false);
+      }
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : 'Unable to update app access.');
+    } finally {
+      setSavingAccess(false);
     }
   };
 
@@ -1097,11 +1274,14 @@ export const StaffView: React.FC<{
               </div>
 
               <div>
-                <FieldLabel label="Email ID (App Login)" required />
+                <FieldLabel
+                  label={editTargetStaff?.hasAppAccess !== false ? 'Email ID (App Login)' : 'Email ID (Optional)'}
+                  required={editTargetStaff?.hasAppAccess !== false}
+                />
                 <input
                   type="email"
                   data-no-autocase="true"
-                  required
+                  required={editTargetStaff?.hasAppAccess !== false}
                   value={epEmail}
                   onChange={(e) => setEpEmail(e.target.value)}
                   placeholder="name@sanskarpreschool.in"
@@ -1109,19 +1289,39 @@ export const StaffView: React.FC<{
                 />
               </div>
 
-              <div>
-                <FieldLabel label="Mobile Number" required />
-                <input
-                  required
-                  value={epPhone}
-                  onChange={(e) => setEpPhone(e.target.value)}
-                  placeholder="+91 98220 41288"
-                  className={inputClassName}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel label="Mobile Number" required />
+                  <input
+                    required
+                    value={epPhone}
+                    onChange={(e) => setEpPhone(e.target.value)}
+                    placeholder="+91 98220 41288"
+                    className={inputClassName}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Staff Category" />
+                  <PastelSelect
+                    ariaLabel="Staff Category"
+                    value={epStaffType}
+                    onChange={(v) => setEpStaffType(v as StaffType)}
+                    options={[
+                      { value: 'teaching', label: 'Teaching / Admin Staff' },
+                      { value: 'non_teaching', label: 'Non-Teaching / Support Staff' },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
           </div>
         </div>
+
+        <BankDetailsFields
+          value={epBankDetails}
+          onChange={setEpBankDetails}
+          subtitle="Saved for monthly bank bulk salary transfers"
+        />
 
         <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EFEBF5]">
           <button
@@ -1138,6 +1338,86 @@ export const StaffView: React.FC<{
           <button type="submit" disabled={savingProfile} className={primaryButtonClassName}>
             <Save className="w-4 h-4" />
             <span>{savingProfile ? 'Saving...' : 'Save Profile'}</span>
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+
+  const appAccessModal = (
+    <Modal
+      open={Boolean(accessModalTarget)}
+      onClose={() => setAccessModalTarget(null)}
+      title="Edit App Access"
+      subtitle={
+        accessModalTarget
+          ? `${accessModalTarget.name} (${accessModalTarget.employeeCode}) · ${accessModalTarget.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}`
+          : undefined
+      }
+      maxWidth="max-w-md"
+    >
+      <form onSubmit={handleSaveAccess} className="space-y-4">
+        {accessError && (
+          <div className="rounded-xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-semibold text-[#BE123C]">
+            {accessError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setAccessEnabled(true)}
+            className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              accessEnabled
+                ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#047857]'
+                : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>App Access ON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAccessEnabled(false)}
+            className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              !accessEnabled
+                ? 'bg-[#FFF1F3] border-[#FDA4AF] text-[#BE123C]'
+                : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600'
+            }`}
+          >
+            <ShieldOff className="w-4 h-4" />
+            <span>No App Access</span>
+          </button>
+        </div>
+
+        {accessEnabled && (
+          <div>
+            <FieldLabel label="Login Email ID" required />
+            <input
+              type="email"
+              data-no-autocase="true"
+              required
+              value={accessEmail}
+              onChange={(e) => setAccessEmail(e.target.value)}
+              placeholder="staff@sanskarpreschool.in"
+              className={inputClassName}
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Login credentials will be created/kept ready for this email address.
+            </p>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setAccessModalTarget(null)}
+            className={secondaryButtonClassName}
+          >
+            Cancel
+          </button>
+          <button type="submit" disabled={savingAccess} className={primaryButtonClassName}>
+            <span>{savingAccess ? 'Saving...' : 'Save Access'}</span>
           </button>
         </div>
       </form>
@@ -1361,7 +1641,7 @@ export const StaffView: React.FC<{
               </div>
 
               <div>
-                <FieldLabel label="Mark Today's Status" />
+                <FieldLabel label={isOwner ? "Today's Status" : "Mark Today's Status"} />
                 <div className="grid grid-cols-2 gap-2">
                   {STAFF_STATUSES.map((st) => {
                     const active = activeStaff.todayStatus === st;
@@ -1369,11 +1649,16 @@ export const StaffView: React.FC<{
                       <button
                         key={st}
                         type="button"
-                        onClick={() => updateStaffAttendance(activeStaff.id, st)}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-medium transition-all cursor-pointer ${
+                        disabled={isOwner}
+                        onClick={() => {
+                          if (!isOwner) updateStaffAttendance(activeStaff.id, st);
+                        }}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-2xl border text-xs font-medium transition-all ${
+                          isOwner ? 'cursor-default' : 'cursor-pointer'
+                        } ${
                           active
                             ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#047857] shadow-2xs'
-                            : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600 hover:bg-white'
+                            : 'bg-[#FAF9FC] border-[#E5E0EE] text-slate-600'
                         }`}
                       >
                         {st}
@@ -1567,17 +1852,76 @@ export const StaffView: React.FC<{
               </div>
 
               <div className="space-y-3 text-xs">
-                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5 space-y-1">
+                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-slate-400">Login Email / Username</span>
+                    <span className="text-[11px] font-medium text-slate-400">App Access Status</span>
                     <StatusLabel
-                      label={activeStaff.credentialsSentAt ? 'Invite Sent' : 'Not Sent'}
-                      tone={activeStaff.credentialsSentAt ? 'emerald' : 'peach'}
+                      label={activeStaff.hasAppAccess !== false ? 'Enabled' : 'Disabled'}
+                      tone={activeStaff.hasAppAccess !== false ? 'emerald' : 'rose'}
                     />
                   </div>
-                  <p className="font-medium text-slate-800 break-all pt-0.5">
-                    {activeStaff.loginUsername || activeStaff.email || 'Not set'}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-400">Staff Category</span>
+                    <StatusLabel
+                      label={activeStaff.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}
+                      tone={activeStaff.staffType === 'non_teaching' ? 'peach' : 'lavender'}
+                    />
+                  </div>
+                  <div className="pt-1 border-t border-[#EFEBF5]">
+                    <span className="text-[11px] font-medium text-slate-400 block">
+                      Login Email / Username
+                    </span>
+                    <p className="font-medium text-slate-800 break-all pt-0.5">
+                      {activeStaff.loginUsername || activeStaff.email || 'Not set'}
+                    </p>
+                  </div>
+                </div>
+
+                {isOwner && (
+                  <div className="rounded-2xl bg-[#F5F3FF] border border-[#DDD6FE] p-3.5">
+                    <span className="text-[11px] font-medium text-[#6D28D9] block">
+                      Monthly Salary (Managed by Owner)
+                    </span>
+                    <p className="text-base font-bold text-[#5B21B6] tabular-nums mt-0.5">
+                      {formatINR(activeStaff.monthlySalary || 0)}
+                    </p>
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-[#ECFDF5]/60 border border-[#A7F3D0] p-3.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#065F46] inline-flex items-center gap-1">
+                      <Landmark className="w-3.5 h-3.5" />
+                      <span>Bank Details</span>
+                    </span>
+                    <StatusLabel
+                      label={
+                        activeStaff.bankDetails?.accountNumber && activeStaff.bankDetails?.ifscCode
+                          ? 'Saved'
+                          : 'Missing'
+                      }
+                      tone={
+                        activeStaff.bankDetails?.accountNumber && activeStaff.bankDetails?.ifscCode
+                          ? 'emerald'
+                          : 'rose'
+                      }
+                    />
+                  </div>
+                  {activeStaff.bankDetails?.accountNumber ? (
+                    <>
+                      <p className="font-semibold text-slate-800">
+                        {activeStaff.bankDetails.bankName}
+                      </p>
+                      <p className="text-slate-600 tabular-nums">
+                        A/C: {activeStaff.bankDetails.accountNumber} · {activeStaff.bankDetails.ifscCode}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {activeStaff.bankDetails.accountHolderName}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">No bank details added yet.</p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1586,7 +1930,9 @@ export const StaffView: React.FC<{
                     <span className="font-medium text-slate-800 mt-1 block">
                       {activeStaff.credentialsSentAt
                         ? formatTimestamp12(activeStaff.credentialsSentAt)
-                        : 'Pending dispatch'}
+                        : activeStaff.hasAppAccess !== false
+                          ? 'Pending dispatch'
+                          : 'No app access'}
                     </span>
                   </div>
                   <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3.5">
@@ -1599,24 +1945,41 @@ export const StaffView: React.FC<{
               </div>
             </div>
 
-            {canManageStaff && (
-              <button
-                type="button"
-                disabled={resendingId === activeStaff.id}
-                onClick={() => handleResendCredentials(activeStaff.id)}
-                className={`${secondaryButtonClassName} w-full`}
-              >
-                <MailCheck className="w-4 h-4 text-[#6D28D9]" />
-                <span>
-                  {resendingId === activeStaff.id ? 'Preparing...' : 'View / Resend Login Invite'}
-                </span>
-              </button>
-            )}
+            <div className="space-y-2">
+              {canEditAppAccess && (
+                <button
+                  type="button"
+                  onClick={() => openAccessModal(activeStaff)}
+                  className={`${secondaryButtonClassName} w-full`}
+                >
+                  {activeStaff.hasAppAccess !== false ? (
+                    <ShieldCheck className="w-4 h-4 text-[#047857]" />
+                  ) : (
+                    <ShieldOff className="w-4 h-4 text-[#BE123C]" />
+                  )}
+                  <span>Edit App Access</span>
+                </button>
+              )}
+              {canManageStaff && activeStaff.hasAppAccess !== false && activeStaff.email && (
+                <button
+                  type="button"
+                  disabled={resendingId === activeStaff.id}
+                  onClick={() => handleResendCredentials(activeStaff.id)}
+                  className={`${secondaryButtonClassName} w-full`}
+                >
+                  <MailCheck className="w-4 h-4 text-[#6D28D9]" />
+                  <span>
+                    {resendingId === activeStaff.id ? 'Preparing...' : 'View / Resend Login Invite'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         {emailModal}
         {editProfileModal}
+        {appAccessModal}
         {designationDatalist}
       </div>
     );
@@ -1676,6 +2039,19 @@ export const StaffView: React.FC<{
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search staff by name, employee code, email, or role..."
             className={`${inputClassName} pl-10`}
+          />
+        </div>
+        <div className="w-full md:w-44 shrink-0">
+          <PastelSelect
+            ariaLabel="Filter by staff type"
+            value={typeFilter}
+            onChange={(v) => setTypeFilter(v as 'ALL' | StaffType)}
+            tone="sky"
+            options={[
+              { value: 'ALL', label: 'All Staff' },
+              { value: 'teaching', label: 'Teaching' },
+              { value: 'non_teaching', label: 'Non-Teaching' },
+            ]}
           />
         </div>
         {role !== 'branch_head' && (
@@ -1822,6 +2198,14 @@ export const StaffView: React.FC<{
                       <td className="py-4 px-5">
                         <div className="flex items-center gap-2 flex-wrap">
                           <StatusLabel
+                            label={stf.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}
+                            tone={stf.staffType === 'non_teaching' ? 'peach' : 'lavender'}
+                          />
+                          <StatusLabel
+                            label={stf.hasAppAccess !== false ? 'App ON' : 'No App'}
+                            tone={stf.hasAppAccess !== false ? 'emerald' : 'rose'}
+                          />
+                          <StatusLabel
                             label={stf.todayStatus}
                             tone={getToneForStatus(stf.todayStatus)}
                           />
@@ -1836,6 +2220,17 @@ export const StaffView: React.FC<{
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center justify-end gap-2">
+                          {canEditAppAccess && (
+                            <button
+                              type="button"
+                              onClick={() => openAccessModal(stf)}
+                              title="Edit App Access"
+                              className="min-h-[36px] inline-flex items-center gap-1 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-[#D1FAE5] transition-colors"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Access</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openStaffDetail(stf.id)}
@@ -1965,6 +2360,19 @@ export const StaffView: React.FC<{
 
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusLabel
+                        label={stf.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}
+                        tone={stf.staffType === 'non_teaching' ? 'peach' : 'lavender'}
+                      />
+                      <StatusLabel
+                        label={stf.hasAppAccess !== false ? 'App ON' : 'No App'}
+                        tone={stf.hasAppAccess !== false ? 'emerald' : 'rose'}
+                      />
+                      {stf.bankDetails?.accountNumber && (
+                        <StatusLabel label="Bank Saved" tone="sky" />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       <span className="text-xs font-semibold text-slate-800">{roleSummary}</span>
                       {roleList.length > 1 && (
                         <StatusLabel label="Multi-Role" tone="rose" />
@@ -2065,6 +2473,61 @@ export const StaffView: React.FC<{
             </div>
           )}
 
+          {/* Staff Type & App Access Switch */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-3 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFStaffType('teaching');
+                  setFHasAppAccess(true);
+                  if (fRoles.length === 0) setFRoles(['class_teacher']);
+                }}
+                className={`flex-1 min-h-[38px] rounded-xl text-xs font-semibold transition-all ${
+                  fStaffType === 'teaching'
+                    ? 'bg-white border border-[#C4B5FD] text-[#5B21B6] shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Teaching / Admin Staff
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFStaffType('non_teaching');
+                  setFHasAppAccess(false);
+                }}
+                className={`flex-1 min-h-[38px] rounded-xl text-xs font-semibold transition-all ${
+                  fStaffType === 'non_teaching'
+                    ? 'bg-white border border-[#FED3B8] text-[#9A3412] shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Non-Teaching Staff
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-800">App Login Access</p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {fHasAppAccess ? 'Gets app login credentials' : 'No app access (offline staff)'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFHasAppAccess((prev) => !prev)}
+                className={`min-h-[34px] px-3 rounded-xl border text-xs font-semibold transition-all ${
+                  fHasAppAccess
+                    ? 'bg-[#ECFDF5] border-[#6EE7B7] text-[#047857]'
+                    : 'bg-[#FFF1F3] border-[#FDA4AF] text-[#BE123C]'
+                }`}
+              >
+                {fHasAppAccess ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
           {/* Top Identity & Contact Card */}
           <div className="rounded-2xl border border-[#EAE6F0] bg-gradient-to-br from-[#FCFBFD] via-white to-[#F8F5FF] p-4 sm:p-5">
             <div className="grid grid-cols-1 md:grid-cols-[152px_1fr] gap-5 items-center">
@@ -2139,13 +2602,16 @@ export const StaffView: React.FC<{
                 </div>
 
                 <div>
-                  <FieldLabel label="Email ID (Login & App Link)" required />
+                  <FieldLabel
+                    label={fHasAppAccess ? 'Email ID (Login & App Link)' : 'Email ID (Optional)'}
+                    required={fHasAppAccess}
+                  />
                   <div className="relative">
                     <Mail className="w-3.5 h-3.5 text-[#1D4ED8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="email"
                       data-no-autocase="true"
-                      required
+                      required={fHasAppAccess}
                       value={fEmail}
                       onChange={(e) => setFEmail(e.target.value)}
                       placeholder="name@sanskarpreschool.in"
@@ -2153,7 +2619,9 @@ export const StaffView: React.FC<{
                     />
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    App access invite and login credentials will be prepared for this email address.
+                    {fHasAppAccess
+                      ? 'App access invite and login credentials will be prepared for this email address.'
+                      : 'Optional for non-teaching staff without app access. Admin or Super Admin can enable app access anytime.'}
                   </p>
                 </div>
               </div>
@@ -2162,38 +2630,51 @@ export const StaffView: React.FC<{
 
           {designationDatalist}
 
-          {/* Roles & Class Assignment Section */}
-          <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-4 sm:p-5 space-y-3.5">
-            <div>
-              <FieldLabel label="Assign Role(s)" required />
-              <RoleAssignmentPicker
-                selectedRoles={fRoles}
-                onToggleRole={(r) => {
-                  const next = toggleRoleInList(fRoles, r);
-                  setFRoles(next);
-                  syncClassFieldsForRoles(next, fClass, setFClass, setFDivision);
-                }}
-                tone="emerald"
-              />
+          {/* Roles & Class Assignment Section (Teaching / Admin Staff) */}
+          {fStaffType === 'teaching' && (
+            <div className="rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-4 sm:p-5 space-y-3.5">
+              <div>
+                <FieldLabel label="Assign Role(s)" required />
+                <RoleAssignmentPicker
+                  selectedRoles={fRoles}
+                  onToggleRole={(r) => {
+                    const next = toggleRoleInList(fRoles, r);
+                    setFRoles(next);
+                    syncClassFieldsForRoles(next, fClass, setFClass, setFDivision);
+                  }}
+                  tone="emerald"
+                />
+              </div>
+
+              {renderClassPlacementFields({
+                rolesList: fRoles,
+                branchId: fBranchId,
+                classValue: fClass,
+                divisionValue: fDivision,
+                onChangeClass: setFClass,
+                onChangeDivision: setFDivision,
+                className: 'grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-[#EFEBF5]',
+              })}
+
+              {renderSubjectAssignmentFields({
+                branchId: fBranchId,
+                selectedSubjects: fSubjects,
+                onChangeSubjects: setFSubjects,
+                tone: 'emerald',
+              })}
             </div>
+          )}
 
-            {renderClassPlacementFields({
-              rolesList: fRoles,
-              branchId: fBranchId,
-              classValue: fClass,
-              divisionValue: fDivision,
-              onChangeClass: setFClass,
-              onChangeDivision: setFDivision,
-              className: 'grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-[#EFEBF5]',
-            })}
-
-            {renderSubjectAssignmentFields({
-              branchId: fBranchId,
-              selectedSubjects: fSubjects,
-              onChangeSubjects: setFSubjects,
-              tone: 'emerald',
-            })}
-          </div>
+          {/* Bank Details (For Salary — especially important for Non-Teaching staff) */}
+          <BankDetailsFields
+            value={fBankDetails}
+            onChange={setFBankDetails}
+            subtitle={
+              fStaffType === 'non_teaching'
+                ? 'Add bank details here since non-teaching staff do not have app access'
+                : 'Optional — teaching staff can also add or edit this in their Profile section'
+            }
+          />
 
           <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EFEBF5]">
             <button
@@ -2209,7 +2690,13 @@ export const StaffView: React.FC<{
               className={primaryButtonClassName}
             >
               <UserCog className="w-4 h-4" />
-              <span>{submitting ? 'Saving...' : 'Save Staff & Prepare Invite'}</span>
+              <span>
+                {submitting
+                  ? 'Saving...'
+                  : fHasAppAccess
+                    ? 'Save Staff & Prepare Invite'
+                    : 'Save Staff Member'}
+              </span>
             </button>
           </div>
         </form>
@@ -2431,6 +2918,7 @@ export const StaffView: React.FC<{
         </div>
       </Modal>
       {editProfileModal}
+      {appAccessModal}
     </div>
   );
 };

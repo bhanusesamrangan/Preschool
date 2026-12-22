@@ -65,7 +65,7 @@ attendanceRouter.post(
 
 attendanceRouter.get(
   '/staff/today',
-  requireRoles('super_admin', 'admin', 'branch_head'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
@@ -77,8 +77,29 @@ attendanceRouter.get(
 );
 
 attendanceRouter.get(
+  '/staff/history',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const staffId = typeof req.query.staffId === 'string' ? req.query.staffId.trim() : undefined;
+      const branchId = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : undefined;
+      const from = typeof req.query.from === 'string' ? req.query.from.trim() : undefined;
+      const to = typeof req.query.to === 'string' ? req.query.to.trim() : undefined;
+      res.json(
+        await attendanceService.listStaffAttendanceHistory(
+          {staffId, branchId, from, to},
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+attendanceRouter.get(
   '/staff/regularizations',
-  requireRoles('super_admin', 'admin'),
+  requireRoles('super_admin', 'owner', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const requests = await attendanceService.listStaffRegularizations(req.actor);

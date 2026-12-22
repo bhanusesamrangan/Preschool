@@ -8,7 +8,10 @@ import {branchesRepository} from './modules/branches/branches.service.js';
 import {branchesRouter} from './modules/branches/branches.routes.js';
 import {sessionsRepository} from './modules/sessions/sessions.service.js';
 import {sessionsRouter} from './modules/sessions/sessions.routes.js';
-import {admissionsService} from './modules/admissions/admissions.service.js';
+import {
+  admissionsService,
+  publicCreateEnquirySchema,
+} from './modules/admissions/admissions.service.js';
 import {admissionsRouter} from './modules/admissions/admissions.routes.js';
 import {studentsRepository} from './modules/students/students.service.js';
 import {studentDocumentsService} from './modules/students/studentDocuments.service.js';
@@ -44,6 +47,38 @@ export function createApp() {
   app.use(cors());
   app.use(express.json({limit: '10mb'}));
   app.use(actorContext);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.actor.role !== 'owner') {
+      return next();
+    }
+    const method = req.method.toUpperCase();
+    if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+      return next();
+    }
+    const p = (req.path || '').replace(/\/+$/, '');
+    const allowedOwnerWrite =
+      (method === 'POST' && p === '/api/operations/expenses') ||
+      ((method === 'PATCH' || method === 'DELETE') &&
+        /^\/api\/operations\/expenses\/[^/]+$/.test(p)) ||
+      (method === 'PATCH' && /^\/api\/operations\/staff\/[^/]+\/salary$/.test(p)) ||
+      (method === 'POST' && p === '/api/operations/salary-sheets') ||
+      ((method === 'PATCH' || method === 'DELETE') &&
+        /^\/api\/operations\/salary-sheets\/[^/]+$/.test(p)) ||
+      (method === 'POST' && /^\/api\/operations\/salary-sheets\/[^/]+\/mark-done$/.test(p)) ||
+      (method === 'PATCH' && /^\/api\/operations\/leaves\/[^/]+\/decision$/.test(p)) ||
+      (method === 'PATCH' && /^\/api\/operations\/staff\/[^/]+\/leave$/.test(p)) ||
+      (method === 'POST' && p === '/api/storage/upload') ||
+      (method === 'PATCH' && p === '/api/auth/profile') ||
+      (method === 'POST' && p === '/api/auth/verify-login');
+
+    if (!allowedOwnerWrite) {
+      res.status(403).json({
+        error: 'Owner role has view-only monitoring access outside Expense & Salary Management.',
+      });
+      return;
+    }
+    next();
+  });
   app.use(async (req: Request, _res: Response, next: NextFunction) => {
     try {
       const p = req.path || '';
@@ -103,15 +138,77 @@ export function createApp() {
     },
   );
 
+  // Public enquiry form config & parent QR submission (no staff session required)
+  const enquiryRateBuckets = new Map<string, {count: number; resetAt: number}>();
+  const ENQUIRY_RATE_LIMIT = 20;
+  const ENQUIRY_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+  app.get(
+    '/api/public/enquiry-form',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const branchId =
+          typeof req.query.branch === 'string' ? req.query.branch.trim() : undefined;
+        res.json(await admissionsService.getPublicEnquiryFormConfig(branchId));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/public/enquiries',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const now = Date.now();
+        if (enquiryRateBuckets.size > 500) {
+          for (const [key, entry] of enquiryRateBuckets.entries()) {
+            if (entry.resetAt <= now) enquiryRateBuckets.delete(key);
+          }
+        }
+        const ip = req.ip || req.socket.remoteAddress || 'unknown';
+        const bucket = enquiryRateBuckets.get(ip);
+        if (!bucket || bucket.resetAt <= now) {
+          enquiryRateBuckets.set(ip, {count: 1, resetAt: now + ENQUIRY_RATE_WINDOW_MS});
+        } else if (bucket.count >= ENQUIRY_RATE_LIMIT) {
+          res.status(429).json({
+            error: 'Too many enquiries submitted from this device. Please try again shortly.',
+          });
+          return;
+        } else {
+          bucket.count += 1;
+        }
+
+        const parsed = publicCreateEnquirySchema.parse(req.body);
+        res.status(201).json(await admissionsService.createPublicEnquiry(parsed));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // Role-scoped bootstrap payload
   app.get('/api/bootstrap', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const role = req.actor.role;
-      const canSeeCRM = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
-      const canSeeOps = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
+      const canSeeCRM =
+        role === 'super_admin' ||
+        role === 'owner' ||
+        isAdminEquivalentRole(role) ||
+        role === 'branch_head';
+      const canSeeOps =
+        role === 'super_admin' ||
+        role === 'owner' ||
+        isAdminEquivalentRole(role) ||
+        role === 'branch_head';
       const canSeeDaycare = canSeeOps || role === 'parent';
-      const canSeeAudit = role === 'super_admin' || isAdminEquivalentRole(role) || role === 'branch_head';
-      const canSeeStaffRegularizations = role === 'super_admin' || isAdminEquivalentRole(role);
+      const canSeeAudit =
+        role === 'super_admin' ||
+        role === 'owner' ||
+        isAdminEquivalentRole(role) ||
+        role === 'branch_head';
+      const canSeeStaffRegularizations =
+        role === 'super_admin' || role === 'owner' || isAdminEquivalentRole(role);
       const branchScope = role === 'branch_head' ? req.actor.assignedBranchId : undefined;
 
       const [
@@ -159,7 +256,7 @@ export function createApp() {
         diaryService.listCirculars(req.actor),
         timetableService.list(req.actor),
         canSeeOps ? operationsService.listStaff(req.actor) : Promise.resolve([]),
-        canSeeOps ? operationsService.listExpenses(req.actor) : Promise.resolve([]),
+        role === 'owner' ? operationsService.listExpenses(req.actor) : Promise.resolve([]),
         canSeeOps ? operationsService.listInventory(req.actor) : Promise.resolve([]),
         canSeeAudit ? auditRepository.list(branchScope) : Promise.resolve([]),
         canSeeDaycare ? daycareService.listChildren(req.actor) : Promise.resolve([]),

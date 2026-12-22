@@ -109,6 +109,33 @@ export async function apiPublicGet<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export async function apiPublicPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as {error?: string; details?: string[]};
+      if (errBody.error) {
+        message = errBody.details?.length
+          ? `${errBody.error}: ${errBody.details.join(', ')}`
+          : errBody.error;
+      }
+    } catch {
+      // Ignore parse failure
+    }
+    throw new Error(message);
+  }
+
+  return res.json() as Promise<T>;
+}
+
 export async function apiDownloadBlob(path: string, filename: string): Promise<void> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'GET',
@@ -135,7 +162,7 @@ export async function apiDownloadBlob(path: string, filename: string): Promise<v
 
 export async function uploadStorageFile(input: {
   category: 'images' | 'documents';
-  folder?: 'staff' | 'students' | 'diary' | 'profiles' | 'fees' | 'general';
+  folder?: 'staff' | 'students' | 'diary' | 'profiles' | 'fees' | 'expenses' | 'general';
   fileName?: string;
   dataUrl: string;
 }): Promise<{

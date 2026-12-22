@@ -9,12 +9,11 @@ import {
   ReceiptIndianRupee,
   ShieldCheck,
   UserCheck,
-  Wallet,
   XCircle,
 } from 'lucide-react';
 import {isSuperOrAdminRole, ROLE_LABELS, StaffAttendanceRegularizationRequest, UserRole} from '../../../shared/types/erp';
 import { useERP } from '../../../shared/context/ERPContext';
-import { Expense, FeeTransaction, NavSection, StaffMember } from '../../../shared/types/erp';
+import { FeeTransaction, NavSection, StaffMember } from '../../../shared/types/erp';
 import { formatINR, formatShortDate, formatTime12 } from '../../../shared/utils/formatters';
 import {
   FieldLabel,
@@ -28,7 +27,6 @@ import {
 } from '../../../shared/components/SharedUI';
 
 type SelectedRequest =
-  | { kind: 'expense'; item: Expense }
   | { kind: 'cancellation'; item: FeeTransaction }
   | { kind: 'leave'; item: StaffMember }
   | { kind: 'regularization'; item: StaffAttendanceRegularizationRequest };
@@ -41,14 +39,12 @@ export const NotificationsView: React.FC<{
     selectedBranchId,
     branchHeadBranchId,
     parentStudentId,
-    expenses,
     transactions,
     students,
     staff,
     circulars,
     staffRegularizations,
     getBranchName,
-    decideExpenseApproval,
     requestOrApproveReceiptCancel,
     rejectReceiptCancel,
     updateStaffLeave,
@@ -63,18 +59,6 @@ export const NotificationsView: React.FC<{
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
   const isAdminTier = isSuperOrAdminRole(role);
   const canSeeRequests = isAdminTier || role === 'branch_head';
-
-  const pendingExpenses = useMemo(
-    () =>
-      canSeeRequests
-        ? expenses.filter(
-            (e) =>
-              e.approvalStatus === 'Pending Super Admin Approval' &&
-              (effectiveBranch === 'ALL' || e.branchId === effectiveBranch),
-          )
-        : [],
-    [canSeeRequests, expenses, effectiveBranch],
-  );
 
   const pendingCancellations = useMemo(
     () =>
@@ -132,7 +116,7 @@ export const NotificationsView: React.FC<{
     [circulars, effectiveBranch],
   );
 
-  const approvalsCount = pendingExpenses.length + pendingCancellations.length;
+  const approvalsCount = pendingCancellations.length;
 
   const openRequestModal = (req: SelectedRequest) => {
     setSelectedReq(req);
@@ -158,9 +142,7 @@ export const NotificationsView: React.FC<{
     if (!selectedReq || submitting) return;
     setSubmitting(true);
     try {
-      if (selectedReq.kind === 'expense') {
-        await decideExpenseApproval(selectedReq.item.id, 'Approved');
-      } else if (selectedReq.kind === 'cancellation') {
+      if (selectedReq.kind === 'cancellation') {
         await requestOrApproveReceiptCancel(selectedReq.item.id);
       } else if (selectedReq.kind === 'regularization') {
         await decideStaffRegularization(selectedReq.item.id, 'Approved');
@@ -181,9 +163,7 @@ export const NotificationsView: React.FC<{
     if (!selectedReq || submitting || !reason) return;
     setSubmitting(true);
     try {
-      if (selectedReq.kind === 'expense') {
-        await decideExpenseApproval(selectedReq.item.id, 'Rejected', reason);
-      } else if (selectedReq.kind === 'cancellation') {
+      if (selectedReq.kind === 'cancellation') {
         await rejectReceiptCancel(selectedReq.item.id, reason);
       } else if (selectedReq.kind === 'regularization') {
         await decideStaffRegularization(selectedReq.item.id, 'Rejected', reason);
@@ -199,15 +179,13 @@ export const NotificationsView: React.FC<{
   };
 
   const modalTitle =
-    selectedReq?.kind === 'expense'
-      ? 'Expense Approval Details'
-      : selectedReq?.kind === 'cancellation'
-        ? 'Receipt Cancellation Details'
-        : selectedReq?.kind === 'leave'
-          ? 'Staff Leave Request Details'
-          : selectedReq?.kind === 'regularization'
-            ? 'Attendance Regularisation Request'
-            : 'Request Details';
+    selectedReq?.kind === 'cancellation'
+      ? 'Receipt Cancellation Details'
+      : selectedReq?.kind === 'leave'
+        ? 'Staff Leave Request Details'
+        : selectedReq?.kind === 'regularization'
+          ? 'Attendance Regularisation Request'
+          : 'Request Details';
 
   return (
     <div className="space-y-5">
@@ -228,15 +206,7 @@ export const NotificationsView: React.FC<{
       />
 
       {canSeeRequests && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <KpiCard
-            tone="amber"
-            icon={Wallet}
-            label="Expense Requests"
-            value={pendingExpenses.length}
-            subtitle="Expenses over ₹10,000"
-            compact
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <KpiCard
             tone="rose"
             icon={ReceiptIndianRupee}
@@ -278,7 +248,7 @@ export const NotificationsView: React.FC<{
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900">Approvals</h2>
                   <p className="text-xs text-slate-500 truncate">
-                    Expenses &amp; receipt cancellations
+                    Fee receipt cancellations
                   </p>
                 </div>
               </div>
@@ -299,34 +269,6 @@ export const NotificationsView: React.FC<{
               <>
                 {/* Desktop Compact Clickable List (No description initially) */}
                 <div className="hidden md:block divide-y divide-[#F2EEF7]">
-                  {pendingExpenses.map((exp) => (
-                    <button
-                      key={exp.id}
-                      type="button"
-                      onClick={() => openRequestModal({ kind: 'expense', item: exp })}
-                      className="w-full px-5 py-3.5 text-left hover:bg-[#FAF8FF] transition-colors flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <StatusLabel label="Expense" tone="amber" />
-                          <p className="text-sm font-bold text-slate-900 truncate">
-                            {exp.category}
-                          </p>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {getBranchName(exp.branchId)} · {formatShortDate(exp.date)} · By{' '}
-                          {exp.loggedBy}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="text-sm font-bold tabular-nums text-slate-900">
-                          {formatINR(exp.amount)}
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      </div>
-                    </button>
-                  ))}
-
                   {pendingCancellations.map((tx) => {
                     const stu = students.find((s) => s.id === tx.studentId);
                     return (
@@ -360,33 +302,6 @@ export const NotificationsView: React.FC<{
 
                 {/* Mobile Compact Cards (No description initially) */}
                 <div className="md:hidden p-3 space-y-2.5 bg-[#FAF8FF]/70">
-                  {pendingExpenses.map((exp) => (
-                    <button
-                      key={exp.id}
-                      type="button"
-                      onClick={() => openRequestModal({ kind: 'expense', item: exp })}
-                      className="w-full text-left rounded-2xl bg-white border border-[#EAE6F0] border-t-[3px] border-t-[#FCD34D] shadow-sm p-3.5 flex items-center justify-between gap-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <StatusLabel label="Expense" tone="amber" />
-                          <span className="text-sm font-bold text-slate-900 truncate">
-                            {exp.category}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-1 truncate">
-                          {getBranchName(exp.branchId)} · {formatShortDate(exp.date)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-sm font-bold tabular-nums text-slate-900">
-                          {formatINR(exp.amount)}
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      </div>
-                    </button>
-                  ))}
-
                   {pendingCancellations.map((tx) => {
                     const stu = students.find((s) => s.id === tx.studentId);
                     return (
@@ -660,53 +575,6 @@ export const NotificationsView: React.FC<{
       >
         {selectedReq && (
           <div className="space-y-4">
-            {selectedReq.kind === 'expense' && (
-              <div className="space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <StatusLabel label="Expense Approval" tone="amber" />
-                  <span className="text-lg font-bold tabular-nums text-slate-900">
-                    {formatINR(selectedReq.item.amount)}
-                  </span>
-                </div>
-                <div className="rounded-2xl bg-[#FAF8FF] border border-[#EAE6F0] p-3.5 space-y-2">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <span className="text-slate-500 block">Category</span>
-                      <strong className="text-slate-900">{selectedReq.item.category}</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Branch</span>
-                      <strong className="text-slate-900">
-                        {getBranchName(selectedReq.item.branchId)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Date</span>
-                      <strong className="text-slate-900">
-                        {formatShortDate(selectedReq.item.date)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Payment Mode</span>
-                      <strong className="text-slate-900">{selectedReq.item.paymentMode}</strong>
-                    </div>
-                    <div className="col-span-2">
-                      <span className="text-slate-500 block">Submitted By</span>
-                      <strong className="text-slate-900">{selectedReq.item.loggedBy}</strong>
-                    </div>
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5">
-                  <span className="text-[11px] font-bold text-[#B45309] block mb-1">
-                    Expense Description
-                  </span>
-                  <p className="text-sm font-medium text-slate-900">
-                    {selectedReq.item.description}
-                  </p>
-                </div>
-              </div>
-            )}
-
             {selectedReq.kind === 'cancellation' && (() => {
               const stu = students.find((s) => s.id === selectedReq.item.studentId);
               return (

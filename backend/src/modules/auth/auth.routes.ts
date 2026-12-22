@@ -19,6 +19,23 @@ async function ensureProfileColumns() {
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS phone VARCHAR(32) NOT NULL DEFAULT '';
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255) NOT NULL DEFAULT '';
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(24) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_branch_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS upi_id VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE demo_users DROP CONSTRAINT IF EXISTS demo_users_role_check;
+    ALTER TABLE demo_users ADD CONSTRAINT demo_users_role_check CHECK (role IN ('super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'));
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(24) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_branch_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS upi_id VARCHAR(120) NOT NULL DEFAULT '';
+    INSERT INTO demo_users (id, display_name, role, branch_id, class_name, division_name, student_id)
+    VALUES ('demo-owner', 'Rajendra Deshmukh', 'owner', 'ALL', NULL, NULL, NULL)
+    ON CONFLICT (id) DO NOTHING;
     UPDATE demo_users
     SET display_name = 'Meera Kulkarni'
     WHERE id = 'demo-branch_head'
@@ -26,6 +43,14 @@ async function ensureProfileColumns() {
   `);
   profileColumnsEnsured = true;
 }
+
+const BANK_ELIGIBLE_ROLES = new Set<UserRole>([
+  'admin',
+  'principal',
+  'vice_principal',
+  'branch_head',
+  'teacher',
+]);
 
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -46,6 +71,8 @@ function defaultEmailForRole(role: UserRole): string {
   switch (role) {
     case 'super_admin':
       return 'radhika.deshmukh@sanskarpreschool.in';
+    case 'owner':
+      return 'owner@sanskarpreschool.in';
     case 'admin':
       return 'suresh.nair@sanskarpreschool.in';
     case 'principal':
@@ -70,21 +97,84 @@ export async function getActorProfile(actor: ActorContext) {
     phone: string;
     password_hash: string;
     photo_url: string;
+    bank_account_holder: string;
+    bank_name: string;
+    bank_account_number: string;
+    bank_ifsc: string;
+    bank_branch_name: string;
+    upi_id: string;
   }>(
-    `SELECT id, display_name, COALESCE(email, '') AS email, COALESCE(phone, '') AS phone, COALESCE(password_hash, '') AS password_hash, COALESCE(photo_url, '') AS photo_url
+    `SELECT id, display_name,
+            COALESCE(email, '') AS email,
+            COALESCE(phone, '') AS phone,
+            COALESCE(password_hash, '') AS password_hash,
+            COALESCE(photo_url, '') AS photo_url,
+            COALESCE(bank_account_holder, '') AS bank_account_holder,
+            COALESCE(bank_name, '') AS bank_name,
+            COALESCE(bank_account_number, '') AS bank_account_number,
+            COALESCE(bank_ifsc, '') AS bank_ifsc,
+            COALESCE(bank_branch_name, '') AS bank_branch_name,
+            COALESCE(upi_id, '') AS upi_id
      FROM demo_users WHERE id = $1`,
     [actor.userId],
   );
   const row = res.rows[0];
+  const email = row?.email || defaultEmailForRole(actor.role);
+  const displayName = row?.display_name || actor.name;
+
+  let bankDetails = {
+    accountHolderName: row?.bank_account_holder || '',
+    bankName: row?.bank_name || '',
+    accountNumber: row?.bank_account_number || '',
+    ifscCode: row?.bank_ifsc || '',
+    bankBranchName: row?.bank_branch_name || '',
+    upiId: row?.upi_id || '',
+  };
+
+  if (BANK_ELIGIBLE_ROLES.has(actor.role)) {
+    const staffRes = await pool.query<{
+      bank_account_holder: string;
+      bank_name: string;
+      bank_account_number: string;
+      bank_ifsc: string;
+      bank_branch_name: string;
+      upi_id: string;
+    }>(
+      `SELECT COALESCE(bank_account_holder, '') AS bank_account_holder,
+              COALESCE(bank_name, '') AS bank_name,
+              COALESCE(bank_account_number, '') AS bank_account_number,
+              COALESCE(bank_ifsc, '') AS bank_ifsc,
+              COALESCE(bank_branch_name, '') AS bank_branch_name,
+              COALESCE(upi_id, '') AS upi_id
+       FROM staff_members
+       WHERE (NULLIF($1, '') IS NOT NULL AND (LOWER(email) = LOWER($1) OR LOWER(login_username) = LOWER($1)))
+          OR LOWER(name) = LOWER($2)
+       LIMIT 1`,
+      [email, displayName],
+    );
+    const stf = staffRes.rows[0];
+    if (stf && (stf.bank_account_number || stf.bank_name || stf.bank_ifsc || stf.bank_account_holder || stf.upi_id)) {
+      bankDetails = {
+        accountHolderName: stf.bank_account_holder || bankDetails.accountHolderName,
+        bankName: stf.bank_name || bankDetails.bankName,
+        accountNumber: stf.bank_account_number || bankDetails.accountNumber,
+        ifscCode: stf.bank_ifsc || bankDetails.ifscCode,
+        bankBranchName: stf.bank_branch_name || bankDetails.bankBranchName,
+        upiId: stf.upi_id || bankDetails.upiId,
+      };
+    }
+  }
+
   return {
     id: row?.id || actor.userId,
-    displayName: row?.display_name || actor.name,
-    email: row?.email || defaultEmailForRole(actor.role),
+    displayName,
+    email,
     phone: row?.phone || '+91 98220 41200',
     photoUrl: row?.photo_url ? row.photo_url : null,
     role: actor.role,
     roleLabel: actor.roleLabel,
     hasCustomPassword: Boolean(row?.password_hash),
+    bankDetails: BANK_ELIGIBLE_ROLES.has(actor.role) ? bankDetails : undefined,
   };
 }
 
@@ -103,6 +193,17 @@ const photoUrlSchema = z
   .nullable()
   .optional();
 
+const bankDetailsSchema = z
+  .object({
+    accountHolderName: z.string().max(120).optional().default(''),
+    bankName: z.string().max(120).optional().default(''),
+    accountNumber: z.string().max(48).optional().default(''),
+    ifscCode: z.string().max(24).optional().default(''),
+    bankBranchName: z.string().max(120).optional().default(''),
+    upiId: z.string().max(120).optional().default(''),
+  })
+  .optional();
+
 const updateProfileSchema = z.object({
   displayName: z.string().min(2).max(100),
   email: z.string().email().max(160).optional().or(z.literal('')),
@@ -110,11 +211,12 @@ const updateProfileSchema = z.object({
   photoUrl: photoUrlSchema,
   currentPassword: z.string().max(100).optional().default(''),
   newPassword: z.string().max(100).optional().default(''),
+  bankDetails: bankDetailsSchema,
 });
 
 const verifyLoginSchema = z.object({
   role: z
-    .enum(['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'])
+    .enum(['super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'])
     .optional(),
   password: z.string().max(100).optional().default(''),
 });
@@ -154,8 +256,23 @@ authRouter.patch('/profile', async (req: Request, res: Response, next: NextFunct
         phone: string;
         password_hash: string;
         photo_url: string;
+        bank_account_holder: string;
+        bank_name: string;
+        bank_account_number: string;
+        bank_ifsc: string;
+        bank_branch_name: string;
+        upi_id: string;
       }>(
-        `SELECT COALESCE(email, '') AS email, COALESCE(phone, '') AS phone, COALESCE(password_hash, '') AS password_hash, COALESCE(photo_url, '') AS photo_url
+        `SELECT COALESCE(email, '') AS email,
+                COALESCE(phone, '') AS phone,
+                COALESCE(password_hash, '') AS password_hash,
+                COALESCE(photo_url, '') AS photo_url,
+                COALESCE(bank_account_holder, '') AS bank_account_holder,
+                COALESCE(bank_name, '') AS bank_name,
+                COALESCE(bank_account_number, '') AS bank_account_number,
+                COALESCE(bank_ifsc, '') AS bank_ifsc,
+                COALESCE(bank_branch_name, '') AS bank_branch_name,
+                COALESCE(upi_id, '') AS upi_id
          FROM demo_users WHERE id = $1`,
         [req.actor.userId],
       );
@@ -216,15 +333,52 @@ authRouter.patch('/profile', async (req: Request, res: Response, next: NextFunct
         }
       }
 
+      const canEditBank = BANK_ELIGIBLE_ROLES.has(req.actor.role);
+      const nextBank = {
+        accountHolderName:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.accountHolderName.trim(), 120)
+            : existingRow?.bank_account_holder || '',
+        bankName:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.bankName.trim(), 120)
+            : existingRow?.bank_name || '',
+        accountNumber:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.accountNumber.replace(/\s+/g, ''), 48)
+            : existingRow?.bank_account_number || '',
+        ifscCode:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.ifscCode.trim().toUpperCase(), 24)
+            : existingRow?.bank_ifsc || '',
+        bankBranchName:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.bankBranchName.trim(), 120)
+            : existingRow?.bank_branch_name || '',
+        upiId:
+          canEditBank && parsed.bankDetails
+            ? clampStr(parsed.bankDetails.upiId.trim(), 120)
+            : existingRow?.upi_id || '',
+      };
+
       await client.query(
-        `INSERT INTO demo_users (id, display_name, role, branch_id, email, phone, password_hash, photo_url)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO demo_users (
+           id, display_name, role, branch_id, email, phone, password_hash, photo_url,
+           bank_account_holder, bank_name, bank_account_number, bank_ifsc, bank_branch_name, upi_id
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (id) DO UPDATE SET
            display_name = EXCLUDED.display_name,
            email = EXCLUDED.email,
            phone = EXCLUDED.phone,
            password_hash = EXCLUDED.password_hash,
-           photo_url = EXCLUDED.photo_url`,
+           photo_url = EXCLUDED.photo_url,
+           bank_account_holder = EXCLUDED.bank_account_holder,
+           bank_name = EXCLUDED.bank_name,
+           bank_account_number = EXCLUDED.bank_account_number,
+           bank_ifsc = EXCLUDED.bank_ifsc,
+           bank_branch_name = EXCLUDED.bank_branch_name,
+           upi_id = EXCLUDED.upi_id`,
         [
           req.actor.userId,
           cleanName,
@@ -234,19 +388,56 @@ authRouter.patch('/profile', async (req: Request, res: Response, next: NextFunct
           cleanPhone,
           nextHash,
           nextPhotoUrl,
+          nextBank.accountHolderName,
+          nextBank.bankName,
+          nextBank.accountNumber,
+          nextBank.ifscCode,
+          nextBank.bankBranchName,
+          nextBank.upiId,
         ],
       );
 
+      if (canEditBank && parsed.bankDetails) {
+        await client.query(
+          `UPDATE staff_members
+           SET bank_account_holder = $1,
+               bank_name = $2,
+               bank_account_number = $3,
+               bank_ifsc = $4,
+               bank_branch_name = $5,
+               upi_id = $6
+           WHERE (NULLIF($7, '') IS NOT NULL AND (LOWER(email) = LOWER($7) OR LOWER(login_username) = LOWER($7)))
+              OR LOWER(name) = LOWER($8)`,
+          [
+            nextBank.accountHolderName,
+            nextBank.bankName,
+            nextBank.accountNumber,
+            nextBank.ifscCode,
+            nextBank.bankBranchName,
+            nextBank.upiId,
+            cleanEmail,
+            cleanName,
+          ],
+        );
+      }
+
+      const bankUpdated = Boolean(canEditBank && parsed.bankDetails);
       const auditLog = await auditRepository.append(
         {
-          action: wantsPasswordChange ? 'Profile & Password Updated' : 'Profile Updated',
+          action: wantsPasswordChange
+            ? 'Profile & Password Updated'
+            : bankUpdated
+              ? 'Profile & Bank Details Updated'
+              : 'Profile Updated',
           module: 'Auth',
           actorName: cleanName,
           actorRole: req.actor.roleLabel,
           branchId: req.actor.assignedBranchId,
           details: wantsPasswordChange
             ? `Updated profile details and changed password for ${cleanName}.`
-            : `Updated profile details for ${cleanName} (${cleanEmail}).`,
+            : bankUpdated
+              ? `Updated profile details and bank details for ${cleanName} (${cleanEmail}).`
+              : `Updated profile details for ${cleanName} (${cleanEmail}).`,
         },
         client,
       );
@@ -261,6 +452,7 @@ authRouter.patch('/profile', async (req: Request, res: Response, next: NextFunct
           role: req.actor.role,
           roleLabel: req.actor.roleLabel,
           hasCustomPassword: Boolean(nextHash),
+          bankDetails: canEditBank ? nextBank : undefined,
         },
         auditLog,
       };
@@ -311,13 +503,14 @@ authRouter.get('/demo-roles', async (_req: Request, res: Response, next: NextFun
        FROM demo_users
        ORDER BY CASE role
          WHEN 'super_admin' THEN 1
-         WHEN 'admin' THEN 2
-         WHEN 'principal' THEN 3
-         WHEN 'vice_principal' THEN 4
-         WHEN 'branch_head' THEN 5
-         WHEN 'teacher' THEN 6
-         WHEN 'parent' THEN 7
-         ELSE 8
+         WHEN 'owner' THEN 2
+         WHEN 'admin' THEN 3
+         WHEN 'principal' THEN 4
+         WHEN 'vice_principal' THEN 5
+         WHEN 'branch_head' THEN 6
+         WHEN 'teacher' THEN 7
+         WHEN 'parent' THEN 8
+         ELSE 9
        END`,
     );
     res.json({

@@ -572,6 +572,116 @@ export const attendanceService = {
     };
   },
 
+  async listStaffAttendanceHistory(
+    params: {
+      staffId?: string;
+      branchId?: string;
+      from?: string;
+      to?: string;
+    },
+    actor: ActorContext,
+  ) {
+    await ensureStaffAttendanceTable();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
+    const today = todayDateStr();
+    const defaultFrom = `${today.slice(0, 7)}-01`;
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const fromDate = params.from && dateRe.test(params.from) ? params.from : defaultFrom;
+    const toDate = params.to && dateRe.test(params.to) ? params.to : today;
+    if (fromDate > toDate) {
+      throw new HttpError(400, 'Start date must be on or before end date.');
+    }
+
+    const conditions: string[] = [
+      'l.academic_year = $1',
+      'l.date >= $2',
+      'l.date <= $3',
+    ];
+    const values: unknown[] = [activeSession, fromDate, toDate];
+
+    const effectiveBranchId =
+      actor.role === 'branch_head'
+        ? actor.assignedBranchId
+        : params.branchId && params.branchId !== 'ALL'
+          ? params.branchId
+          : '';
+    if (effectiveBranchId) {
+      values.push(effectiveBranchId);
+      const idx = values.length;
+      conditions.push(`(l.branch_id = $${idx} OR l.punch_out_branch_id = $${idx})`);
+    }
+
+    if (params.staffId) {
+      const staffRes = await pool.query<{id: string; name: string; email: string}>(
+        `SELECT id, name, COALESCE(email, '') AS email FROM staff_members WHERE id = $1 LIMIT 1`,
+        [params.staffId],
+      );
+      const stf = staffRes.rows[0];
+      if (!stf) {
+        return {from: fromDate, to: toDate, records: []};
+      }
+      values.push(stf.id);
+      const idIdx = values.length;
+      values.push(stf.name);
+      const nameIdx = values.length;
+      if (stf.email) {
+        values.push(stf.email);
+        const emailIdx = values.length;
+        conditions.push(
+          `(l.staff_id = $${idIdx} OR LOWER(l.user_name) = LOWER($${nameIdx}) OR LOWER(COALESCE(du.email, '')) = LOWER($${emailIdx}))`,
+        );
+      } else {
+        conditions.push(`(l.staff_id = $${idIdx} OR LOWER(l.user_name) = LOWER($${nameIdx}))`);
+      }
+    }
+
+    const res = await pool.query<
+      StaffSelfAttendanceRow & {
+        employeeCode: string | null;
+        designation: string | null;
+        photoUrl: string | null;
+        staffType: string | null;
+      }
+    >(
+      `SELECT l.id,
+              l.user_id AS "userId",
+              l.staff_id AS "staffId",
+              l.user_name AS "userName",
+              l.user_role AS "userRole",
+              sm.employee_code AS "employeeCode",
+              sm.designation AS "designation",
+              COALESCE(NULLIF(sm.staff_type, ''), 'teaching') AS "staffType",
+              COALESCE(NULLIF(sm.photo_url, ''), NULLIF(du.photo_url, '')) AS "photoUrl",
+              l.branch_id AS "branchId",
+              b.name AS "branchName",
+              b.code AS "branchCode",
+              l.punch_out_branch_id AS "punchOutBranchId",
+              pb.name AS "punchOutBranchName",
+              pb.code AS "punchOutBranchCode",
+              l.date,
+              l.status,
+              l.check_in_time AS "checkInTime",
+              l.check_out_time AS "checkOutTime",
+              l.verification_method AS "verificationMethod",
+              l.created_at::text AS "createdAt"
+       FROM staff_attendance_logs l
+       JOIN branches b ON b.id = l.branch_id
+       LEFT JOIN branches pb ON pb.id = l.punch_out_branch_id
+       LEFT JOIN staff_members sm ON sm.id = l.staff_id
+       LEFT JOIN demo_users du ON du.id = l.user_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY l.date DESC, l.check_in_time ASC, l.created_at ASC
+       LIMIT 1000`,
+      values,
+    );
+
+    return {
+      from: fromDate,
+      to: toDate,
+      records: res.rows,
+    };
+  },
+
   async listStaffRegularizations(actor: ActorContext): Promise<StaffAttendanceRegularizationRow[]> {
     await ensureStaffAttendanceTable();
     const activeSession = await getActiveAcademicSessionName(pool, actor);

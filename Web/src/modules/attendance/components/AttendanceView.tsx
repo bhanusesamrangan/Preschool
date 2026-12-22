@@ -257,8 +257,15 @@ export const AttendanceView: React.FC = () => {
                         <button
                           key={st}
                           type="button"
-                          onClick={() => markAttendance({student: stu, date, status: st})}
+                          disabled={role === 'owner'}
+                          onClick={() => {
+                            if (role !== 'owner') {
+                              markAttendance({student: stu, date, status: st});
+                            }
+                          }}
                           className={`min-h-[36px] px-3.5 py-1.5 rounded-2xl border text-xs font-semibold transition-all whitespace-nowrap ${
+                            role === 'owner' ? 'cursor-default' : ''
+                          } ${
                             active
                               ? activeStyles
                               : 'bg-white text-slate-600 border-[#EAE6F0] hover:bg-[#FAF9FC]'

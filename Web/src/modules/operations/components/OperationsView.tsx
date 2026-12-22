@@ -1,26 +1,12 @@
 import React, {useMemo, useState} from 'react';
-import {
-  Briefcase,
-  Minus,
-  Package,
-  Plus,
-  Trash2,
-  Wallet,
-} from 'lucide-react';
+import {Briefcase, Minus, Package, Plus, Trash2} from 'lucide-react';
 import {useERP} from '../../../shared/context/ERPContext';
 import {
-  EXPENSE_APPROVAL_THRESHOLD,
-  ExpenseCategory,
   InventoryCategory,
   isSuperOrAdminRole,
   StaffAttendanceStatus,
 } from '../../../shared/types/erp';
-import {
-  formatINR,
-  formatShortDate,
-  getInitials,
-  TODAY_ISO,
-} from '../../../shared/utils/formatters';
+import {formatINR, getInitials} from '../../../shared/utils/formatters';
 import {
   FieldLabel,
   getPastelAvatarClass,
@@ -35,13 +21,6 @@ import {
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
 
-const EXP_CATEGORIES: ExpenseCategory[] = [
-  'Rent',
-  'Snacks',
-  'Stationery',
-  'Utilities',
-  'Maintenance',
-];
 const INV_CATEGORIES: InventoryCategory[] = [
   'Uniforms',
   'Books',
@@ -57,14 +36,10 @@ export const OperationsView: React.FC = () => {
     branchHeadBranchId,
     branches,
     staff,
-    expenses,
     inventory,
     getBranchName,
     updateStaffAttendance,
     updateStaffLeave,
-    addExpense,
-    decideExpenseApproval,
-    deleteExpense,
     adjustInventoryStock,
     addInventoryItem,
     deleteInventoryItem,
@@ -72,17 +47,8 @@ export const OperationsView: React.FC = () => {
 
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
 
-  const [tab, setTab] = useState<'expenses' | 'inventory' | 'staff'>('expenses');
-  const [expModalOpen, setExpModalOpen] = useState(false);
+  const [tab, setTab] = useState<'inventory' | 'staff'>('inventory');
   const [invModalOpen, setInvModalOpen] = useState(false);
-
-  const [eBranch, setEBranch] = useState(
-    effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
-  );
-  const [eCategory, setECategory] = useState<ExpenseCategory>('Snacks');
-  const [eDesc, setEDesc] = useState('');
-  const [eAmount, setEAmount] = useState('');
-  const [eMode, setEMode] = useState<'Petty Cash' | 'UPI' | 'Bank Transfer'>('UPI');
 
   const [iBranch, setIBranch] = useState(
     effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
@@ -97,31 +63,10 @@ export const OperationsView: React.FC = () => {
     () => staff.filter((s) => effectiveBranch === 'ALL' || s.branchId === effectiveBranch),
     [staff, effectiveBranch],
   );
-  const scopedExpenses = useMemo(
-    () => expenses.filter((e) => effectiveBranch === 'ALL' || e.branchId === effectiveBranch),
-    [expenses, effectiveBranch],
-  );
   const scopedInventory = useMemo(
     () => inventory.filter((i) => effectiveBranch === 'ALL' || i.branchId === effectiveBranch),
     [inventory, effectiveBranch],
   );
-
-  const handleCreateExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const amt = Number(eAmount);
-    if (!eDesc.trim() || !Number.isFinite(amt) || amt <= 0) return;
-    await addExpense({
-      branchId: role === 'branch_head' ? branchHeadBranchId : eBranch,
-      category: eCategory,
-      description: eDesc,
-      amount: amt,
-      date: TODAY_ISO,
-      paymentMode: eMode,
-    });
-    setEDesc('');
-    setEAmount('');
-    setExpModalOpen(false);
-  };
 
   const handleCreateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,42 +88,25 @@ export const OperationsView: React.FC = () => {
   return (
     <div>
       <PageHeader
-        eyebrow="Expenses & Store"
-        title="Branch Expenses & School Store"
-        subtitle="Branch expenses, approvals, store inventory, and staff attendance"
+        eyebrow="School Store & Attendance"
+        title="Store & Staff Attendance"
+        subtitle="Manage uniform/book store inventory and daily staff attendance"
         actions={
-          <>
-            {tab === 'expenses' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEBranch(
-                    effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
-                  );
-                  setExpModalOpen(true);
-                }}
-                className={primaryButtonClassName}
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Expense</span>
-              </button>
-            )}
-            {tab === 'inventory' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIBranch(
-                    effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
-                  );
-                  setInvModalOpen(true);
-                }}
-                className={primaryButtonClassName}
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Item</span>
-              </button>
-            )}
-          </>
+          tab === 'inventory' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setIBranch(
+                  effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
+                );
+                setInvModalOpen(true);
+              }}
+              className={primaryButtonClassName}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Item</span>
+            </button>
+          ) : undefined
         }
       />
 
@@ -187,13 +115,6 @@ export const OperationsView: React.FC = () => {
         activeKey={tab}
         onChange={setTab}
         tabs={[
-          {
-            key: 'expenses',
-            label: 'Expenses',
-            count: scopedExpenses.length,
-            icon: Wallet,
-            activeTone: 'peach',
-          },
           {
             key: 'inventory',
             label: 'School Store',
@@ -211,7 +132,7 @@ export const OperationsView: React.FC = () => {
         ]}
       />
 
-      {/* TAB 1: STAFF ATTENDANCE */}
+      {/* TAB: STAFF ATTENDANCE */}
       {tab === 'staff' && (
         <div className="space-y-3">
           {scopedStaff.map((stf) => (
@@ -231,6 +152,10 @@ export const OperationsView: React.FC = () => {
                     <span className="text-xs font-semibold text-[#6D28D9] bg-[#F5F3FF] px-2 py-0.5 rounded-full">
                       {stf.employeeCode}
                     </span>
+                    <StatusLabel
+                      label={stf.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}
+                      tone={stf.staffType === 'non_teaching' ? 'peach' : 'sky'}
+                    />
                     <StatusLabel label={stf.todayStatus} tone={getToneForStatus(stf.todayStatus)} />
                   </div>
                   <p className="text-xs text-slate-600">
@@ -280,130 +205,7 @@ export const OperationsView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: BRANCH EXPENSES */}
-      {tab === 'expenses' && (
-        <>
-          <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
-            <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
-                  <th className="py-3.5 px-5">Date &amp; Branch</th>
-                  <th className="py-3.5 px-4">Category &amp; Description</th>
-                  <th className="py-3.5 px-4 text-right">Amount</th>
-                  <th className="py-3.5 px-4">Approval Status</th>
-                  <th className="py-3.5 px-5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F2EEF7] text-sm">
-                {scopedExpenses.map((exp) => (
-                  <tr key={exp.id} className="hover:bg-[#FAF8FF]">
-                    <td className="py-3.5 px-5">
-                      <p className="font-bold text-slate-900">{getBranchName(exp.branchId)}</p>
-                      <p className="text-xs text-slate-500">{formatShortDate(exp.date)}</p>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <p className="text-slate-900 font-semibold">{exp.description}</p>
-                      <p className="text-xs text-slate-500">
-                        {exp.category} · {exp.paymentMode} · By {exp.loggedBy}
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4 text-right tabular-nums font-bold text-slate-900">
-                      {formatINR(exp.amount)}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <StatusLabel
-                        label={exp.approvalStatus}
-                        tone={getToneForStatus(exp.approvalStatus)}
-                      />
-                    </td>
-                    <td className="py-3.5 px-5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        {role === 'super_admin' &&
-                          exp.approvalStatus === 'Pending Super Admin Approval' && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => decideExpenseApproval(exp.id, 'Approved')}
-                                className="min-h-[36px] px-3.5 py-1.5 rounded-2xl bg-[#D1FAE5] border border-[#86EFAC] text-xs font-semibold text-[#065F46] hover:bg-[#A7F3D0]"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => decideExpenseApproval(exp.id, 'Rejected')}
-                                className="min-h-[36px] px-3.5 py-1.5 rounded-2xl bg-[#FFE4E8] border border-[#FECDD6] text-xs font-semibold text-[#9F1239] hover:bg-[#FECDD6]"
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
-                        <button
-                          type="button"
-                          aria-label={`Delete expense ${exp.description}`}
-                          onClick={() => deleteExpense(exp.id)}
-                          className="h-9 w-9 inline-flex items-center justify-center rounded-2xl border border-[#EAE6F0] text-slate-500 hover:text-[#BE123C] hover:bg-[#FFF1F3]"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="md:hidden space-y-3">
-            {scopedExpenses.map((exp) => (
-              <div
-                key={exp.id}
-                className="luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#FDE68A]"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">{exp.description}</p>
-                    <p className="text-xs text-slate-500">
-                      {getBranchName(exp.branchId)} · {exp.category} · {formatShortDate(exp.date)}
-                    </p>
-                  </div>
-                  <span className="tabular-nums text-sm font-bold text-slate-900 shrink-0">
-                    {formatINR(exp.amount)}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F4F0F9]">
-                  <StatusLabel
-                    label={exp.approvalStatus}
-                    tone={getToneForStatus(exp.approvalStatus)}
-                  />
-                  <div className="flex items-center gap-1.5">
-                    {role === 'super_admin' &&
-                      exp.approvalStatus === 'Pending Super Admin Approval' && (
-                        <button
-                          type="button"
-                          onClick={() => decideExpenseApproval(exp.id, 'Approved')}
-                          className={primaryButtonClassName}
-                        >
-                          Approve
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      onClick={() => deleteExpense(exp.id)}
-                      className="h-9 w-9 inline-flex items-center justify-center rounded-2xl border border-[#EAE6F0] text-slate-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* TAB 3: SCHOOL STORE INVENTORY */}
+      {/* TAB: SCHOOL STORE INVENTORY */}
       {tab === 'inventory' && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {scopedInventory.map((item) => {
@@ -477,89 +279,6 @@ export const OperationsView: React.FC = () => {
           })}
         </div>
       )}
-
-      {/* Log Expense Modal */}
-      <Modal
-        open={expModalOpen}
-        onClose={() => setExpModalOpen(false)}
-        title="Add Branch Expense"
-        subtitle={`Expenses over ${formatINR(EXPENSE_APPROVAL_THRESHOLD)} need Super Admin approval`}
-      >
-        <form onSubmit={handleCreateExpense} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Branch" required />
-              <PastelSelect
-                ariaLabel="Branch"
-                disabled={role === 'branch_head'}
-                value={role === 'branch_head' ? branchHeadBranchId : eBranch}
-                onChange={setEBranch}
-                options={branches.map((b) => ({value: b.id, label: b.name}))}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Category" required />
-              <PastelSelect
-                ariaLabel="Category"
-                value={eCategory}
-                onChange={(v) => setECategory(v as ExpenseCategory)}
-                options={EXP_CATEGORIES.map((c) => ({value: c, label: c}))}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel label="Amount (₹)" required />
-              <input
-                type="number"
-                min={1}
-                value={eAmount}
-                onChange={(e) => setEAmount(e.target.value)}
-                required
-                className={inputClassName}
-              />
-            </div>
-            <div>
-              <FieldLabel label="Payment Mode" />
-              <PastelSelect
-                ariaLabel="Payment Mode"
-                value={eMode}
-                onChange={(v) => setEMode(v as 'Petty Cash' | 'UPI' | 'Bank Transfer')}
-                options={[
-                  {value: 'Petty Cash', label: 'Petty Cash'},
-                  {value: 'UPI', label: 'UPI'},
-                  {value: 'Bank Transfer', label: 'Bank Transfer'},
-                ]}
-              />
-            </div>
-          </div>
-
-          <div>
-            <FieldLabel label="What was this spent on?" required />
-            <input
-              value={eDesc}
-              onChange={(e) => setEDesc(e.target.value)}
-              placeholder="e.g. Monthly drinking water jars & kitchen supplies"
-              required
-              className={inputClassName}
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setExpModalOpen(false)}
-              className={secondaryButtonClassName}
-            >
-              Cancel
-            </button>
-            <button type="submit" className={primaryButtonClassName}>
-              Save Expense
-            </button>
-          </div>
-        </form>
-      </Modal>
 
       {/* Add Inventory Modal */}
       <Modal

@@ -6,8 +6,8 @@ import {HttpError} from '../../middleware/requireRole.js';
 
 export type StorageCategory = 'images' | 'documents';
 
-const IMAGE_SUBFOLDERS = ['staff', 'students', 'diary', 'profiles', 'fees', 'general'] as const;
-const DOCUMENT_SUBFOLDERS = ['staff', 'students', 'general'] as const;
+const IMAGE_SUBFOLDERS = ['staff', 'students', 'diary', 'profiles', 'fees', 'expenses', 'general'] as const;
+const DOCUMENT_SUBFOLDERS = ['staff', 'students', 'expenses', 'general'] as const;
 
 const IMAGE_MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -34,7 +34,7 @@ const MAX_DECODED_BYTES = 7 * 1024 * 1024; // 7 MB
 
 export const uploadStorageSchema = z.object({
   category: z.enum(['images', 'documents']),
-  folder: z.enum(['staff', 'students', 'diary', 'profiles', 'fees', 'general']).optional().default('general'),
+  folder: z.enum(['staff', 'students', 'diary', 'profiles', 'fees', 'expenses', 'general']).optional().default('general'),
   fileName: z.string().max(160).optional(),
   dataUrl: z.string().min(10).max(10_500_000),
 });

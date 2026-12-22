@@ -6,6 +6,7 @@ import {
   AttendanceRecord,
   AttendanceStatus,
   AuditLog,
+  BankDetails,
   Branch,
   Circular,
   ClassDivision,
@@ -30,11 +31,13 @@ import {
   FeeTransaction,
   InventoryItem,
   PaymentMode,
+  SalaryReportResponse,
   StaffAttendanceRegularizationRequest,
   StaffAttendanceStatus,
   StaffEmailDispatch,
   StaffMember,
   StaffRoleAssignment,
+  StaffType,
   Student,
   StudentDocumentRecord,
   StudentDocumentRequirement,
@@ -108,6 +111,7 @@ export interface UserProfile {
   role: UserRole;
   roleLabel: string;
   hasCustomPassword: boolean;
+  bankDetails?: BankDetails;
 }
 
 interface BootstrapResponse extends ERPState {
@@ -204,6 +208,7 @@ interface ERPContextValue extends ERPState {
     photoUrl?: string | null;
     currentPassword?: string;
     newPassword?: string;
+    bankDetails?: BankDetails;
   }) => Promise<UserProfile>;
   role: UserRole;
   roles: UserRole[];
@@ -294,7 +299,9 @@ interface ERPContextValue extends ERPState {
   deleteSubject: (id: string) => Promise<void>;
   addStaffMember: (input: {
     name: string;
-    email: string;
+    staffType?: StaffType;
+    hasAppAccess?: boolean;
+    email?: string;
     phone: string;
     branchId: string;
     roles: StaffRoleAssignment[];
@@ -303,17 +310,29 @@ interface ERPContextValue extends ERPState {
     assignedSubjects?: string[];
     designation?: string;
     photoUrl?: string | null;
-  }) => Promise<StaffEmailDispatch>;
+    bankDetails?: BankDetails;
+  }) => Promise<StaffEmailDispatch | null>;
   updateStaffProfile: (
     staffId: string,
     input: {
       name: string;
-      email: string;
+      email?: string;
       phone: string;
       designation?: string;
+      staffType?: StaffType;
       photoUrl?: string | null;
+      bankDetails?: BankDetails;
     },
   ) => Promise<StaffMember>;
+  updateStaffAccess: (
+    staffId: string,
+    input: {hasAppAccess: boolean; email?: string},
+  ) => Promise<{staff: StaffMember; emailDispatch: StaffEmailDispatch | null}>;
+  updateStaffSalary: (
+    staffId: string,
+    input: {monthlySalary: number; month?: string},
+  ) => Promise<StaffMember>;
+  fetchSalaryReport: (month: string) => Promise<SalaryReportResponse>;
   updateStaffRoles: (
     staffId: string,
     input: {
@@ -344,6 +363,7 @@ interface ERPContextValue extends ERPState {
     updatedCount: number;
     emailDispatches: StaffEmailDispatch[];
   }>;
+  refreshEnquiries: () => Promise<void>;
   addEnquiry: (enq: Omit<Enquiry, 'id' | 'ownerId'>) => Promise<void>;
   updateEnquiryStatus: (enquiryId: string, status: EnquiryStatus) => Promise<void>;
   deleteEnquiry: (enquiryId: string) => Promise<void>;
@@ -546,6 +566,52 @@ interface ERPContextValue extends ERPState {
     targetDays: TimetableDay[];
     replaceExisting?: boolean;
   }) => Promise<{createdCount: number; skippedCount: number}>;
+  bulkBuildTimetable: (input: {
+    branchId: string;
+    className: ClassName;
+    divisionName?: DivisionName;
+    daysOfWeek?: TimetableDay[];
+    replaceExisting?: boolean;
+    slots?: Array<{
+      startTime: string;
+      endTime: string;
+      entryType: TimetableEntryType;
+      subjectId?: string | null;
+      subjectName: string;
+      staffId?: string | null;
+      teacherName?: string;
+      roomNumber?: string;
+      notes?: string;
+    }>;
+    dayEntries?: Array<{
+      dayOfWeek: TimetableDay;
+      slots: Array<{
+        startTime: string;
+        endTime: string;
+        entryType: TimetableEntryType;
+        subjectId?: string | null;
+        subjectName: string;
+        staffId?: string | null;
+        teacherName?: string;
+        roomNumber?: string;
+        notes?: string;
+      }>;
+    }>;
+  }) => Promise<{createdCount: number; skippedCount: number; unassignedTeacherCount: number}>;
+  copyTimetableFromClass: (input: {
+    branchId: string;
+    sourceClassName: ClassName;
+    sourceDivisionName?: DivisionName;
+    targetClassName: ClassName;
+    targetDivisionName?: DivisionName;
+    replaceExisting?: boolean;
+  }) => Promise<{createdCount: number; skippedCount: number; unassignedTeacherCount: number}>;
+  clearTimetable: (input: {
+    branchId: string;
+    className: ClassName;
+    divisionName?: DivisionName;
+    dayOfWeek?: TimetableDay;
+  }) => Promise<number>;
   deleteTimetableSlot: (id: string) => Promise<void>;
   updateStaffAttendance: (staffId: string, status: StaffAttendanceStatus) => Promise<void>;
   updateStaffLeave: (
@@ -553,7 +619,17 @@ interface ERPContextValue extends ERPState {
     decision: 'Approved' | 'Rejected',
     reason?: string,
   ) => Promise<void>;
-  addExpense: (exp: Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'>) => Promise<void>;
+  addExpense: (
+    exp: Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'> & {
+      billDataUrl?: string | null;
+    },
+  ) => Promise<void>;
+  updateExpense: (
+    expenseId: string,
+    exp: Partial<Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'>> & {
+      billDataUrl?: string | null;
+    },
+  ) => Promise<void>;
   decideExpenseApproval: (
     expenseId: string,
     decision: 'Approved' | 'Rejected',
@@ -863,6 +939,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const getBranchName = (branchId: string) => {
     if (branchId === 'ALL') return 'All Branches';
+    if (branchId === 'COMMON' || !branchId) return 'Common Expense';
     return state.branches.find((b) => b.id === branchId)?.name || 'Main Branch';
   };
 
@@ -900,6 +977,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     photoUrl?: string | null;
     currentPassword?: string;
     newPassword?: string;
+    bankDetails?: BankDetails;
   }): Promise<UserProfile> => {
     const res = await apiRequest<{profile: UserProfile; auditLog?: AuditLog}>('/auth/profile', {
       method: 'PATCH',
@@ -915,7 +993,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast(
       input.newPassword?.trim()
         ? 'Profile and password updated'
-        : 'Profile updated successfully',
+        : input.bankDetails
+          ? 'Profile and bank details updated'
+          : 'Profile updated successfully',
     );
     return res.profile;
   };
@@ -1165,7 +1245,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const addStaffMember = async (input: {
     name: string;
-    email: string;
+    staffType?: StaffType;
+    hasAppAccess?: boolean;
+    email?: string;
     phone: string;
     branchId: string;
     roles: StaffRoleAssignment[];
@@ -1174,12 +1256,13 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     assignedSubjects?: string[];
     designation?: string;
     photoUrl?: string | null;
-  }): Promise<StaffEmailDispatch> => {
+    bankDetails?: BankDetails;
+  }): Promise<StaffEmailDispatch | null> => {
     const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const res = await apiRequest<{
       staff: StaffMember;
       auditLog?: AuditLog;
-      emailDispatch: StaffEmailDispatch;
+      emailDispatch: StaffEmailDispatch | null;
     }>('/operations/staff', {
       method: 'POST',
       body: JSON.stringify({...input, appBaseUrl}),
@@ -1189,7 +1272,11 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       staff: [...prev.staff, res.staff],
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
-    showToast(`Added ${res.staff.name} & prepared login invite for ${res.staff.email}`);
+    showToast(
+      res.emailDispatch
+        ? `Added ${res.staff.name} & prepared login invite for ${res.staff.email}`
+        : `Added ${res.staff.name} (${res.staff.staffType === 'non_teaching' ? 'Non-Teaching' : 'No App Access'})`,
+    );
     return res.emailDispatch;
   };
 
@@ -1197,10 +1284,12 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     staffId: string,
     input: {
       name: string;
-      email: string;
+      email?: string;
       phone: string;
       designation?: string;
+      staffType?: StaffType;
       photoUrl?: string | null;
+      bankDetails?: BankDetails;
     },
   ): Promise<StaffMember> => {
     const res = await apiRequest<{staff: StaffMember; auditLog?: AuditLog}>(
@@ -1217,6 +1306,60 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
     showToast(`Updated profile for ${res.staff.name}`);
     return res.staff;
+  };
+
+  const updateStaffAccess = async (
+    staffId: string,
+    input: {hasAppAccess: boolean; email?: string},
+  ): Promise<{staff: StaffMember; emailDispatch: StaffEmailDispatch | null}> => {
+    const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
+    const res = await apiRequest<{
+      staff: StaffMember;
+      auditLog?: AuditLog;
+      emailDispatch: StaffEmailDispatch | null;
+    }>(`/operations/staff/${staffId}/access`, {
+      method: 'PATCH',
+      body: JSON.stringify({...input, appBaseUrl}),
+    });
+    setState((prev) => ({
+      ...prev,
+      staff: prev.staff.map((s) => (s.id === staffId ? res.staff : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      input.hasAppAccess
+        ? `App access enabled for ${res.staff.name}`
+        : `App access disabled for ${res.staff.name}`,
+    );
+    return {staff: res.staff, emailDispatch: res.emailDispatch};
+  };
+
+  const updateStaffSalary = async (
+    staffId: string,
+    input: {monthlySalary: number; month?: string},
+  ): Promise<StaffMember> => {
+    const res = await apiRequest<{
+      staff: StaffMember;
+      month: string;
+      monthlySalary: number;
+      auditLog?: AuditLog;
+    }>(`/operations/staff/${staffId}/salary`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      staff: prev.staff.map((s) => (s.id === staffId ? res.staff : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Salary updated for ${res.staff.name}`);
+    return res.staff;
+  };
+
+  const fetchSalaryReport = async (month: string): Promise<SalaryReportResponse> => {
+    return apiRequest<SalaryReportResponse>(
+      `/operations/salaries/report?month=${encodeURIComponent(month)}`,
+    );
   };
 
   const updateStaffRoles = async (
@@ -1300,6 +1443,22 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       emailDispatches: res.emailDispatches || [],
     };
   };
+
+  const refreshEnquiries = useCallback(async () => {
+    const canSeeCRM =
+      role === 'super_admin' ||
+      role === 'admin' ||
+      role === 'principal' ||
+      role === 'vice_principal' ||
+      role === 'branch_head';
+    if (!canSeeCRM) return;
+    try {
+      const rows = await apiRequest<Enquiry[]>('/admissions/enquiries');
+      setState((prev) => ({...prev, enquiries: rows}));
+    } catch {
+      // Keep current list on transient background refresh failures
+    }
+  }, [role]);
 
   const addEnquiry = async (enqInput: Omit<Enquiry, 'id' | 'ownerId'>) => {
     const newEnq = await apiRequest<Enquiry>('/admissions/enquiries', {
@@ -1798,6 +1957,86 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return {createdCount: res.createdCount, skippedCount: res.skippedCount};
   };
 
+  const bulkBuildTimetable: ERPContextValue['bulkBuildTimetable'] = async (input) => {
+    const res = await apiRequest<{
+      entries: TimeTableEntry[];
+      createdCount: number;
+      skippedCount: number;
+      unassignedTeacherCount: number;
+      auditLog?: AuditLog;
+    }>('/timetable/bulk-build', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: res.entries,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    const notes: string[] = [];
+    if (res.skippedCount > 0) notes.push(`${res.skippedCount} skipped`);
+    if (res.unassignedTeacherCount > 0) {
+      notes.push(`${res.unassignedTeacherCount} teacher conflict${res.unassignedTeacherCount === 1 ? '' : 's'} left unassigned`);
+    }
+    showToast(
+      `Built ${res.createdCount} timetable slot${res.createdCount === 1 ? '' : 's'}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`,
+    );
+    return {
+      createdCount: res.createdCount,
+      skippedCount: res.skippedCount,
+      unassignedTeacherCount: res.unassignedTeacherCount,
+    };
+  };
+
+  const copyTimetableFromClass: ERPContextValue['copyTimetableFromClass'] = async (input) => {
+    const res = await apiRequest<{
+      entries: TimeTableEntry[];
+      createdCount: number;
+      skippedCount: number;
+      unassignedTeacherCount: number;
+      auditLog?: AuditLog;
+    }>('/timetable/copy-class', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: res.entries,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    const notes: string[] = [];
+    if (res.skippedCount > 0) notes.push(`${res.skippedCount} skipped`);
+    if (res.unassignedTeacherCount > 0) {
+      notes.push(`${res.unassignedTeacherCount} teacher conflict${res.unassignedTeacherCount === 1 ? '' : 's'} left unassigned`);
+    }
+    showToast(
+      `Copied ${res.createdCount} slot${res.createdCount === 1 ? '' : 's'} from ${input.sourceClassName}${input.sourceDivisionName ? ` (${input.sourceDivisionName})` : ''}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`,
+    );
+    return {
+      createdCount: res.createdCount,
+      skippedCount: res.skippedCount,
+      unassignedTeacherCount: res.unassignedTeacherCount,
+    };
+  };
+
+  const clearTimetable: ERPContextValue['clearTimetable'] = async (input) => {
+    const res = await apiRequest<{
+      entries: TimeTableEntry[];
+      deletedCount: number;
+      auditLog?: AuditLog;
+    }>('/timetable/clear', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      timetableEntries: res.entries,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Cleared ${res.deletedCount} slot${res.deletedCount === 1 ? '' : 's'}`);
+    return res.deletedCount;
+  };
+
   const deleteTimetableSlot: ERPContextValue['deleteTimetableSlot'] = async (id) => {
     const res = await apiRequest<{id: string; auditLog?: AuditLog}>(`/timetable/${id}`, {
       method: 'DELETE',
@@ -2080,7 +2319,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const addExpense = async (
-    expInput: Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'>,
+    expInput: Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'> & {
+      billDataUrl?: string | null;
+    },
   ) => {
     const res = await apiRequest<{expense: Expense; auditLog?: AuditLog | null}>(
       '/operations/expenses',
@@ -2094,10 +2335,32 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       expenses: [res.expense, ...prev.expenses],
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
-    const needsApproval = expInput.amount > EXPENSE_APPROVAL_THRESHOLD && role !== 'super_admin';
-    showToast(
-      needsApproval ? 'Expense sent to Super Admin for approval' : 'Expense saved',
+    const needsApproval =
+      role !== 'owner' &&
+      role !== 'super_admin' &&
+      expInput.amount > EXPENSE_APPROVAL_THRESHOLD;
+    showToast(needsApproval ? 'Expense sent to Super Admin for approval' : 'Expense saved');
+  };
+
+  const updateExpense = async (
+    expenseId: string,
+    expInput: Partial<Omit<Expense, 'id' | 'ownerId' | 'approvalStatus' | 'loggedBy'>> & {
+      billDataUrl?: string | null;
+    },
+  ) => {
+    const res = await apiRequest<{expense: Expense; auditLog?: AuditLog | null}>(
+      `/operations/expenses/${expenseId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(expInput),
+      },
     );
+    setState((prev) => ({
+      ...prev,
+      expenses: prev.expenses.map((e) => (e.id === expenseId ? res.expense : e)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Expense updated');
   };
 
   const decideExpenseApproval = async (
@@ -2642,10 +2905,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteSubject,
     addStaffMember,
     updateStaffProfile,
+    updateStaffAccess,
+    updateStaffSalary,
+    fetchSalaryReport,
     updateStaffRoles,
     resendStaffCredentials,
     deleteStaffMember,
     bulkUploadStaff,
+    refreshEnquiries,
     addEnquiry,
     updateEnquiryStatus,
     deleteEnquiry,
@@ -2687,10 +2954,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     addTimetableSlots,
     updateTimetableSlot,
     copyTimetableDay,
+    bulkBuildTimetable,
+    copyTimetableFromClass,
+    clearTimetable,
     deleteTimetableSlot,
     updateStaffAttendance,
     updateStaffLeave,
     addExpense,
+    updateExpense,
     decideExpenseApproval,
     decideStaffRegularization,
     deleteExpense,

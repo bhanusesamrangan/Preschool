@@ -1,10 +1,14 @@
+import crypto from 'crypto';
 import {z} from 'zod';
 import {pool, withTransaction} from '../../config/db.js';
 import {clampStr, sanitizeId} from '../../shared/utils.js';
 import {ActorContext} from '../../shared/types.js';
 import {HttpError} from '../../middleware/requireRole.js';
 import {auditRepository} from '../audit/audit.repository.js';
-import {getActiveAcademicSessionName} from '../../db/sessionPartitions.js';
+import {
+  getActiveAcademicSessionName,
+  getGlobalActiveSessionName,
+} from '../../db/sessionPartitions.js';
 
 export const enquiryStatusEnum = z.enum([
   'New',
@@ -24,6 +28,17 @@ export const parentDecisionEnum = z.enum([
   'Admission Confirmed',
 ]);
 
+export const enquirySourceEnum = z.enum([
+  'QR Scan',
+  'Walk-in',
+  'Website',
+  'Referral',
+  'Instagram',
+  'Google Maps',
+]);
+
+const DEFAULT_PUBLIC_CLASSES = ['Playgroup', 'Nursery', 'Jr. KG', 'Sr. KG'] as const;
+
 export const createEnquirySchema = z.object({
   childName: z.string().min(2).max(80),
   dob: z.string().min(4).max(20),
@@ -32,10 +47,35 @@ export const createEnquirySchema = z.object({
   parentName: z.string().min(2).max(80),
   parentPhone: z.string().min(5).max(24),
   parentOccupation: z.string().max(120).optional().default(''),
-  source: z.enum(['Walk-in', 'Website', 'Referral', 'Instagram', 'Google Maps']),
+  source: enquirySourceEnum,
   status: enquiryStatusEnum.default('New'),
   followUpDate: z.string().min(4).max(20),
   notes: z.string().max(400).default(''),
+});
+
+export const publicEnquiryChildSchema = z.object({
+  childName: z.string().trim().min(2, 'Please enter the 2nd child’s full name.').max(80),
+  dob: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Please select a valid date of birth for the 2nd child.'),
+  targetClass: z.string().trim().min(1, 'Please select a class for the 2nd child.').max(32),
+});
+
+export const publicCreateEnquirySchema = z.object({
+  childName: z.string().trim().min(2, 'Please enter your child’s full name.').max(80),
+  dob: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Please select a valid date of birth.'),
+  targetClass: z.string().trim().min(1, 'Please select a class.').max(32),
+  branchId: z.string().trim().min(1, 'Please select a campus branch.').max(64),
+  parentName: z.string().trim().min(2, 'Please enter parent or guardian name.').max(80),
+  parentPhone: z.string().trim().min(7, 'Please enter a valid phone number.').max(24),
+  parentOccupation: z.string().trim().max(120).optional().default(''),
+  source: enquirySourceEnum.optional().default('QR Scan'),
+  notes: z.string().trim().max(400).optional().default(''),
+  secondChild: publicEnquiryChildSchema.optional(),
 });
 
 export const updateEnquiryStatusSchema = z.object({
@@ -64,6 +104,263 @@ async function ensureEnquiryColumns(): Promise<void> {
 }
 
 export const admissionsService = {
+  async getPublicEnquiryFormConfig(requestedBranchId?: string) {
+    const [branchesRes, divisionsRes, academicSessionYear] = await Promise.all([
+      pool.query<{
+        id: string;
+        name: string;
+        code: string;
+        address: string;
+        phone: string;
+        academicYear: string;
+        daycareAvailable: boolean;
+      }>(
+        `SELECT id,
+                name,
+                code,
+                address,
+                phone,
+                academic_year AS "academicYear",
+                daycare_available AS "daycareAvailable"
+         FROM branches
+         WHERE status = 'Active'
+         ORDER BY created_at ASC`,
+      ),
+      pool.query<{branchId: string; className: string}>(
+        `SELECT branch_id AS "branchId", class_name AS "className"
+         FROM class_divisions
+         ORDER BY created_at ASC`,
+      ),
+      getGlobalActiveSessionName(pool),
+    ]);
+
+    const branches = branchesRes.rows;
+    const classesByBranch: Record<string, string[]> = {};
+    const defaultOrder = [...DEFAULT_PUBLIC_CLASSES];
+    const sortClasses = (names: string[]) =>
+      Array.from(new Set(names.map((n) => n.trim()).filter(Boolean))).sort((a, b) => {
+        const ia = defaultOrder.indexOf(a as (typeof DEFAULT_PUBLIC_CLASSES)[number]);
+        const ib = defaultOrder.indexOf(b as (typeof DEFAULT_PUBLIC_CLASSES)[number]);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.localeCompare(b);
+      });
+
+    for (const branch of branches) {
+      const configured = divisionsRes.rows
+        .filter((d) => d.branchId === branch.id)
+        .map((d) => d.className);
+      classesByBranch[branch.id] =
+        configured.length > 0 ? sortClasses(configured) : [...DEFAULT_PUBLIC_CLASSES];
+    }
+
+    const cleanRequested = String(requestedBranchId || '').trim();
+    const matchedBranch = cleanRequested
+      ? branches.find((b) => b.id === cleanRequested) || null
+      : null;
+
+    return {
+      branches,
+      classesByBranch,
+      defaultBranchId: matchedBranch?.id || null,
+      requestedBranchUnavailable: Boolean(cleanRequested && !matchedBranch),
+      academicSessionYear,
+    };
+  },
+
+  async createPublicEnquiry(input: z.infer<typeof publicCreateEnquirySchema>) {
+    await ensureEnquiryColumns();
+
+    const phoneDigits = input.parentPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+      throw new HttpError(400, 'Please enter a valid mobile number.');
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const validateDob = (dobValue: string, label: string) => {
+      const parsed = new Date(`${dobValue}T00:00:00Z`);
+      if (
+        Number.isNaN(parsed.getTime()) ||
+        parsed.toISOString().slice(0, 10) !== dobValue ||
+        dobValue > todayIso
+      ) {
+        throw new HttpError(400, `Please enter a valid date of birth${label}.`);
+      }
+    };
+    validateDob(input.dob, input.secondChild ? ' for Child 1' : '');
+    if (input.secondChild) {
+      validateDob(input.secondChild.dob, ' for Child 2');
+    }
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const followUpDate = tomorrow.toISOString().slice(0, 10);
+
+    return withTransaction(async (client) => {
+      const branchRes = await client.query<{
+        id: string;
+        name: string;
+        code: string;
+        address: string;
+        phone: string;
+        status: string;
+      }>(
+        `SELECT id, name, code, address, phone, status
+         FROM branches
+         WHERE id = $1
+         LIMIT 1`,
+        [input.branchId],
+      );
+      const branch = branchRes.rows[0];
+      if (!branch || branch.status !== 'Active') {
+        throw new HttpError(400, 'Please select an active campus branch.');
+      }
+
+      const divRes = await client.query<{className: string}>(
+        `SELECT DISTINCT class_name AS "className" FROM class_divisions WHERE branch_id = $1`,
+        [branch.id],
+      );
+      const allowedClasses =
+        divRes.rows.length > 0
+          ? divRes.rows.map((r) => r.className.trim()).filter(Boolean)
+          : [...DEFAULT_PUBLIC_CLASSES];
+      const matchClass = (rawClass: string, label: string) => {
+        const matched = allowedClasses.find(
+          (c) => c.toLowerCase() === rawClass.trim().toLowerCase(),
+        );
+        if (!matched) {
+          throw new HttpError(400, `Please select a valid class${label} for the chosen branch.`);
+        }
+        return matched;
+      };
+
+      const childrenInput: Array<{
+        childName: string;
+        dob: string;
+        targetClass: string;
+      }> = [
+        {
+          childName: clampStr(input.childName, 80),
+          dob: input.dob,
+          targetClass: matchClass(input.targetClass, input.secondChild ? ' for Child 1' : ''),
+        },
+      ];
+      if (input.secondChild) {
+        childrenInput.push({
+          childName: clampStr(input.secondChild.childName, 80),
+          dob: input.secondChild.dob,
+          targetClass: matchClass(input.secondChild.targetClass, ' for Child 2'),
+        });
+      }
+
+      const activeSession = await getGlobalActiveSessionName(client);
+      const submittedAt = new Date().toISOString();
+      const baseNoteText = clampStr(input.notes || '', 400);
+      const sourceLabel = input.source || 'QR Scan';
+      const nowMs = Date.now();
+      const createdChildren: Array<{
+        id: string;
+        referenceNo: string;
+        childName: string;
+        targetClass: string;
+      }> = [];
+
+      for (let i = 0; i < childrenInput.length; i += 1) {
+        const child = childrenInput[i];
+        const siblingNames = childrenInput
+          .filter((_, idx) => idx !== i)
+          .map((c) => c.childName)
+          .join(', ');
+        const suffix = crypto.randomBytes(3).toString('hex');
+        const id = sanitizeId(`enq-${nowMs}-${i + 1}-${suffix}`);
+        const referenceNo = `ENQ-${suffix.toUpperCase()}`;
+        const siblingHint = siblingNames ? ` (Sibling enquiry with ${siblingNames})` : '';
+        const childNotes = clampStr(
+          baseNoteText ? `${baseNoteText}${siblingHint}` : siblingNames ? `Sibling enquiry with ${siblingNames}.` : '',
+          400,
+        );
+        const initialFollowUps = [
+          {
+            id: sanitizeId(`fu-${nowMs}-${i + 1}-${suffix}`),
+            date: todayIso,
+            nextFollowUpDate: followUpDate,
+            callDone: false,
+            parentDecision: 'Interested',
+            statusAfter: 'New',
+            reason:
+              sourceLabel === 'QR Scan'
+                ? 'Walk-in enquiry submitted via reception QR'
+                : `Walk-in enquiry submitted via reception QR (${sourceLabel})`,
+            notes:
+              childNotes ||
+              `Submitted by parent at reception desk for ${child.targetClass}.`,
+            loggedBy: 'Parent (QR Form)',
+            createdAt: submittedAt,
+          },
+        ];
+
+        await client.query(
+          `INSERT INTO enquiries (id, owner_id, child_name, dob, target_class, branch_id, parent_name, parent_phone, parent_occupation, source, status, follow_up_date, notes, follow_ups, academic_year)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,'New',$10,$11,$12::jsonb,$13)`,
+          [
+            id,
+            child.childName,
+            child.dob,
+            child.targetClass,
+            branch.id,
+            clampStr(input.parentName, 80),
+            clampStr(input.parentPhone, 24),
+            clampStr(input.parentOccupation || '', 120),
+            sourceLabel,
+            followUpDate,
+            childNotes,
+            JSON.stringify(initialFollowUps),
+            activeSession,
+          ],
+        );
+
+        await auditRepository.append(
+          {
+            action: 'QR Enquiry Submitted',
+            module: 'Admissions',
+            actorName: clampStr(input.parentName, 80),
+            actorRole: 'Parent',
+            branchId: branch.id,
+            details: `${child.childName} (${child.targetClass}) submitted via reception QR enquiry form (Ref: ${referenceNo})${siblingHint}.`,
+          },
+          client,
+        );
+
+        createdChildren.push({
+          id,
+          referenceNo,
+          childName: child.childName,
+          targetClass: child.targetClass,
+        });
+      }
+
+      const primary = createdChildren[0];
+      return {
+        id: primary.id,
+        referenceNo: primary.referenceNo,
+        childName: primary.childName,
+        targetClass: primary.targetClass,
+        children: createdChildren,
+        branch: {
+          id: branch.id,
+          name: branch.name,
+          code: branch.code,
+          address: branch.address,
+          phone: branch.phone,
+        },
+        academicSessionYear: activeSession,
+        status: 'New' as const,
+        submittedAt,
+      };
+    });
+  },
+
   async list(actor: ActorContext) {
     await ensureEnquiryColumns();
     const activeSession = await getActiveAcademicSessionName(pool, actor);

@@ -114,9 +114,10 @@ export const LeaveManagementView: React.FC = () => {
     showToast,
   } = useERP();
 
+  const isOwner = role === 'owner';
   const isAdminTier = isSuperOrAdminRole(role);
-  const canApprove = isAdminTier || role === 'branch_head';
-  const canApplyLeave = role !== 'super_admin' && role !== 'parent';
+  const canApprove = !isOwner && (isAdminTier || role === 'branch_head');
+  const canApplyLeave = !isOwner && role !== 'super_admin' && role !== 'parent';
   const currentUserName = profile?.displayName || ROLE_LABELS[role];
   const currentUserId = profile?.id || `demo-${role}`;
 

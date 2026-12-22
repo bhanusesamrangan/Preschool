@@ -6,7 +6,7 @@ export const auditRouter = Router();
 
 auditRouter.get(
   '/',
-  requireRoles('super_admin', 'admin', 'branch_head'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const branchScope =

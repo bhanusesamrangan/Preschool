@@ -107,6 +107,10 @@ function assertCanDecideLeaveRequest(
     throw new HttpError(403, 'You cannot approve or reject your own leave request.');
   }
 
+  if (actor.role === 'owner') {
+    return;
+  }
+
   const applicantKey = normalizeLeaveApplicantRole(target.applicant_role || target.designation);
   if (applicantKey === 'principal') {
     if (actor.role !== 'super_admin') {
@@ -207,26 +211,133 @@ const photoUrlSchema = z
   .optional()
   .nullable();
 
-export const createStaffSchema = z.object({
-  name: z.string().min(2).max(100),
-  email: z.string().email('Please enter a valid email address'),
-  phone: z.string().min(5).max(24),
-  branchId: z.string().min(1),
-  roles: validRolesArraySchema,
-  assignedClass: z.string().optional().nullable(),
-  assignedDivision: z.string().optional().nullable(),
-  assignedSubjects: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
-  designation: z.string().max(120).optional(),
-  photoUrl: photoUrlSchema,
+const bankDetailsInputSchema = z
+  .object({
+    accountHolderName: z.string().max(120).optional().default(''),
+    bankName: z.string().max(120).optional().default(''),
+    accountNumber: z.string().max(48).optional().default(''),
+    ifscCode: z.string().max(24).optional().default(''),
+    bankBranchName: z.string().max(120).optional().default(''),
+    upiId: z.string().max(120).optional().default(''),
+  })
+  .optional();
+
+function normalizeBankDetails(raw?: z.infer<typeof bankDetailsInputSchema>) {
+  return {
+    accountHolderName: clampStr((raw?.accountHolderName || '').trim(), 120),
+    bankName: clampStr((raw?.bankName || '').trim(), 120),
+    accountNumber: clampStr((raw?.accountNumber || '').replace(/\s+/g, ''), 48),
+    ifscCode: clampStr((raw?.ifscCode || '').trim().toUpperCase(), 24),
+    bankBranchName: clampStr((raw?.bankBranchName || '').trim(), 120),
+    upiId: clampStr((raw?.upiId || '').trim(), 120),
+  };
+}
+
+function isBankDetailsComplete(b: {
+  accountHolderName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+}): boolean {
+  return Boolean(
+    b.accountHolderName?.trim() &&
+      b.bankName?.trim() &&
+      b.accountNumber?.trim() &&
+      b.ifscCode?.trim(),
+  );
+}
+
+function currentMonthKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export const createStaffSchema = z
+  .object({
+    name: z.string().min(2).max(100),
+    staffType: z.enum(['teaching', 'non_teaching']).optional().default('teaching'),
+    hasAppAccess: z.boolean().optional(),
+    email: z.string().trim().max(160).optional().default(''),
+    phone: z.string().min(5).max(24),
+    branchId: z.string().min(1),
+    roles: z.array(staffRoleEnum).optional().default([]),
+    assignedClass: z.string().optional().nullable(),
+    assignedDivision: z.string().optional().nullable(),
+    assignedSubjects: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
+    designation: z.string().max(120).optional(),
+    photoUrl: photoUrlSchema,
+    bankDetails: bankDetailsInputSchema,
+    appBaseUrl: z.string().optional(),
+  })
+  .superRefine((val, ctx) => {
+    const isNonTeaching = val.staffType === 'non_teaching';
+    const effectiveAccess = val.hasAppAccess ?? !isNonTeaching;
+    if (effectiveAccess && (!val.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.email))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email'],
+        message: 'A valid email address is required when app access is enabled.',
+      });
+    }
+    if (!effectiveAccess && val.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.email)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email'],
+        message: 'Please enter a valid email address or leave it blank.',
+      });
+    }
+    if (!isNonTeaching && val.roles.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['roles'],
+        message: 'Select at least one role for teaching staff.',
+      });
+    }
+    const unique = Array.from(new Set(val.roles));
+    if (unique.includes('assistant_teacher') && unique.length > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['roles'],
+        message:
+          'Assistant Teacher is an independent role and cannot be combined with Branch Head or Class Teacher.',
+      });
+    }
+  });
+
+export const updateStaffProfileSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().max(160).optional().default(''),
+    phone: z.string().trim().min(5).max(24),
+    designation: z.string().trim().max(120).optional(),
+    staffType: z.enum(['teaching', 'non_teaching']).optional(),
+    photoUrl: photoUrlSchema,
+    bankDetails: bankDetailsInputSchema,
+  })
+  .superRefine((val, ctx) => {
+    if (val.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.email)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email'],
+        message: 'Please enter a valid email address.',
+      });
+    }
+  });
+
+export const updateStaffAccessSchema = z.object({
+  hasAppAccess: z.boolean(),
+  email: z.string().trim().max(160).optional(),
   appBaseUrl: z.string().optional(),
 });
 
-export const updateStaffProfileSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  email: z.string().trim().email('Please enter a valid email address'),
-  phone: z.string().trim().min(5).max(24),
-  designation: z.string().trim().max(120).optional(),
-  photoUrl: photoUrlSchema,
+export const updateStaffSalarySchema = z.object({
+  monthlySalary: z.number().min(0).max(5_000_000),
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, 'Month must be in YYYY-MM format')
+    .optional(),
 });
 
 export const updateStaffRolesSchema = z.object({
@@ -255,7 +366,44 @@ export const bulkStaffSchema = z.object({
   appBaseUrl: z.string().optional(),
 });
 
-const STAFF_RETURNING_COLS = `sm.id, sm.owner_id AS "ownerId", sm.employee_code AS "employeeCode", sm.name, sm.email, sm.designation, sm.branch_id AS "branchId", sm.phone, sm.roles, sm.assigned_class AS "assignedClass", sm.assigned_division AS "assignedDivision", COALESCE(sm.assigned_subjects, '[]'::jsonb) AS "assignedSubjects", sm.login_username AS "loginUsername", sm.temp_password AS "tempPassword", sm.credentials_sent_at AS "credentialsSentAt", sm.photo_url AS "photoUrl", COALESCE(sss.today_status, 'Not Marked') AS "todayStatus", COALESCE(sss.leave_status, 'None') AS "leaveStatus", COALESCE(sss.leave_reason, '') AS "leaveReason", COALESCE(NULLIF(TRIM(sm.joined_session), ''), '2026-27') AS "joinedSession"`;
+const STAFF_RETURNING_COLS = `sm.id, sm.owner_id AS "ownerId", sm.employee_code AS "employeeCode", sm.name, sm.email, sm.designation, sm.branch_id AS "branchId", sm.phone, sm.roles, sm.assigned_class AS "assignedClass", sm.assigned_division AS "assignedDivision", COALESCE(sm.assigned_subjects, '[]'::jsonb) AS "assignedSubjects", sm.login_username AS "loginUsername", sm.temp_password AS "tempPassword", sm.credentials_sent_at AS "credentialsSentAt", sm.photo_url AS "photoUrl", COALESCE(NULLIF(sm.staff_type, ''), 'teaching') AS "staffType", COALESCE(sm.has_app_access, TRUE) AS "hasAppAccess", COALESCE(sm.bank_account_holder, '') AS "bankAccountHolder", COALESCE(sm.bank_name, '') AS "bankName", COALESCE(sm.bank_account_number, '') AS "bankAccountNumber", COALESCE(sm.bank_ifsc, '') AS "bankIfsc", COALESCE(sm.bank_branch_name, '') AS "bankBranchName", COALESCE(sm.upi_id, '') AS "upiId", COALESCE(sm.monthly_salary, 0)::int AS "monthlySalary", sm.salary_updated_at AS "salaryUpdatedAt", COALESCE(sm.salary_updated_by, '') AS "salaryUpdatedBy", COALESCE(sss.today_status, 'Not Marked') AS "todayStatus", COALESCE(sss.leave_status, 'None') AS "leaveStatus", COALESCE(sss.leave_reason, '') AS "leaveReason", COALESCE(NULLIF(TRIM(sm.joined_session), ''), '2026-27') AS "joinedSession"`;
+
+function mapStaffRowForActor(row: Record<string, unknown>, actor: ActorContext) {
+  const isOwner = actor.role === 'owner';
+  const bankDetails = {
+    accountHolderName: String(row.bankAccountHolder || ''),
+    bankName: String(row.bankName || ''),
+    accountNumber: String(row.bankAccountNumber || ''),
+    ifscCode: String(row.bankIfsc || ''),
+    bankBranchName: String(row.bankBranchName || ''),
+    upiId: String(row.upiId || ''),
+  };
+  const {
+    bankAccountHolder: _h,
+    bankName: _n,
+    bankAccountNumber: _a,
+    bankIfsc: _i,
+    bankBranchName: _b,
+    upiId: _u,
+    monthlySalary,
+    salaryUpdatedAt,
+    salaryUpdatedBy,
+    ...rest
+  } = row;
+  return {
+    ...rest,
+    staffType: row.staffType === 'non_teaching' ? 'non_teaching' : 'teaching',
+    hasAppAccess: row.hasAppAccess !== false,
+    bankDetails,
+    ...(isOwner
+      ? {
+          monthlySalary: Number(monthlySalary || 0),
+          salaryUpdatedAt: salaryUpdatedAt || null,
+          salaryUpdatedBy: String(salaryUpdatedBy || ''),
+        }
+      : {}),
+  };
+}
 
 function buildStaffSelectSql(sessionParamIdx = 1): string {
   return `SELECT ${STAFF_RETURNING_COLS}
@@ -306,12 +454,14 @@ async function getStaffByIdForSession(
   runner: Pick<PoolClient, 'query'>,
   staffId: string,
   academicYear: string,
+  actor?: ActorContext,
 ) {
   const res = await runner.query(`${buildStaffSelectSql(1)} WHERE sm.id = $2`, [
     academicYear,
     staffId,
   ]);
-  return res.rows[0];
+  if (!res.rows[0]) return null;
+  return actor ? mapStaffRowForActor(res.rows[0], actor) : res.rows[0];
 }
 
 let staffColumnsEnsured = false;
@@ -321,9 +471,37 @@ async function ensureStaffColumns() {
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS photo_url TEXT;
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS assigned_subjects JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS joined_session VARCHAR(32) NOT NULL DEFAULT '2026-27';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'teaching';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS has_app_access BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(24) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_branch_name VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS upi_id VARCHAR(120) NOT NULL DEFAULT '';
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS monthly_salary INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS salary_updated_at TIMESTAMPTZ;
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS salary_updated_by VARCHAR(120) NOT NULL DEFAULT '';
     ALTER TABLE staff_members DROP COLUMN IF EXISTS basic_salary;
     ALTER TABLE staff_members DROP COLUMN IF EXISTS allowances;
     ALTER TABLE staff_members DROP COLUMN IF EXISTS deductions;
+
+    CREATE TABLE IF NOT EXISTS staff_salary_history (
+      id VARCHAR(64) PRIMARY KEY,
+      staff_id VARCHAR(64) NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+      month_key VARCHAR(7) NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      updated_by VARCHAR(120) NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (staff_id, month_key)
+    );
+
+    ALTER TABLE expenses ALTER COLUMN branch_id DROP NOT NULL;
+    ALTER TABLE expenses DROP CONSTRAINT IF EXISTS expenses_branch_id_fkey;
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_url TEXT;
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_file_name VARCHAR(200) NOT NULL DEFAULT '';
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_mime_type VARCHAR(120) NOT NULL DEFAULT '';
   `);
   staffColumnsEnsured = true;
 }
@@ -392,14 +570,41 @@ export const staffLeaveSchema = z.object({
   reason: z.string().max(300).optional(),
 });
 
+export const expenseCategoryEnum = z.enum([
+  'Rent',
+  'Snacks',
+  'Stationery',
+  'Utilities',
+  'Maintenance',
+  'Salary',
+  'Other',
+]);
+
+const billUrlSchema = z
+  .string()
+  .max(2_000)
+  .refine(
+    (v) => v === '' || v.startsWith('/api/storage/') || /^https?:\/\//i.test(v),
+    'Invalid bill attachment URL',
+  )
+  .optional()
+  .nullable();
+
 export const createExpenseSchema = z.object({
-  branchId: z.string().min(1),
-  category: z.enum(['Rent', 'Snacks', 'Stationery', 'Utilities', 'Maintenance']),
+  branchId: z.string().optional().nullable(),
+  isCommon: z.boolean().optional().default(false),
+  category: expenseCategoryEnum,
   description: z.string().min(2).max(240),
-  amount: z.number().min(0),
+  amount: z.number().positive('Amount must be greater than zero'),
   date: z.string().min(4).max(24),
   paymentMode: z.enum(['Petty Cash', 'UPI', 'Bank Transfer']),
+  billUrl: billUrlSchema,
+  billDataUrl: z.string().max(10_500_000).optional().nullable(),
+  billFileName: z.string().max(200).optional().default(''),
+  billMimeType: z.string().max(120).optional().default(''),
 });
+
+export const updateExpenseSchema = createExpenseSchema.partial();
 
 export const expenseDecisionSchema = z.object({
   decision: z.enum(['Approved', 'Rejected']),
@@ -419,6 +624,38 @@ export const createInventorySchema = z.object({
   unitPrice: z.number().min(0),
 });
 
+function resolveExpenseBillAttachment(input: {
+  billUrl?: string | null;
+  billDataUrl?: string | null;
+  billFileName?: string;
+  billMimeType?: string;
+  fallbackName?: string;
+}): {billUrl: string | null; billFileName: string; billMimeType: string} {
+  if (input.billDataUrl && input.billDataUrl.trim().startsWith('data:')) {
+    const dataUrl = input.billDataUrl.trim();
+    const isPdf = dataUrl.startsWith('data:application/pdf');
+    const saved = storageService.saveBase64File({
+      category: isPdf ? 'documents' : 'images',
+      folder: 'expenses',
+      fileName: input.billFileName || input.fallbackName || 'expense-bill',
+      dataUrl,
+    });
+    return {
+      billUrl: saved.url,
+      billFileName: clampStr(input.billFileName || saved.fileName, 200),
+      billMimeType: clampStr(input.billMimeType || saved.mimeType, 120),
+    };
+  }
+  const cleanUrl = input.billUrl ? input.billUrl.trim() : '';
+  return {
+    billUrl: cleanUrl || null,
+    billFileName: cleanUrl ? clampStr(input.billFileName || '', 200) : '',
+    billMimeType: cleanUrl ? clampStr(input.billMimeType || '', 120) : '',
+  };
+}
+
+const EXPENSE_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", category, description, amount, date, payment_mode AS "paymentMode", approval_status AS "approvalStatus", logged_by AS "loggedBy", bill_url AS "billUrl", COALESCE(bill_file_name, '') AS "billFileName", COALESCE(bill_mime_type, '') AS "billMimeType"`;
+
 export const operationsService = {
   async listStaff(actor: ActorContext) {
     await ensureStaffColumns();
@@ -428,38 +665,48 @@ export const operationsService = {
       `${buildStaffSelectSql(1)} ${isBranchScoped ? 'WHERE sm.branch_id = $2' : ''} ORDER BY sm.employee_code ASC`,
       isBranchScoped ? [activeSession, actor.assignedBranchId] : [activeSession],
     );
-    return res.rows;
+    return res.rows.map((r) => mapStaffRowForActor(r, actor));
   },
 
   async createStaff(input: z.infer<typeof createStaffSchema>, actor: ActorContext) {
     await ensureStaffColumns();
     const id = sanitizeId(`stf-${Date.now()}`);
-    const cleanEmail = clampStr(input.email.toLowerCase(), 160);
-    const roles = Array.from(new Set(input.roles));
+    const staffType = input.staffType === 'non_teaching' ? 'non_teaching' : 'teaching';
+    const hasAppAccess = input.hasAppAccess ?? staffType === 'teaching';
+    const cleanEmail = clampStr((input.email || '').trim().toLowerCase(), 160);
+    const roles = Array.from(new Set(input.roles || []));
     if (roles.includes('assistant_teacher') && roles.length > 1) {
       throw new HttpError(
         400,
         'Assistant Teacher is an independent role and cannot be combined with Branch Head or Class Teacher.',
       );
     }
-    const {assignedClass, assignedDivision} = resolveStaffClassPlacement(
-      roles,
-      input.assignedClass,
-      input.assignedDivision,
-    );
-    const assignedSubjects = normalizeAssignedSubjects(input.assignedSubjects);
-    const designation = buildDesignation(roles, assignedClass, input.designation);
-    const tempPassword = generateTempPassword();
-    const sentAt = new Date().toISOString();
+    const {assignedClass, assignedDivision} =
+      staffType === 'non_teaching'
+        ? {assignedClass: null, assignedDivision: null}
+        : resolveStaffClassPlacement(roles, input.assignedClass, input.assignedDivision);
+    const assignedSubjects =
+      staffType === 'non_teaching' ? [] : normalizeAssignedSubjects(input.assignedSubjects);
+    const designation =
+      input.designation && input.designation.trim()
+        ? clampStr(input.designation.trim(), 120)
+        : staffType === 'non_teaching'
+          ? 'Support Staff'
+          : buildDesignation(roles, assignedClass);
+    const bank = normalizeBankDetails(input.bankDetails);
+    const tempPassword = hasAppAccess ? generateTempPassword() : '';
+    const sentAt = hasAppAccess ? new Date().toISOString() : null;
     const appUrl = input.appBaseUrl || 'http://localhost:3001';
 
     return withTransaction(async (client) => {
-      const existingEmail = await client.query(
-        'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1)',
-        [cleanEmail],
-      );
-      if (existingEmail.rows[0]) {
-        throw new HttpError(409, `A staff account with email "${cleanEmail}" already exists.`);
+      if (cleanEmail) {
+        const existingEmail = await client.query(
+          'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1)',
+          [cleanEmail],
+        );
+        if (existingEmail.rows[0]) {
+          throw new HttpError(409, `A staff account with email "${cleanEmail}" already exists.`);
+        }
       }
 
       const branchRes = await client.query<{name: string}>('SELECT name FROM branches WHERE id = $1', [
@@ -467,8 +714,12 @@ export const operationsService = {
       ]);
       const branchName = branchRes.rows[0]?.name || 'Branch';
 
-      const countRes = await client.query<{cnt: string}>('SELECT COUNT(*)::text AS cnt FROM staff_members');
-      const nextNum = 101 + Number(countRes.rows[0]?.cnt || 0);
+      const codeRes = await client.query<{employee_code: string}>('SELECT employee_code FROM staff_members');
+      let nextNum = 101 + codeRes.rows.length;
+      for (const r of codeRes.rows) {
+        const m = /^EMP-(\d+)$/i.exec(r.employee_code);
+        if (m) nextNum = Math.max(nextNum, Number(m[1]) + 1);
+      }
       const employeeCode = `EMP-${nextNum}`;
 
       const cleanPhotoInput = input.photoUrl?.trim() ? input.photoUrl.trim() : null;
@@ -484,8 +735,14 @@ export const operationsService = {
 
       const joinedSession = await getGlobalActiveSessionName(client);
       await client.query(
-        `INSERT INTO staff_members (id, owner_id, employee_code, name, email, designation, branch_id, phone, roles, assigned_class, assigned_division, assigned_subjects, login_username, temp_password, credentials_sent_at, photo_url, today_status, leave_status, leave_reason, joined_session)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11::jsonb,$12,$13,$14,$15,'Not Marked','None','',$16)`,
+        `INSERT INTO staff_members (
+           id, owner_id, employee_code, name, email, designation, branch_id, phone, roles,
+           assigned_class, assigned_division, assigned_subjects, login_username, temp_password,
+           credentials_sent_at, photo_url, staff_type, has_app_access,
+           bank_account_holder, bank_name, bank_account_number, bank_ifsc, bank_branch_name, upi_id,
+           today_status, leave_status, leave_reason, joined_session
+         )
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,'Not Marked','None','',$24)`,
         [
           id,
           employeeCode,
@@ -498,42 +755,58 @@ export const operationsService = {
           assignedClass,
           assignedDivision,
           JSON.stringify(assignedSubjects),
-          cleanEmail,
+          hasAppAccess ? cleanEmail : '',
           tempPassword,
           sentAt,
           storedPhotoUrl,
+          staffType,
+          hasAppAccess,
+          bank.accountHolderName,
+          bank.bankName,
+          bank.accountNumber,
+          bank.ifscCode,
+          bank.bankBranchName,
+          bank.upiId,
           joinedSession,
         ],
       );
-      const staff = await getStaffByIdForSession(client, id, joinedSession);
-      const roleLabels = roles.map((r) => ROLE_TEXT[r]).join(', ');
+      const staff = await getStaffByIdForSession(client, id, joinedSession, actor);
+      const roleLabels =
+        roles.length > 0 ? roles.map((r) => ROLE_TEXT[r]).join(', ') : designation;
 
       const auditLog = await auditRepository.append(
         {
-          action: 'Staff Added & Credentials Prepared',
+          action:
+            staffType === 'non_teaching'
+              ? 'Non-Teaching Staff Added'
+              : hasAppAccess
+                ? 'Staff Added & Credentials Prepared'
+                : 'Staff Added (No App Access)',
           module: 'Staff',
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: input.branchId,
-          details: `Added ${staff.name} (${cleanEmail}) with role(s): ${roleLabels}${assignedClass ? ` — ${assignedClass} ${assignedDivision || ''}` : ''}${assignedSubjects.length > 0 ? ` · Subjects: ${assignedSubjects.join(', ')}` : ''}. Login invite prepared for ${cleanEmail}.`,
+          details: `Added ${staff.name} (${staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'} · ${roleLabels}${hasAppAccess ? ` · App Access ON` : ` · App Access OFF`}${bank.bankName ? ` · Bank: ${bank.bankName}` : ''}).`,
         },
         client,
       );
 
-      const emailDispatch = {
-        to: cleanEmail,
-        staffName: staff.name,
-        appUrl,
-        username: cleanEmail,
-        tempPassword,
-        roles,
-        branchName,
-        assignedClass,
-        assignedDivision,
-        assignedSubjects,
-        dispatchedVia: 'prepared' as const,
-        note: 'Credentials saved in database. Email preview ready to copy or open in your mail app.',
-      };
+      const emailDispatch = hasAppAccess && cleanEmail
+        ? {
+            to: cleanEmail,
+            staffName: staff.name,
+            appUrl,
+            username: cleanEmail,
+            tempPassword,
+            roles,
+            branchName,
+            assignedClass,
+            assignedDivision,
+            assignedSubjects,
+            dispatchedVia: 'prepared' as const,
+            note: 'Credentials saved in database. Email preview ready to copy or open in your mail app.',
+          }
+        : null;
 
       return {staff, auditLog, emailDispatch};
     });
@@ -545,15 +818,32 @@ export const operationsService = {
     actor: ActorContext,
   ) {
     await ensureStaffColumns();
-    const cleanEmail = clampStr(input.email.toLowerCase(), 160);
+    const cleanEmail = clampStr((input.email || '').trim().toLowerCase(), 160);
     return withTransaction(async (client) => {
       const existing = await client.query<{
         branch_id: string;
         name: string;
         designation: string;
         photo_url: string | null;
+        staff_type: string;
+        has_app_access: boolean;
+        bank_account_holder: string;
+        bank_name: string;
+        bank_account_number: string;
+        bank_ifsc: string;
+        bank_branch_name: string;
+        upi_id: string;
       }>(
-        'SELECT branch_id, name, designation, photo_url FROM staff_members WHERE id = $1',
+        `SELECT branch_id, name, designation, photo_url,
+                COALESCE(NULLIF(staff_type, ''), 'teaching') AS staff_type,
+                COALESCE(has_app_access, TRUE) AS has_app_access,
+                COALESCE(bank_account_holder, '') AS bank_account_holder,
+                COALESCE(bank_name, '') AS bank_name,
+                COALESCE(bank_account_number, '') AS bank_account_number,
+                COALESCE(bank_ifsc, '') AS bank_ifsc,
+                COALESCE(bank_branch_name, '') AS bank_branch_name,
+                COALESCE(upi_id, '') AS upi_id
+         FROM staff_members WHERE id = $1`,
         [id],
       );
       const target = existing.rows[0];
@@ -562,12 +852,17 @@ export const operationsService = {
         throw new HttpError(403, 'Branch Head can only update staff in their assigned branch.');
       }
 
-      const dupEmail = await client.query(
-        'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1) AND id <> $2',
-        [cleanEmail, id],
-      );
-      if (dupEmail.rows[0]) {
-        throw new HttpError(409, `Another staff account with email "${cleanEmail}" already exists.`);
+      if (target.has_app_access && !cleanEmail) {
+        throw new HttpError(400, 'Email ID is required while app access is enabled.');
+      }
+      if (cleanEmail) {
+        const dupEmail = await client.query(
+          'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1) AND id <> $2',
+          [cleanEmail, id],
+        );
+        if (dupEmail.rows[0]) {
+          throw new HttpError(409, `Another staff account with email "${cleanEmail}" already exists.`);
+        }
       }
 
       let nextPhotoUrl: string | null = target.photo_url;
@@ -594,27 +889,52 @@ export const operationsService = {
         input.designation !== undefined && input.designation.trim()
           ? clampStr(input.designation.trim(), 120)
           : target.designation;
+      const nextStaffType = input.staffType || target.staff_type;
+      const nextBank = input.bankDetails
+        ? normalizeBankDetails(input.bankDetails)
+        : {
+            accountHolderName: target.bank_account_holder,
+            bankName: target.bank_name,
+            accountNumber: target.bank_account_number,
+            ifscCode: target.bank_ifsc,
+            bankBranchName: target.bank_branch_name,
+            upiId: target.upi_id,
+          };
 
       const activeSession = await getActiveAcademicSessionName(client, actor);
       await client.query(
         `UPDATE staff_members
          SET name = $1,
              email = $2,
-             login_username = $2,
+             login_username = CASE WHEN COALESCE(has_app_access, TRUE) THEN $2 ELSE login_username END,
              phone = $3,
              designation = $4,
-             photo_url = $5
-         WHERE id = $6`,
+             photo_url = $5,
+             staff_type = $6,
+             bank_account_holder = $7,
+             bank_name = $8,
+             bank_account_number = $9,
+             bank_ifsc = $10,
+             bank_branch_name = $11,
+             upi_id = $12
+         WHERE id = $13`,
         [
           clampStr(input.name, 100),
           cleanEmail,
           clampStr(input.phone, 24),
           nextDesignation,
           nextPhotoUrl,
+          nextStaffType,
+          nextBank.accountHolderName,
+          nextBank.bankName,
+          nextBank.accountNumber,
+          nextBank.ifscCode,
+          nextBank.bankBranchName,
+          nextBank.upiId,
           id,
         ],
       );
-      const staff = await getStaffByIdForSession(client, id, activeSession);
+      const staff = await getStaffByIdForSession(client, id, activeSession, actor);
       const auditLog = await auditRepository.append(
         {
           action: 'Staff Profile Updated',
@@ -622,13 +942,269 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: staff.branchId,
-          details: `Updated profile details for ${staff.name} (${staff.employeeCode}).`,
+          details: `Updated profile details${input.bankDetails ? ' and bank details' : ''} for ${staff.name} (${staff.employeeCode}).`,
         },
         client,
       );
 
       return {staff, auditLog};
     });
+  },
+
+  async updateStaffAccess(
+    id: string,
+    input: z.infer<typeof updateStaffAccessSchema>,
+    actor: ActorContext,
+  ) {
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      throw new HttpError(403, 'Only Admin and Super Admin can edit app access for staff.');
+    }
+    await ensureStaffColumns();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        name: string;
+        email: string;
+        branch_id: string;
+        roles: z.infer<typeof staffRoleEnum>[];
+        assigned_class: string | null;
+        assigned_division: string | null;
+        assigned_subjects: string[] | null;
+        temp_password: string;
+        staff_type: string;
+      }>(
+        `SELECT id, name, COALESCE(email, '') AS email, branch_id, roles, assigned_class, assigned_division, assigned_subjects, COALESCE(temp_password, '') AS temp_password, COALESCE(NULLIF(staff_type, ''), 'teaching') AS staff_type
+         FROM staff_members WHERE id = $1`,
+        [id],
+      );
+      const stf = existing.rows[0];
+      if (!stf) throw new HttpError(404, 'Staff member not found');
+
+      const nextEmail = clampStr((input.email !== undefined ? input.email : stf.email).trim().toLowerCase(), 160);
+      if (input.hasAppAccess) {
+        if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          throw new HttpError(400, 'Enter a valid email address before enabling app access.');
+        }
+        const dup = await client.query(
+          'SELECT id FROM staff_members WHERE LOWER(email) = LOWER($1) AND id <> $2',
+          [nextEmail, id],
+        );
+        if (dup.rows[0]) {
+          throw new HttpError(409, `Another staff account with email "${nextEmail}" already exists.`);
+        }
+      }
+
+      const nextTempPass = input.hasAppAccess ? stf.temp_password || generateTempPassword() : stf.temp_password;
+      const sentAt = input.hasAppAccess ? new Date().toISOString() : null;
+
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      await client.query(
+        `UPDATE staff_members
+         SET has_app_access = $1,
+             email = $2,
+             login_username = CASE WHEN $1 THEN $2 ELSE login_username END,
+             temp_password = $3,
+             credentials_sent_at = CASE WHEN $1 THEN COALESCE(credentials_sent_at, $4) ELSE credentials_sent_at END
+         WHERE id = $5`,
+        [input.hasAppAccess, nextEmail, nextTempPass, sentAt, id],
+      );
+
+      const branchRes = await client.query<{name: string}>('SELECT name FROM branches WHERE id = $1', [
+        stf.branch_id,
+      ]);
+      const branchName = branchRes.rows[0]?.name || 'Branch';
+
+      const staff = await getStaffByIdForSession(client, id, activeSession, actor);
+      const auditLog = await auditRepository.append(
+        {
+          action: input.hasAppAccess ? 'Staff App Access Enabled' : 'Staff App Access Disabled',
+          module: 'Staff',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: stf.branch_id,
+          details: `${actor.roleLabel} turned app access ${input.hasAppAccess ? 'ON' : 'OFF'} for ${stf.name} (${stf.staff_type === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}).`,
+        },
+        client,
+      );
+
+      const emailDispatch = input.hasAppAccess && nextEmail
+        ? {
+            to: nextEmail,
+            staffName: stf.name,
+            appUrl: input.appBaseUrl || 'http://localhost:3001',
+            username: nextEmail,
+            tempPassword: nextTempPass,
+            roles: stf.roles || [],
+            branchName,
+            assignedClass: stf.assigned_class,
+            assignedDivision: stf.assigned_division,
+            assignedSubjects: stf.assigned_subjects || [],
+            dispatchedVia: 'prepared' as const,
+            note: 'App access enabled and credentials ready to share.',
+          }
+        : null;
+
+      return {staff, auditLog, emailDispatch};
+    });
+  },
+
+  async updateStaffSalary(
+    id: string,
+    input: z.infer<typeof updateStaffSalarySchema>,
+    actor: ActorContext,
+  ) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can set or edit staff salary.');
+    }
+    await ensureStaffColumns();
+    const amount = Math.max(0, Math.round(input.monthlySalary));
+    const monthKey = input.month || currentMonthKey();
+
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string;
+        branch_id: string;
+        monthly_salary: number;
+      }>(
+        'SELECT id, name, employee_code, branch_id, COALESCE(monthly_salary, 0)::int AS monthly_salary FROM staff_members WHERE id = $1',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Staff member not found');
+
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      await client.query(
+        `UPDATE staff_members
+         SET monthly_salary = $1,
+             salary_updated_at = NOW(),
+             salary_updated_by = $2
+         WHERE id = $3`,
+        [amount, actor.name, id],
+      );
+
+      const histId = sanitizeId(`sal-${id}-${monthKey}`);
+      await client.query(
+        `INSERT INTO staff_salary_history (id, staff_id, month_key, amount, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (staff_id, month_key) DO UPDATE SET
+           amount = EXCLUDED.amount,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [histId, id, monthKey, amount, actor.name],
+      );
+
+      const staff = await getStaffByIdForSession(client, id, activeSession, actor);
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Staff Salary Updated',
+          module: 'Salary',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: target.branch_id,
+          details: `Updated monthly salary for ${target.name} (${target.employee_code}) from ₹${target.monthly_salary.toLocaleString('en-IN')} to ₹${amount.toLocaleString('en-IN')} (Month: ${monthKey}).`,
+        },
+        client,
+      );
+
+      return {staff, month: monthKey, monthlySalary: amount, auditLog};
+    });
+  },
+
+  async getSalaryReport(monthKey: string, actor: ActorContext) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can access the bank salary report.');
+    }
+    await ensureStaffColumns();
+    const cleanMonth = /^\d{4}-\d{2}$/.test(monthKey) ? monthKey : currentMonthKey();
+    const res = await pool.query<{
+      id: string;
+      employeeCode: string;
+      name: string;
+      designation: string;
+      staffType: string;
+      hasAppAccess: boolean;
+      branchId: string;
+      branchName: string;
+      phone: string;
+      bankAccountHolder: string;
+      bankName: string;
+      bankAccountNumber: string;
+      bankIfsc: string;
+      bankBranchName: string;
+      upiId: string;
+      monthlySalary: number;
+      salaryUpdatedAt: string | null;
+      salaryUpdatedBy: string;
+    }>(
+      `SELECT sm.id,
+              sm.employee_code AS "employeeCode",
+              sm.name,
+              sm.designation,
+              COALESCE(NULLIF(sm.staff_type, ''), 'teaching') AS "staffType",
+              COALESCE(sm.has_app_access, TRUE) AS "hasAppAccess",
+              sm.branch_id AS "branchId",
+              COALESCE(b.name, 'Main Branch') AS "branchName",
+              sm.phone,
+              COALESCE(sm.bank_account_holder, '') AS "bankAccountHolder",
+              COALESCE(sm.bank_name, '') AS "bankName",
+              COALESCE(sm.bank_account_number, '') AS "bankAccountNumber",
+              COALESCE(sm.bank_ifsc, '') AS "bankIfsc",
+              COALESCE(sm.bank_branch_name, '') AS "bankBranchName",
+              COALESCE(sm.upi_id, '') AS "upiId",
+              COALESCE(ssh.amount, sm.monthly_salary, 0)::int AS "monthlySalary",
+              COALESCE(ssh.updated_at, sm.salary_updated_at)::text AS "salaryUpdatedAt",
+              COALESCE(NULLIF(ssh.updated_by, ''), sm.salary_updated_by, '') AS "salaryUpdatedBy"
+       FROM staff_members sm
+       LEFT JOIN branches b ON b.id = sm.branch_id
+       LEFT JOIN staff_salary_history ssh
+         ON ssh.staff_id = sm.id AND ssh.month_key = $1
+       ORDER BY b.name ASC, sm.employee_code ASC`,
+      [cleanMonth],
+    );
+
+    const rows = res.rows.map((r) => {
+      const bankDetails = {
+        accountHolderName: r.bankAccountHolder,
+        bankName: r.bankName,
+        accountNumber: r.bankAccountNumber,
+        ifscCode: r.bankIfsc,
+        bankBranchName: r.bankBranchName,
+        upiId: r.upiId,
+      };
+      const hasCompleteBankDetails = isBankDetailsComplete(bankDetails);
+      return {
+        id: r.id,
+        employeeCode: r.employeeCode,
+        name: r.name,
+        designation: r.designation,
+        staffType: r.staffType === 'non_teaching' ? 'non_teaching' : 'teaching',
+        hasAppAccess: r.hasAppAccess !== false,
+        branchId: r.branchId,
+        branchName: r.branchName,
+        phone: r.phone,
+        bankDetails,
+        hasCompleteBankDetails,
+        monthlySalary: Number(r.monthlySalary || 0),
+        salaryUpdatedAt: r.salaryUpdatedAt,
+        salaryUpdatedBy: r.salaryUpdatedBy,
+      };
+    });
+
+    const totalAmount = rows.reduce((sum, r) => sum + r.monthlySalary, 0);
+    const readyCount = rows.filter((r) => r.monthlySalary > 0 && r.hasCompleteBankDetails).length;
+    const missingBankCount = rows.filter((r) => r.monthlySalary > 0 && !r.hasCompleteBankDetails).length;
+
+    return {
+      month: cleanMonth,
+      generatedAt: new Date().toISOString(),
+      totalStaff: rows.length,
+      totalAmount,
+      readyCount,
+      missingBankCount,
+      rows,
+    };
   },
 
   async updateStaffRoles(
@@ -1185,33 +1761,52 @@ export const operationsService = {
   },
 
   async listExpenses(actor: ActorContext) {
+    if (actor.role !== 'owner') {
+      return [];
+    }
+    await ensureStaffColumns();
     const activeSession = await getActiveAcademicSessionName(pool, actor);
-    const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", branch_id AS "branchId", category, description, amount, date, payment_mode AS "paymentMode", approval_status AS "approvalStatus", logged_by AS "loggedBy"
+      `SELECT ${EXPENSE_SELECT_COLS}
        FROM expenses
-       WHERE academic_year = $1 ${isBranchScoped ? 'AND branch_id = $2' : ''}
+       WHERE academic_year = $1
        ORDER BY date DESC, created_at DESC`,
-      isBranchScoped ? [activeSession, actor.assignedBranchId] : [activeSession],
+      [activeSession],
     );
     return res.rows;
   },
 
   async createExpense(input: z.infer<typeof createExpenseSchema>, actor: ActorContext) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can add or manage expenses.');
+    }
+    await ensureStaffColumns();
     const activeSession = await getActiveAcademicSessionName(pool, actor);
     const id = sanitizeId(`exp-${Date.now()}`);
     const amount = Math.max(0, Math.round(input.amount));
-    const needsApproval = amount > EXPENSE_APPROVAL_THRESHOLD && actor.role !== 'super_admin';
-    const approvalStatus = needsApproval ? 'Pending Super Admin Approval' : 'Approved';
+    const isCommon = Boolean(input.isCommon || !input.branchId || input.branchId === 'COMMON' || input.branchId === 'ALL');
+    const branchIdVal = isCommon ? null : String(input.branchId);
+    const approvalStatus = 'Approved';
+    const bill = resolveExpenseBillAttachment({
+      billUrl: input.billUrl,
+      billDataUrl: input.billDataUrl,
+      billFileName: input.billFileName,
+      billMimeType: input.billMimeType,
+      fallbackName: input.description,
+    });
 
     return withTransaction(async (client) => {
       const res = await client.query(
-        `INSERT INTO expenses (id, owner_id, branch_id, category, description, amount, date, payment_mode, approval_status, logged_by, academic_year)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", category, description, amount, date, payment_mode AS "paymentMode", approval_status AS "approvalStatus", logged_by AS "loggedBy"`,
+        `INSERT INTO expenses (
+           id, owner_id, branch_id, is_common, category, description, amount, date,
+           payment_mode, approval_status, logged_by, bill_url, bill_file_name, bill_mime_type, academic_year
+         )
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         RETURNING ${EXPENSE_SELECT_COLS}`,
         [
           id,
-          input.branchId,
+          branchIdVal,
+          isCommon,
           input.category,
           clampStr(input.description, 240),
           amount,
@@ -1219,24 +1814,129 @@ export const operationsService = {
           input.paymentMode,
           approvalStatus,
           actor.name,
+          bill.billUrl,
+          bill.billFileName,
+          bill.billMimeType,
           activeSession,
         ],
       );
       const expense = res.rows[0];
-      let auditLog = null;
-      if (needsApproval) {
-        auditLog = await auditRepository.append(
-          {
-            action: 'High-Value Expense Submitted',
-            module: 'Expenses',
-            actorName: actor.name,
-            actorRole: actor.roleLabel,
-            branchId: expense.branchId,
-            details: `Logged ₹${amount.toLocaleString('en-IN')} (${expense.category}) — routed for Super Admin approval.`,
-          },
-          client,
-        );
+      const auditLog = await auditRepository.append(
+        {
+          action: isCommon ? 'Common Expense Added' : 'Branch Expense Added',
+          module: 'Expenses',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: isCommon ? 'ALL' : String(branchIdVal),
+          details: `Owner logged ₹${amount.toLocaleString('en-IN')} (${expense.category}${isCommon ? ' · Common Expense' : ''})${bill.billUrl ? ' with bill attached' : ''}.`,
+        },
+        client,
+      );
+      return {expense, auditLog};
+    });
+  },
+
+  async updateExpense(id: string, input: z.infer<typeof updateExpenseSchema>, actor: ActorContext) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can edit expenses.');
+    }
+    await ensureStaffColumns();
+    return withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        branch_id: string | null;
+        is_common: boolean;
+        category: string;
+        description: string;
+        amount: number;
+        date: string;
+        payment_mode: string;
+        bill_url: string | null;
+        bill_file_name: string;
+        bill_mime_type: string;
+      }>(
+        `SELECT branch_id, COALESCE(is_common, FALSE) AS is_common, category, description, amount, date, payment_mode, bill_url, COALESCE(bill_file_name, '') AS bill_file_name, COALESCE(bill_mime_type, '') AS bill_mime_type
+         FROM expenses WHERE id = $1`,
+        [id],
+      );
+      const target = existingRes.rows[0];
+      if (!target) throw new HttpError(404, 'Expense not found');
+
+      const nextIsCommon =
+        input.isCommon !== undefined
+          ? input.isCommon
+          : input.branchId !== undefined
+            ? !input.branchId || input.branchId === 'COMMON' || input.branchId === 'ALL'
+            : target.is_common;
+      const nextBranchId = nextIsCommon
+        ? null
+        : input.branchId !== undefined
+          ? String(input.branchId)
+          : target.branch_id;
+      const nextAmount = input.amount !== undefined ? Math.max(0, Math.round(input.amount)) : target.amount;
+      const nextCategory = input.category || target.category;
+      const nextDesc = input.description !== undefined ? clampStr(input.description, 240) : target.description;
+      const nextDate = input.date || target.date;
+      const nextMode = input.paymentMode || target.payment_mode;
+
+      let nextBillUrl = target.bill_url;
+      let nextBillFileName = target.bill_file_name;
+      let nextBillMimeType = target.bill_mime_type;
+      if (input.billDataUrl !== undefined || input.billUrl !== undefined) {
+        const resolved = resolveExpenseBillAttachment({
+          billUrl: input.billUrl,
+          billDataUrl: input.billDataUrl,
+          billFileName: input.billFileName,
+          billMimeType: input.billMimeType,
+          fallbackName: nextDesc,
+        });
+        if (target.bill_url && target.bill_url !== resolved.billUrl) {
+          storageService.deleteByUrl(target.bill_url);
+        }
+        nextBillUrl = resolved.billUrl;
+        nextBillFileName = resolved.billFileName;
+        nextBillMimeType = resolved.billMimeType;
       }
+
+      const res = await client.query(
+        `UPDATE expenses
+         SET branch_id = $1,
+             is_common = $2,
+             category = $3,
+             description = $4,
+             amount = $5,
+             date = $6,
+             payment_mode = $7,
+             bill_url = $8,
+             bill_file_name = $9,
+             bill_mime_type = $10
+         WHERE id = $11
+         RETURNING ${EXPENSE_SELECT_COLS}`,
+        [
+          nextBranchId,
+          nextIsCommon,
+          nextCategory,
+          nextDesc,
+          nextAmount,
+          nextDate,
+          nextMode,
+          nextBillUrl,
+          nextBillFileName,
+          nextBillMimeType,
+          id,
+        ],
+      );
+      const expense = res.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Expense Updated',
+          module: 'Expenses',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: nextIsCommon ? 'ALL' : String(nextBranchId || 'ALL'),
+          details: `Owner updated ₹${nextAmount.toLocaleString('en-IN')} ${nextCategory} entry (${nextDesc}).`,
+        },
+        client,
+      );
       return {expense, auditLog};
     });
   },
@@ -1249,15 +1949,16 @@ export const operationsService = {
   ) {
     return withTransaction(async (client) => {
       const existing = await client.query<{
-        branch_id: string;
+        branch_id: string | null;
+        is_common: boolean;
         amount: number;
         description: string;
-      }>('SELECT branch_id, amount, description FROM expenses WHERE id = $1', [id]);
+      }>('SELECT branch_id, COALESCE(is_common, FALSE) AS is_common, amount, description FROM expenses WHERE id = $1', [id]);
       if (!existing.rows[0]) throw new HttpError(404, 'Expense not found');
 
       const res = await client.query(
         `UPDATE expenses SET approval_status = $1 WHERE id = $2
-         RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", category, description, amount, date, payment_mode AS "paymentMode", approval_status AS "approvalStatus", logged_by AS "loggedBy"`,
+         RETURNING ${EXPENSE_SELECT_COLS}`,
         [decision, id],
       );
       const cleanReason = reason ? clampStr(reason, 300) : '';
@@ -1267,7 +1968,7 @@ export const operationsService = {
           module: 'Expenses',
           actorName: actor.name,
           actorRole: actor.roleLabel,
-          branchId: existing.rows[0].branch_id,
+          branchId: existing.rows[0].is_common || !existing.rows[0].branch_id ? 'ALL' : existing.rows[0].branch_id,
           details: `Super Admin ${decision.toLowerCase()} ₹${existing.rows[0].amount.toLocaleString('en-IN')} expense (${existing.rows[0].description}).${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
         },
         client,
@@ -1277,28 +1978,34 @@ export const operationsService = {
   },
 
   async deleteExpense(id: string, actor: ActorContext) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can delete expenses.');
+    }
+    await ensureStaffColumns();
     return withTransaction(async (client) => {
       const existing = await client.query<{
-        branch_id: string;
+        branch_id: string | null;
+        is_common: boolean;
         amount: number;
         category: string;
         description: string;
-      }>('SELECT branch_id, amount, category, description FROM expenses WHERE id = $1', [id]);
+        bill_url: string | null;
+      }>('SELECT branch_id, COALESCE(is_common, FALSE) AS is_common, amount, category, description, bill_url FROM expenses WHERE id = $1', [id]);
       const target = existing.rows[0];
       if (!target) throw new HttpError(404, 'Expense not found');
-      if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
-        throw new HttpError(403, 'Branch Head cannot delete expenses of another branch.');
-      }
 
       await client.query('DELETE FROM expenses WHERE id = $1', [id]);
+      if (target.bill_url) {
+        storageService.deleteByUrl(target.bill_url);
+      }
       const auditLog = await auditRepository.append(
         {
           action: 'Expense Deleted',
           module: 'Expenses',
           actorName: actor.name,
           actorRole: actor.roleLabel,
-          branchId: target.branch_id,
-          details: `Deleted ₹${target.amount.toLocaleString('en-IN')} ${target.category} entry (${target.description}).`,
+          branchId: target.is_common || !target.branch_id ? 'ALL' : target.branch_id,
+          details: `Owner deleted ₹${target.amount.toLocaleString('en-IN')} ${target.category} entry (${target.description}).`,
         },
         client,
       );
@@ -1414,7 +2121,7 @@ export const operationsService = {
       `SELECT ${LEAVE_SELECT_COLS}
        FROM staff_leave_requests r
        JOIN branches b ON b.id = r.branch_id
-       WHERE r.academic_year = $3 AND (r.applicant_role <> 'super_admin' OR $1 = 'super_admin' OR r.user_id = $2)
+       WHERE r.academic_year = $3 AND (r.applicant_role <> 'super_admin' OR $1 IN ('super_admin', 'owner') OR r.user_id = $2)
        ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at DESC
        LIMIT 200`,
       [actor.role, actor.userId, activeSession],

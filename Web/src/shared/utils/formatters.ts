@@ -45,6 +45,81 @@ export function formatTime12(timeStr?: string | null): string {
   return `${h12}:${mm} ${suffix}`;
 }
 
+export interface ParsedClassShift {
+  startTime: string;
+  endTime: string;
+  startMinutes: number;
+  endMinutes: number;
+  totalMinutes: number;
+  label: string;
+}
+
+function to24From12Str(time12: string): string | null {
+  const m = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(time12.trim());
+  if (!m) return null;
+  let hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const suffix = m[3].toUpperCase();
+  if (Number.isNaN(hh) || Number.isNaN(mm) || hh < 1 || hh > 12 || mm < 0 || mm > 59) {
+    return null;
+  }
+  if (suffix === 'PM' && hh < 12) hh += 12;
+  if (suffix === 'AM' && hh === 12) hh = 0;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function time24ToMinutes(time24: string): number {
+  const [hh, mm] = time24.split(':').map(Number);
+  return (hh || 0) * 60 + (mm || 0);
+}
+
+export function parseClassShiftTimes(shift?: string | null): ParsedClassShift | null {
+  const raw = (shift || '').trim();
+  if (!raw) return null;
+
+  let startTime: string | null = null;
+  let endTime: string | null = null;
+
+  const m12 = /(\d{1,2}:\d{2}\s*[AP]M)\s*[-–—]\s*(\d{1,2}:\d{2}\s*[AP]M)/i.exec(raw);
+  if (m12) {
+    startTime = to24From12Str(m12[1]);
+    endTime = to24From12Str(m12[2]);
+  } else {
+    const m24 = /(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/.exec(raw);
+    if (m24) {
+      const [sh, sm] = m24[1].split(':').map(Number);
+      const [eh, em] = m24[2].split(':').map(Number);
+      if (sh <= 23 && sm <= 59 && eh <= 23 && em <= 59) {
+        startTime = `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`;
+        endTime = `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`;
+      }
+    }
+  }
+
+  if (!startTime || !endTime) return null;
+  const startMinutes = time24ToMinutes(startTime);
+  const endMinutes = time24ToMinutes(endTime);
+  if (endMinutes <= startMinutes) return null;
+
+  return {
+    startTime,
+    endTime,
+    startMinutes,
+    endMinutes,
+    totalMinutes: endMinutes - startMinutes,
+    label: raw,
+  };
+}
+
+export function formatDurationCompact(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0) return `${hrs}h`;
+  return `${mins}m`;
+}
+
 export function formatTimestamp12(ts?: string | null): string {
   const raw = (ts || '').trim();
   if (!raw) return '—';

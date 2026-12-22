@@ -12,6 +12,7 @@ declare global {
 
 const VALID_ROLES: UserRole[] = [
   'super_admin',
+  'owner',
   'admin',
   'principal',
   'vice_principal',
@@ -24,6 +25,8 @@ function defaultActorName(role: UserRole): string {
   switch (role) {
     case 'super_admin':
       return 'Dr. Radhika Deshmukh';
+    case 'owner':
+      return 'Rajendra Deshmukh';
     case 'admin':
       return 'Suresh Nair';
     case 'principal':

@@ -11,16 +11,24 @@ import {
   operationsService,
   staffAttendanceSchema,
   staffLeaveSchema,
+  updateExpenseSchema,
+  updateStaffAccessSchema,
   updateStaffProfileSchema,
   updateStaffRolesSchema,
+  updateStaffSalarySchema,
 } from './operations.service.js';
-import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
+import {
+  createSalarySheetSchema,
+  salarySheetsService,
+  updateSalarySheetSchema,
+} from './salarySheets.service.js';
+import {enforceBranchAccess, HttpError, requireRoles} from '../../middleware/requireRole.js';
 
 export const operationsRouter = Router();
 
 operationsRouter.get(
   '/staff',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.listStaff(req.actor));
@@ -105,6 +113,139 @@ operationsRouter.patch(
   },
 );
 
+operationsRouter.patch(
+  '/staff/:id/access',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (req.actor.role !== 'super_admin' && req.actor.role !== 'admin') {
+        throw new HttpError(403, 'Only Admin and Super Admin can edit app access for staff.');
+      }
+      const parsed = updateStaffAccessSchema.parse(req.body);
+      res.json(
+        await operationsService.updateStaffAccess(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/staff/:id/salary',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateStaffSalarySchema.parse(req.body);
+      res.json(
+        await operationsService.updateStaffSalary(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/salaries/report',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+      res.json(await operationsService.getSalaryReport(month, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/salary-sheets/preview-attendance',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+      const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+      res.json(await salarySheetsService.previewAttendance(from, to, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/salary-sheets',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await salarySheetsService.list(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/salary-sheets/:id',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await salarySheetsService.getById(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/salary-sheets',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createSalarySheetSchema.parse(req.body);
+      res.status(201).json(await salarySheetsService.create(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/salary-sheets/:id',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateSalarySheetSchema.parse(req.body);
+      res.json(await salarySheetsService.update(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/salary-sheets/:id/mark-done',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await salarySheetsService.markDone(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.delete(
+  '/salary-sheets/:id',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await salarySheetsService.remove(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 operationsRouter.post(
   '/staff/:id/resend-credentials',
   requireRoles('super_admin', 'admin'),
@@ -153,7 +294,7 @@ operationsRouter.patch(
 
 operationsRouter.patch(
   '/staff/:id/leave',
-  requireRoles('super_admin', 'admin', 'branch_head'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = staffLeaveSchema.parse(req.body);
@@ -173,7 +314,7 @@ operationsRouter.patch(
 
 operationsRouter.get(
   '/expenses',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('owner'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.listExpenses(req.actor));
@@ -185,11 +326,10 @@ operationsRouter.get(
 
 operationsRouter.post(
   '/expenses',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('owner'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = createExpenseSchema.parse(req.body);
-      enforceBranchAccess(req, parsed.branchId);
       res.status(201).json(await operationsService.createExpense(parsed, req.actor));
     } catch (err) {
       next(err);
@@ -198,8 +338,21 @@ operationsRouter.post(
 );
 
 operationsRouter.patch(
+  '/expenses/:id',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateExpenseSchema.parse(req.body);
+      res.json(await operationsService.updateExpense(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
   '/expenses/:id/decision',
-  requireRoles('super_admin'),
+  requireRoles('owner'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = expenseDecisionSchema.parse(req.body);
@@ -219,7 +372,7 @@ operationsRouter.patch(
 
 operationsRouter.delete(
   '/expenses/:id',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('owner'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.deleteExpense(String(req.params.id), req.actor));
@@ -231,7 +384,7 @@ operationsRouter.delete(
 
 operationsRouter.get(
   '/inventory',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.listInventory(req.actor));
@@ -284,7 +437,7 @@ operationsRouter.delete(
 
 operationsRouter.get(
   '/leaves',
-  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'teacher'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const requests = await operationsService.listLeaveRequests(req.actor);
@@ -310,7 +463,7 @@ operationsRouter.post(
 
 operationsRouter.patch(
   '/leaves/:id/decision',
-  requireRoles('super_admin', 'admin', 'branch_head'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = leaveDecisionSchema.parse(req.body);

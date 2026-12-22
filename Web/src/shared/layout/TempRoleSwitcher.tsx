@@ -116,7 +116,7 @@ export const BranchScopeControl: React.FC<{compact?: boolean}> = ({compact = fal
           : 'flex items-center gap-1.5 shrink-0 flex-wrap justify-end'
       }
     >
-      {isSuperOrAdminRole(role) && (
+      {(isSuperOrAdminRole(role) || role === 'owner') && (
         <div className={compact ? 'w-full' : 'hidden sm:block'}>
           {compact && (
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">

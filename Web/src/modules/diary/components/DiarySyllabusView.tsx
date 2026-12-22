@@ -64,6 +64,7 @@ export const DiarySyllabusView: React.FC = () => {
   } = useERP();
 
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
+  const canWriteDiary = role !== 'parent' && role !== 'owner';
 
   const [tab, setTab] = useState<'diary' | 'syllabus' | 'circulars'>('diary');
   const [syllabusClass, setSyllabusClass] = useState<ClassName>(
@@ -242,7 +243,7 @@ export const DiarySyllabusView: React.FC = () => {
             : 'Daily classroom updates, learning syllabus, and school notices'
         }
         actions={
-          role !== 'parent' ? (
+          canWriteDiary ? (
             <>
               {tab === 'diary' && (
                 <button
@@ -342,7 +343,7 @@ export const DiarySyllabusView: React.FC = () => {
                       </span>
                       <div className="flex items-center gap-2">
                         <span className="font-medium">{formatShortDate(entry.date)}</span>
-                        {role !== 'parent' && (
+                        {canWriteDiary && (
                           <button
                             type="button"
                             onClick={() => {
@@ -464,7 +465,7 @@ export const DiarySyllabusView: React.FC = () => {
                       label={item.completed ? 'Completed' : 'In Progress'}
                       tone={item.completed ? 'emerald' : 'lavender'}
                     />
-                    {role !== 'parent' && (
+                    {canWriteDiary && (
                       <button
                         type="button"
                         onClick={() => {

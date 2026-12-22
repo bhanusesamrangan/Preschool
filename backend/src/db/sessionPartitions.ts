@@ -264,7 +264,8 @@ export const SESSION_PARTITIONED_SPECS: PartitionedTableSpec[] = [
       CREATE TABLE expenses (
         id VARCHAR(64) NOT NULL,
         owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-        branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        branch_id VARCHAR(64),
+        is_common BOOLEAN NOT NULL DEFAULT FALSE,
         category VARCHAR(48) NOT NULL,
         description TEXT NOT NULL,
         amount INTEGER NOT NULL DEFAULT 0,
@@ -272,6 +273,9 @@ export const SESSION_PARTITIONED_SPECS: PartitionedTableSpec[] = [
         payment_mode VARCHAR(32) NOT NULL,
         approval_status VARCHAR(48) NOT NULL,
         logged_by VARCHAR(100) NOT NULL,
+        bill_url TEXT,
+        bill_file_name VARCHAR(200) NOT NULL DEFAULT '',
+        bill_mime_type VARCHAR(120) NOT NULL DEFAULT '',
         academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (id, academic_year)

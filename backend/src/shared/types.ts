@@ -1,5 +1,6 @@
 export type UserRole =
   | 'super_admin'
+  | 'owner'
   | 'admin'
   | 'principal'
   | 'vice_principal'
@@ -9,9 +10,17 @@ export type UserRole =
 
 export const ROLE_LABELS: Record<
   UserRole,
-  'Super Admin' | 'Admin' | 'Principal' | 'Vice Principal' | 'Branch Head' | 'Class Teacher' | 'Parent'
+  | 'Super Admin'
+  | 'Owner'
+  | 'Admin'
+  | 'Principal'
+  | 'Vice Principal'
+  | 'Branch Head'
+  | 'Class Teacher'
+  | 'Parent'
 > = {
   super_admin: 'Super Admin',
+  owner: 'Owner',
   admin: 'Admin',
   principal: 'Principal',
   vice_principal: 'Vice Principal',

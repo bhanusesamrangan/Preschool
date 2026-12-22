@@ -621,7 +621,8 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         .balance,
     0,
   );
-  const monthlyExpenses = scopedExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const isOwner = role === 'owner';
+  const monthlyExpenses = isOwner ? scopedExpenses.reduce((sum, e) => sum + e.amount, 0) : 0;
   const netSurplus = monthlyCollected - monthlyExpenses;
 
   const classWiseData = useMemo(
@@ -653,10 +654,6 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     [branches, transactions, expenses, selectedBranchId],
   );
 
-  const pendingExpenses = expenses.filter(
-    (e) => e.approvalStatus === 'Pending Super Admin Approval',
-  );
-
   return (
     <div>
       {/* Luminous Pastel Silk Hero Banner */}
@@ -667,15 +664,19 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
             <div className="inline-flex items-center gap-1.5 rounded-full bg-white/90 border border-[#FECDD6] px-3 py-1 text-[11px] font-bold tracking-wide text-[#BE123C] mb-2 shadow-2xs">
               <Sparkles className="w-3.5 h-3.5 text-[#FB7185]" />
               <span>
-                {role === 'super_admin'
-                  ? 'Owner Overview · Income & Approvals'
-                  : 'All Branches Overview'}
+                {role === 'owner'
+                  ? 'Owner Monitoring · View-Only & Expenses'
+                  : role === 'super_admin'
+                    ? 'Super Admin Overview · Income & Approvals'
+                    : 'All Branches Overview'}
               </span>
             </div>
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-              {role === 'super_admin'
-                ? 'School Summary & Approvals'
-                : getGreeting(profile?.displayName || 'Suresh Nair')}
+              {role === 'owner'
+                ? 'School Monitoring, Expenses & Salary'
+                : role === 'super_admin'
+                  ? 'School Summary & Approvals'
+                  : getGreeting(profile?.displayName || 'Suresh Nair')}
             </h1>
             <p className="mt-1 text-xs sm:text-[13px] text-slate-600 font-medium">
               {isAdminTierRole(role) ? 'School Overview · ' : ''}
@@ -685,35 +686,58 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate('admissions')}
-              className={secondaryButtonClassName}
-            >
-              <UserPlus className="w-4 h-4 text-[#1D4ED8]" />
-              <span>New Enquiry</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('fees')}
-              className={primaryButtonClassName}
-            >
-              <ReceiptIndianRupee className="w-4 h-4" />
-              <span>Collect Fee</span>
-            </button>
+            {isOwner ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('expenses')}
+                  className={secondaryButtonClassName}
+                >
+                  <Wallet className="w-4 h-4 text-[#C2410C]" />
+                  <span>Expenses</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('salary')}
+                  className={primaryButtonClassName}
+                >
+                  <ReceiptIndianRupee className="w-4 h-4" />
+                  <span>Salary &amp; Bank PDF</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('admissions')}
+                  className={secondaryButtonClassName}
+                >
+                  <UserPlus className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>New Enquiry</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('fees')}
+                  className={primaryButtonClassName}
+                >
+                  <ReceiptIndianRupee className="w-4 h-4" />
+                  <span>Collect Fee</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>
 
       {/* Multicolor Pastel KPI Strip */}
-      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4 mb-6">
+      <div className={`grid grid-cols-2 ${isOwner ? 'xl:grid-cols-5' : 'xl:grid-cols-4'} gap-3 sm:gap-4 mb-6`}>
         <KpiCard
           tone="rose"
           icon={UsersRound}
           label="Total Students"
           value={scopedStudents.length}
           subtitle="Active enrolled students"
-          onClick={() => onNavigate('students')}
+          onClick={isOwner ? undefined : () => onNavigate('students')}
         />
 
         <KpiCard
@@ -722,7 +746,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           label="Present Today"
           value={`${attendancePct}%`}
           subtitle={`${presentCount} of ${scopedStudents.length} present`}
-          onClick={() => onNavigate('attendance')}
+          onClick={isOwner ? undefined : () => onNavigate('attendance')}
         />
 
         <KpiCard
@@ -735,21 +759,19 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
               Balance due: {formatINR(pendingDues)}
             </span>
           }
-          onClick={() => onNavigate('fees')}
+          onClick={isOwner ? undefined : () => onNavigate('fees')}
         />
 
-        <KpiCard
-          tone="lavender"
-          icon={Wallet}
-          label="Expenses"
-          value={formatINR(monthlyExpenses)}
-          subtitle={
-            role === 'super_admin'
-              ? `Net balance: ${netSurplus >= 0 ? '+' : ''}${formatINR(netSurplus)}`
-              : `${pendingExpenses.length} waiting for approval`
-          }
-          onClick={() => onNavigate('operations')}
-        />
+        {isOwner && (
+          <KpiCard
+            tone="lavender"
+            icon={Wallet}
+            label="Expenses"
+            value={formatINR(monthlyExpenses)}
+            subtitle={`Net balance: ${netSurplus >= 0 ? '+' : ''}${formatINR(netSurplus)}`}
+            onClick={() => onNavigate('expenses')}
+          />
+        )}
 
         <KpiCard
           tone="sky"
@@ -757,7 +779,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           label="Enquiries"
           value={scopedEnquiries.length}
           subtitle={`${scopedEnquiries.filter((e) => e.status === 'Tour Scheduled').length} school visits booked`}
-          onClick={() => onNavigate('admissions')}
+          onClick={isOwner ? undefined : () => onNavigate('admissions')}
         />
       </div>
 
@@ -811,10 +833,12 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         <div className="luxury-card rounded-3xl p-5 sm:p-6">
           <div className="mb-4">
             <h2 className="text-sm font-bold text-slate-900">
-              Fees Received vs Expenses by Branch
+              {isOwner ? 'Fees Received vs Expenses by Branch' : 'Fees Received by Branch'}
             </h2>
             <p className="text-xs text-slate-500">
-              Money received and spent at each branch (in ₹)
+              {isOwner
+                ? 'Money received and spent at each branch (in ₹)'
+                : 'Total fee collection at each branch (in ₹)'}
             </p>
           </div>
           <div className="h-64 w-full">
@@ -844,7 +868,9 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                   }}
                 />
                 <Bar dataKey="Collected" fill="#86EFAC" radius={[10, 10, 0, 0]} maxBarSize={32} />
-                <Bar dataKey="Expenses" fill="#C4B5FD" radius={[10, 10, 0, 0]} maxBarSize={32} />
+                {isOwner && (
+                  <Bar dataKey="Expenses" fill="#C4B5FD" radius={[10, 10, 0, 0]} maxBarSize={32} />
+                )}
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -857,16 +883,20 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           <div>
             <h2 className="text-sm font-bold text-slate-900">Branch-Wise Summary</h2>
             <p className="text-xs text-slate-500">
-              Students, fees received, due amounts, and expenses for each branch
+              {isOwner
+                ? 'Students, fees received, due amounts, and expenses for each branch'
+                : 'Students, fees received, and due amounts for each branch'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('branches')}
-            className="text-xs font-bold text-[#BE123C] hover:underline whitespace-nowrap"
-          >
-            Manage Branches
-          </button>
+          {!isOwner && (
+            <button
+              type="button"
+              onClick={() => onNavigate('branches')}
+              className="text-xs font-bold text-[#BE123C] hover:underline whitespace-nowrap"
+            >
+              Manage Branches
+            </button>
+          )}
         </div>
 
         <div className="hidden md:block overflow-x-auto">
@@ -877,7 +907,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                 <th className="py-3 px-4 text-right">Students</th>
                 <th className="py-3 px-4 text-right">Fees Received</th>
                 <th className="py-3 px-4 text-right">Balance Due</th>
-                <th className="py-3 px-4 text-right">Expenses</th>
+                {isOwner && <th className="py-3 px-4 text-right">Expenses</th>}
                 <th className="py-3 px-5 text-right">Status</th>
               </tr>
             </thead>
@@ -913,9 +943,11 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                     <td className="py-3.5 px-4 text-right tabular-nums font-semibold text-[#B45309]">
                       {formatINR(brDues)}
                     </td>
-                    <td className="py-3.5 px-4 text-right tabular-nums text-slate-700">
-                      {formatINR(brExp)}
-                    </td>
+                    {isOwner && (
+                      <td className="py-3.5 px-4 text-right tabular-nums text-slate-700">
+                        {formatINR(brExp)}
+                      </td>
+                    )}
                     <td className="py-3.5 px-5 text-right">
                       <StatusLabel label={br.status} tone={getToneForStatus(br.status)} />
                     </td>

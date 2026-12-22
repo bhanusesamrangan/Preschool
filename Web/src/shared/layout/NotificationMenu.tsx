@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bell, ChevronRight, Clock, Megaphone, ReceiptIndianRupee, UserCheck, Wallet } from 'lucide-react';
+import { Bell, CalendarOff, ChevronRight, Clock, Megaphone, ReceiptIndianRupee, UserCheck } from 'lucide-react';
+import { apiRequest } from '../api/client';
 import { useERP } from '../context/ERPContext';
-import { isSuperOrAdminRole, NavSection } from '../types/erp';
+import { isSuperOrAdminRole, NavSection, StaffLeaveRequestItem } from '../types/erp';
 import { formatINR, formatShortDate, formatTime12 } from '../utils/formatters';
 
 interface ShortNoticeItem {
@@ -16,13 +17,12 @@ interface ShortNoticeItem {
 
 export const NotificationMenu: React.FC<{
   activeSection: NavSection;
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (section: NavSection, tab?: string | null) => void;
 }> = ({ activeSection, onNavigate }) => {
   const {
     role,
     selectedBranchId,
     branchHeadBranchId,
-    expenses,
     transactions,
     students,
     staff,
@@ -32,30 +32,78 @@ export const NotificationMenu: React.FC<{
   } = useERP();
 
   const [hovered, setHovered] = useState(false);
+  const [ownerLeaveItems, setOwnerLeaveItems] = useState<StaffLeaveRequestItem[]>([]);
   const closeTimerRef = useRef<number | null>(null);
 
+  const isOwner = role === 'owner';
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
   const isAdminTier = isSuperOrAdminRole(role);
   const canSeeRequests = isAdminTier || role === 'branch_head';
 
+  const fetchOwnerLeaves = useCallback(async () => {
+    if (!isOwner) return;
+    try {
+      const res = await apiRequest<{ requests: StaffLeaveRequestItem[] }>('/operations/leaves');
+      setOwnerLeaveItems(res.requests || []);
+    } catch {
+      // Silent background refresh
+    }
+  }, [isOwner]);
+
+  useEffect(() => {
+    if (!isOwner) {
+      setOwnerLeaveItems([]);
+      return;
+    }
+    void fetchOwnerLeaves();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchOwnerLeaves();
+      }
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [isOwner, fetchOwnerLeaves, staff]);
+
   const items = useMemo<ShortNoticeItem[]>(() => {
     const list: ShortNoticeItem[] = [];
-    if (canSeeRequests) {
-      for (const exp of expenses) {
-        if (
-          exp.approvalStatus === 'Pending Super Admin Approval' &&
-          (effectiveBranch === 'ALL' || exp.branchId === effectiveBranch)
-        ) {
+    if (isOwner) {
+      const pendingFromApi = ownerLeaveItems.filter(
+        (r) =>
+          r.status === 'Pending' &&
+          (effectiveBranch === 'ALL' || r.branchId === effectiveBranch),
+      );
+      if (pendingFromApi.length > 0) {
+        for (const req of pendingFromApi) {
           list.push({
-            id: `exp-${exp.id}`,
-            label: 'Expense',
-            title: exp.description,
-            meta: `${formatINR(exp.amount)} · ${getBranchName(exp.branchId)}`,
-            badgeClass: 'bg-[#FEF9E7] text-[#B45309]',
-            icon: Wallet,
+            id: `owner-lv-${req.id}`,
+            label: 'Leave Req',
+            title: `${req.applicantName}${req.designation ? ` (${req.designation})` : ''}`,
+            meta: `${req.leaveType} · ${formatShortDate(req.startDate)} · ${req.branchName}`,
+            badgeClass: 'bg-[#FFE8D9] text-[#C2410C]',
+            icon: CalendarOff,
           });
         }
+      } else {
+        for (const st of staff) {
+          if (
+            st.leaveStatus === 'Pending' &&
+            (effectiveBranch === 'ALL' || st.branchId === effectiveBranch)
+          ) {
+            list.push({
+              id: `owner-st-lv-${st.id}`,
+              label: 'Leave Req',
+              title: `${st.name} (${st.designation})`,
+              meta: st.leaveReason || getBranchName(st.branchId),
+              badgeClass: 'bg-[#FFE8D9] text-[#C2410C]',
+              icon: CalendarOff,
+            });
+          }
+        }
       }
+      return list;
+    }
+
+    if (canSeeRequests) {
       for (const tx of transactions) {
         if (
           tx.status === 'Pending Cancellation' &&
@@ -106,10 +154,10 @@ export const NotificationMenu: React.FC<{
       }
     }
     return list;
-  }, [canSeeRequests, isAdminTier, expenses, transactions, students, staff, staffRegularizations, effectiveBranch, getBranchName]);
+  }, [isOwner, ownerLeaveItems, canSeeRequests, isAdminTier, transactions, students, staff, staffRegularizations, effectiveBranch, getBranchName]);
 
   const fallbackNotices = useMemo<ShortNoticeItem[]>(() => {
-    if (items.length > 0) return [];
+    if (isOwner || items.length > 0) return [];
     return circulars
       .filter(
         (c) =>
@@ -148,6 +196,10 @@ export const NotificationMenu: React.FC<{
 
   const handleOpenPage = () => {
     setHovered(false);
+    if (isOwner) {
+      onNavigate('staff', 'leaves');
+      return;
+    }
     onNavigate('notifications');
   };
 
@@ -160,9 +212,9 @@ export const NotificationMenu: React.FC<{
       <button
         type="button"
         onClick={handleOpenPage}
-        aria-label="Requests and notifications"
+        aria-label={isOwner ? 'Staff leave request notifications' : 'Requests and notifications'}
         className={`relative h-9 w-9 rounded-full border inline-flex items-center justify-center transition-all ${
-          isActive
+          isActive || (isOwner && activeSection === 'staff' && pendingCount > 0)
             ? 'border-[#BE123C] bg-[#FFF1F3] text-[#BE123C] shadow-xs'
             : 'border-[#EAE6F0] bg-[#FAF9FC] text-slate-600 hover:bg-[#FFF1F3] hover:text-[#BE123C] hover:border-[#FECDD6]'
         }`}
@@ -186,7 +238,11 @@ export const NotificationMenu: React.FC<{
           >
             <div className="px-4 py-2.5 bg-gradient-to-r from-[#FFF5F7] via-[#FAF8FF] to-[#EFFBF6] border-b border-[#EFEBF5] flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-900">
-                {pendingCount > 0 ? 'Pending Requests' : 'Notifications'}
+                {isOwner
+                  ? 'Leave Requests'
+                  : pendingCount > 0
+                    ? 'Pending Requests'
+                    : 'Notifications'}
               </span>
               {pendingCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-[#FFE4E8] text-[#BE123C] text-[10px] font-bold">
@@ -197,7 +253,9 @@ export const NotificationMenu: React.FC<{
 
             {previewItems.length === 0 ? (
               <p className="px-4 py-4 text-xs text-slate-500 text-center">
-                No pending requests or notices right now.
+                {isOwner
+                  ? 'No pending leave requests right now.'
+                  : 'No pending requests or notices right now.'}
               </p>
             ) : (
               <div className="divide-y divide-[#F2EEF7]">
@@ -238,9 +296,13 @@ export const NotificationMenu: React.FC<{
               className="w-full px-4 py-2 bg-[#FAF9FC] border-t border-[#EFEBF5] text-[11px] font-bold text-[#6D28D9] hover:bg-[#F5F3FF] flex items-center justify-between"
             >
               <span>
-                {items.length > previewItems.length
-                  ? `View all ${items.length} requests`
-                  : 'Open Requests & Notifications'}
+                {isOwner
+                  ? pendingCount > 0
+                    ? `Review ${pendingCount} Leave Request${pendingCount === 1 ? '' : 's'}`
+                    : 'Open Leave Requests'
+                  : items.length > previewItems.length
+                    ? `View all ${items.length} requests`
+                    : 'Open Requests & Notifications'}
               </span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>

@@ -47,7 +47,6 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
     feeHeads,
     feeStructures,
     transactions,
-    expenses,
     enquiries,
     staff,
     inventory,
@@ -114,10 +113,6 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
 
   const lowStockItems = inventory.filter(
     (i) => i.branchId === branchHeadBranchId && i.stockQty <= i.reorderLevel,
-  );
-  const pendingSuperAdminExpenses = expenses.filter(
-    (e) =>
-      e.branchId === branchHeadBranchId && e.approvalStatus === 'Pending Super Admin Approval',
   );
 
   const myClassStudents = isAlsoClassTeacher
@@ -444,26 +439,6 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
               <StatusLabel
                 label={`${lowStockItems.length}`}
                 tone={lowStockItems.length > 0 ? 'peach' : 'emerald'}
-              />
-            </div>
-
-            <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white text-[#B45309] flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900">
-                    Expenses Waiting for Approval
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Expenses over ₹10,000 sent to Super Admin
-                  </p>
-                </div>
-              </div>
-              <StatusLabel
-                label={`${pendingSuperAdminExpenses.length} pending`}
-                tone={pendingSuperAdminExpenses.length > 0 ? 'amber' : 'slate'}
               />
             </div>
           </div>

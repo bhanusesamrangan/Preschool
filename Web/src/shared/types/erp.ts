@@ -1,5 +1,6 @@
 export type UserRole =
   | 'super_admin'
+  | 'owner'
   | 'admin'
   | 'principal'
   | 'vice_principal'
@@ -94,7 +95,13 @@ export interface ClassSubject {
 }
 
 export type EnquiryStatus = 'New' | 'Tour Scheduled' | 'Follow-Up' | 'Converted' | 'Lost';
-export type EnquirySource = 'Walk-in' | 'Website' | 'Referral' | 'Instagram' | 'Google Maps';
+export type EnquirySource =
+  | 'QR Scan'
+  | 'Walk-in'
+  | 'Website'
+  | 'Referral'
+  | 'Instagram'
+  | 'Google Maps';
 
 export type EnquiryParentDecision =
   | 'Interested'
@@ -358,6 +365,17 @@ export interface StaffEmailDispatch {
   note: string;
 }
 
+export type StaffType = 'teaching' | 'non_teaching';
+
+export interface BankDetails {
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  bankBranchName: string;
+  upiId?: string;
+}
+
 export interface StaffMember {
   id: string;
   ownerId: string;
@@ -375,19 +393,135 @@ export interface StaffMember {
   tempPassword?: string;
   credentialsSentAt?: string | null;
   photoUrl?: string | null;
+  staffType?: StaffType;
+  hasAppAccess?: boolean;
+  bankDetails?: BankDetails;
+  monthlySalary?: number;
+  salaryUpdatedAt?: string | null;
+  salaryUpdatedBy?: string;
   todayStatus: StaffAttendanceStatus;
   leaveStatus: LeaveStatus;
   leaveReason: string;
   joinedSession?: string;
 }
 
-export type ExpenseCategory = 'Rent' | 'Snacks' | 'Stationery' | 'Utilities' | 'Maintenance';
+export interface SalaryReportRow {
+  id: string;
+  employeeCode: string;
+  name: string;
+  designation: string;
+  staffType: StaffType;
+  hasAppAccess: boolean;
+  branchId: string;
+  branchName: string;
+  phone: string;
+  bankDetails: BankDetails;
+  hasCompleteBankDetails: boolean;
+  monthlySalary: number;
+  salaryUpdatedAt?: string | null;
+  salaryUpdatedBy?: string;
+}
+
+export interface SalaryReportResponse {
+  month: string;
+  generatedAt: string;
+  totalStaff: number;
+  totalAmount: number;
+  readyCount: number;
+  missingBankCount: number;
+  rows: SalaryReportRow[];
+}
+
+export type SalarySheetStatus = 'Draft' | 'Done';
+
+export interface SalarySheetSummary {
+  id: string;
+  title: string;
+  fromDate: string;
+  toDate: string;
+  totalCalendarDays: number;
+  status: SalarySheetStatus;
+  totalAmount: number;
+  expenseId?: string | null;
+  finalizedAt?: string | null;
+  finalizedBy?: string;
+  notes?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  staffCount?: number;
+  paidStaffCount?: number;
+}
+
+export interface SalarySheetItem {
+  id?: string;
+  sheetId?: string;
+  staffId: string;
+  employeeCode: string;
+  staffName: string;
+  designation: string;
+  staffType: StaffType;
+  branchId: string;
+  branchName: string;
+  totalRangeDays: number;
+  presentDays: number;
+  weekendDays: number;
+  attendanceDays: number;
+  baseMonthlySalary: number;
+  salaryAmount: number;
+  bankDetails: BankDetails;
+  hasCompleteBankDetails?: boolean;
+  remarks?: string;
+}
+
+export interface SalarySheetDetail extends SalarySheetSummary {
+  items: SalarySheetItem[];
+}
+
+export interface SalaryAttendancePreviewRow {
+  staffId: string;
+  employeeCode: string;
+  staffName: string;
+  designation: string;
+  staffType: StaffType;
+  hasAppAccess: boolean;
+  branchId: string;
+  branchName: string;
+  totalRangeDays: number;
+  presentDays: number;
+  weekendDays: number;
+  totalWeekendsInRange: number;
+  attendanceDays: number;
+  baseMonthlySalary: number;
+  proratedSalary: number;
+  bankDetails: BankDetails;
+  hasCompleteBankDetails: boolean;
+}
+
+export interface SalaryAttendancePreviewResponse {
+  fromDate: string;
+  toDate: string;
+  totalCalendarDays: number;
+  totalWeekendDays: number;
+  workingDays: number;
+  rows: SalaryAttendancePreviewRow[];
+}
+
+export type ExpenseCategory =
+  | 'Rent'
+  | 'Snacks'
+  | 'Stationery'
+  | 'Utilities'
+  | 'Maintenance'
+  | 'Salary'
+  | 'Other';
 export type ApprovalStatus = 'Approved' | 'Pending Super Admin Approval' | 'Rejected';
 
 export interface Expense {
   id: string;
   ownerId: string;
   branchId: string;
+  isCommon?: boolean;
   category: ExpenseCategory;
   description: string;
   amount: number;
@@ -395,6 +529,9 @@ export interface Expense {
   paymentMode: 'Petty Cash' | 'UPI' | 'Bank Transfer';
   approvalStatus: ApprovalStatus;
   loggedBy: string;
+  billUrl?: string | null;
+  billFileName?: string;
+  billMimeType?: string;
 }
 
 export type InventoryCategory = 'Uniforms' | 'Books' | 'Bags' | 'Stationery Kits';
@@ -418,6 +555,7 @@ export interface AuditLog {
   actorName: string;
   actorRole:
     | 'Super Admin'
+    | 'Owner'
     | 'Admin'
     | 'Principal'
     | 'Vice Principal'
@@ -612,6 +750,8 @@ export type NavSection =
   | 'diary'
   | 'timetable'
   | 'operations'
+  | 'expenses'
+  | 'salary'
   | 'leaves'
   | 'audit'
   | 'notifications';
@@ -621,9 +761,17 @@ export type DaycareDetailTab = 'profile' | 'gate-pass' | 'edit';
 
 export const ROLE_LABELS: Record<
   UserRole,
-  'Super Admin' | 'Admin' | 'Principal' | 'Vice Principal' | 'Branch Head' | 'Class Teacher' | 'Parent'
+  | 'Super Admin'
+  | 'Owner'
+  | 'Admin'
+  | 'Principal'
+  | 'Vice Principal'
+  | 'Branch Head'
+  | 'Class Teacher'
+  | 'Parent'
 > = {
   super_admin: 'Super Admin',
+  owner: 'Owner',
   admin: 'Admin',
   principal: 'Principal',
   vice_principal: 'Vice Principal',

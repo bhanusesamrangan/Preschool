@@ -3097,12 +3097,14 @@ export const FeesView: React.FC<FeesViewProps> = ({
                   <input
                     type="number"
                     min={0}
+                    placeholder="0"
                     value={
-                      editingStructure.headAmounts?.[head.id] ??
-                      getStructureHeadAmount(editingStructure, head.id)
+                      (editingStructure.headAmounts?.[head.id] ??
+                        getStructureHeadAmount(editingStructure, head.id)) ||
+                      ''
                     }
                     onChange={(e) => {
-                      const amt = Math.max(0, Number(e.target.value) || 0);
+                      const amt = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0);
                       setEditingStructure({
                         ...editingStructure,
                         headAmounts: {

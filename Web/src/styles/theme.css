@@ -97,6 +97,17 @@
     font-weight: 500;
   }
 
+  /* Hide native up/down spinner arrows on all numeric & amount inputs */
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
   h1, h2, h3, h4 {
     font-family: "Poppins", system-ui, -apple-system, sans-serif;
     text-wrap: balance;
@@ -186,6 +197,16 @@
 }
 
 /* Print & Save-as-PDF styling for Fee Receipts, Salary Slips, and Student Profiles */
+@page timetable-landscape {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+@page salary-bank-landscape {
+  size: A4 landscape;
+  margin: 8mm;
+}
+
 @media print {
   @page {
     size: A4 portrait;
@@ -220,6 +241,25 @@
   .printable-document.a4-sheet {
     min-height: 277mm !important;
     border-radius: 14px !important;
+  }
+  .printable-document.timetable-landscape-sheet {
+    page: timetable-landscape;
+    height: 196mm !important;
+    max-height: 196mm !important;
+    border-radius: 18px !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
+  }
+  .printable-document.salary-bank-landscape-sheet {
+    page: salary-bank-landscape;
+    width: 100% !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
   }
   .id-card-print-stage {
     width: 100% !important;

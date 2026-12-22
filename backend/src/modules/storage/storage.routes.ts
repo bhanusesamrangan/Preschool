@@ -22,10 +22,14 @@ storageRouter.get('/files', async (req: Request, res: Response, next: NextFuncti
 
 storageRouter.post(
   '/upload',
-  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'teacher'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = uploadStorageSchema.parse(req.body);
+      if (req.actor.role === 'owner' && parsed.folder !== 'expenses' && parsed.folder !== 'profiles') {
+        res.status(403).json({error: 'Owner can only upload expense bills or own profile photos.'});
+        return;
+      }
       const saved = storageService.saveBase64File(parsed);
       res.status(201).json(saved);
     } catch (err) {

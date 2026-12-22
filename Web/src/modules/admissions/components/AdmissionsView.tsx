@@ -15,6 +15,7 @@ import {
   PhoneCall,
   PhoneOff,
   Plus,
+  QrCode,
   ReceiptIndianRupee,
   Search,
   Sparkles,
@@ -69,6 +70,7 @@ import {
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
 import {StudentFeeModifyModal} from '../../../shared/components/StudentFeeModifyModal';
+import {EnquiryQrPageView} from './EnquiryQrPageView';
 
 const ENQUIRY_ONLY_STATUSES: EnquiryStatus[] = [
   'New',
@@ -87,7 +89,14 @@ const PIPELINE_STATUSES: EnquiryStatus[] = [
 
 const TRACK_STEPS: EnquiryStatus[] = ['New', 'Tour Scheduled', 'Follow-Up', 'Converted'];
 
-const SOURCES: EnquirySource[] = ['Walk-in', 'Website', 'Referral', 'Instagram', 'Google Maps'];
+const SOURCES: EnquirySource[] = [
+  'QR Scan',
+  'Walk-in',
+  'Website',
+  'Referral',
+  'Instagram',
+  'Google Maps',
+];
 
 const PARENT_DECISIONS: EnquiryParentDecision[] = [
   'Interested',
@@ -151,6 +160,7 @@ export const AdmissionsView: React.FC<{
     feeHeads,
     feeStructures,
     getBranchName,
+    refreshEnquiries,
     addEnquiry,
     deleteEnquiry,
     addEnquiryFollowUp,
@@ -175,14 +185,39 @@ export const AdmissionsView: React.FC<{
     selectedEnquiryId !== undefined ? selectedEnquiryId : localSelectedId;
   const isAdmFormRoute = Boolean(activeEnquiryId && activeEnquiryId.startsWith('adm-form:'));
   const isEnqFormRoute = activeEnquiryId === 'enq-form:new';
+  const isEnqQrRoute = activeEnquiryId === 'enq-qr';
 
   const selectedEnquiry = useMemo(
     () =>
-      !isAdmFormRoute && !isEnqFormRoute && activeEnquiryId
+      !isAdmFormRoute && !isEnqFormRoute && !isEnqQrRoute && activeEnquiryId
         ? enquiries.find((e) => e.id === activeEnquiryId) || null
         : null,
-    [enquiries, activeEnquiryId, isAdmFormRoute, isEnqFormRoute],
+    [enquiries, activeEnquiryId, isAdmFormRoute, isEnqFormRoute, isEnqQrRoute],
   );
+
+  // Keep the Enquiries list up to date with new parent QR submissions
+  useEffect(() => {
+    if (activeTab !== 'enquiries' || activeEnquiryId) return;
+    void refreshEnquiries();
+
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshEnquiries();
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshEnquiries();
+      }
+    }, 10000);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [activeTab, activeEnquiryId, refreshEnquiries]);
 
   const openEnquiryDetail = (id: string) => {
     if (onSelectEnquiry) {
@@ -217,6 +252,12 @@ export const AdmissionsView: React.FC<{
   const [childSurname, setChildSurname] = useState('');
   const [dob, setDob] = useState('2022-06-15');
   const [targetClass, setTargetClass] = useState<ClassName>('Playgroup');
+  const [showSecondEnqChild, setShowSecondEnqChild] = useState(false);
+  const [enqSecondFirstName, setEnqSecondFirstName] = useState('');
+  const [enqSecondMiddleName, setEnqSecondMiddleName] = useState('');
+  const [enqSecondSurname, setEnqSecondSurname] = useState('');
+  const [enqSecondDob, setEnqSecondDob] = useState('2022-06-15');
+  const [enqSecondTargetClass, setEnqSecondTargetClass] = useState<ClassName>('Playgroup');
   const [branchId, setBranchId] = useState(
     effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch,
   );
@@ -745,6 +786,12 @@ export const AdmissionsView: React.FC<{
     setChildSurname('');
     setDob('2022-06-15');
     setTargetClass('Playgroup');
+    setShowSecondEnqChild(false);
+    setEnqSecondFirstName('');
+    setEnqSecondMiddleName('');
+    setEnqSecondSurname('');
+    setEnqSecondDob('2022-06-15');
+    setEnqSecondTargetClass('Playgroup');
     setBranchId(effectiveBranch === 'ALL' ? branches[0]?.id || 'br-main' : effectiveBranch);
     setParentName('');
     setParentPhone('');
@@ -769,22 +816,64 @@ export const AdmissionsView: React.FC<{
     if (!childFirstName.trim() || !childSurname.trim() || !fullChildName || !parentPhone.trim()) {
       return;
     }
+    const fullSecondChildName = showSecondEnqChild
+      ? joinFullName(enqSecondFirstName, enqSecondMiddleName, enqSecondSurname)
+      : '';
+    if (
+      showSecondEnqChild &&
+      (!enqSecondFirstName.trim() || !enqSecondSurname.trim() || !fullSecondChildName)
+    ) {
+      return;
+    }
+    const targetBranch = role === 'branch_head' ? branchHeadBranchId : branchId;
+    const baseNotes = notes.trim();
+    const child1Notes = fullSecondChildName
+      ? `${baseNotes ? `${baseNotes} ` : ''}(Sibling enquiry with ${fullSecondChildName})`.slice(
+          0,
+          400,
+        )
+      : notes;
     await addEnquiry({
       childName: fullChildName,
       dob,
       targetClass,
-      branchId: role === 'branch_head' ? branchHeadBranchId : branchId,
+      branchId: targetBranch,
       parentName: parentName || 'Parent',
       parentPhone,
       parentOccupation: parentOccupation.trim(),
       source,
       status: 'New',
       followUpDate,
-      notes,
+      notes: child1Notes,
     });
+    if (fullSecondChildName) {
+      const child2Notes = `${baseNotes ? `${baseNotes} ` : ''}(Sibling enquiry with ${fullChildName})`.slice(
+        0,
+        400,
+      );
+      await addEnquiry({
+        childName: fullSecondChildName,
+        dob: enqSecondDob || dob,
+        targetClass: enqSecondTargetClass,
+        branchId: targetBranch,
+        parentName: parentName || 'Parent',
+        parentPhone,
+        parentOccupation: parentOccupation.trim(),
+        source,
+        status: 'New',
+        followUpDate,
+        notes: child2Notes,
+      });
+    }
     setChildFirstName('');
     setChildMiddleName('');
     setChildSurname('');
+    setShowSecondEnqChild(false);
+    setEnqSecondFirstName('');
+    setEnqSecondMiddleName('');
+    setEnqSecondSurname('');
+    setEnqSecondDob('2022-06-15');
+    setEnqSecondTargetClass('Playgroup');
     setParentName('');
     setParentPhone('');
     setParentOccupation('');
@@ -2065,6 +2154,13 @@ export const AdmissionsView: React.FC<{
   }
 
   // ==========================================================
+  // FULL-PAGE ENQUIRY QR GENERATOR (#/admissions/enquiry/qr)
+  // ==========================================================
+  if (isEnqQrRoute) {
+    return <EnquiryQrPageView onBack={closeEnquiryDetail} />;
+  }
+
+  // ==========================================================
   // FULL-PAGE NEW ENQUIRY FORM (#/admissions/enquiry/new)
   // ==========================================================
   if (isEnqFormRoute) {
@@ -2145,73 +2241,187 @@ export const AdmissionsView: React.FC<{
               </div>
 
               <div className="bg-[#FCFBFE] p-4 sm:p-5 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <FieldLabel label="Name" required />
-                    <input
-                      value={childFirstName}
-                      onChange={(e) => setChildFirstName(e.target.value)}
-                      placeholder="First name"
-                      required
-                      className={inputClassName}
-                    />
+                <div
+                  className={
+                    showSecondEnqChild
+                      ? 'rounded-xl border border-[#EFEBF5] bg-white p-3.5 space-y-3'
+                      : 'space-y-4'
+                  }
+                >
+                  {showSecondEnqChild && (
+                    <p className="text-[11px] font-bold text-slate-500">
+                      Child 1 (Primary Applicant)
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <FieldLabel label="Name" required />
+                      <input
+                        value={childFirstName}
+                        onChange={(e) => setChildFirstName(e.target.value)}
+                        placeholder="First name"
+                        required
+                        className={inputClassName}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel label="Middle Name" />
+                      <input
+                        value={childMiddleName}
+                        onChange={(e) => setChildMiddleName(e.target.value)}
+                        placeholder="Middle name"
+                        className={inputClassName}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel label="Surname" required />
+                      <input
+                        value={childSurname}
+                        onChange={(e) => setChildSurname(e.target.value)}
+                        placeholder="Surname"
+                        required
+                        className={inputClassName}
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <FieldLabel label="Middle Name" />
-                    <input
-                      value={childMiddleName}
-                      onChange={(e) => setChildMiddleName(e.target.value)}
-                      placeholder="Middle name"
-                      className={inputClassName}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel label="Surname" required />
-                    <input
-                      value={childSurname}
-                      onChange={(e) => setChildSurname(e.target.value)}
-                      placeholder="Surname"
-                      required
-                      className={inputClassName}
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <FieldLabel label="Date of Birth" required />
+                      <input
+                        type="date"
+                        value={dob}
+                        onChange={(e) => setDob(e.target.value)}
+                        required
+                        className={inputClassName}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel
+                        label={showSecondEnqChild ? 'Class (Child 1)' : 'Class Looking For'}
+                        required
+                      />
+                      <PastelSelect
+                        ariaLabel="Class Looking For"
+                        value={targetClass}
+                        onChange={(v) => setTargetClass(v as ClassName)}
+                        options={getDistinctClasses(
+                          divisions,
+                          activeEnqBranch,
+                          CLASS_NAMES,
+                        ).map((cls) => ({value: cls, label: cls}))}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel label="Branch" required />
+                      <PastelSelect
+                        ariaLabel="Branch"
+                        disabled={role === 'branch_head'}
+                        value={activeEnqBranch}
+                        onChange={setBranchId}
+                        options={branches.map((br) => ({value: br.id, label: br.name}))}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <FieldLabel label="Date of Birth" required />
-                    <input
-                      type="date"
-                      value={dob}
-                      onChange={(e) => setDob(e.target.value)}
-                      required
-                      className={inputClassName}
-                    />
+                {!showSecondEnqChild && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnqSecondFirstName('');
+                      setEnqSecondMiddleName('');
+                      setEnqSecondSurname(childSurname);
+                      setEnqSecondDob(dob);
+                      setEnqSecondTargetClass(targetClass);
+                      setShowSecondEnqChild(true);
+                    }}
+                    className="w-full h-9 rounded-xl border border-dashed border-[#FDA4AF] bg-white/75 hover:bg-white text-xs font-semibold text-[#BE123C] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add 2nd Child Details (Optional)</span>
+                  </button>
+                )}
+
+                {showSecondEnqChild && (
+                  <div className="rounded-xl border border-[#FECDD6] bg-white/90 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold text-[#BE123C]">
+                        Child 2 (Optional Sibling / Twin)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSecondEnqChild(false);
+                          setEnqSecondFirstName('');
+                          setEnqSecondMiddleName('');
+                          setEnqSecondSurname('');
+                        }}
+                        className="text-xs font-semibold text-slate-500 hover:text-[#BE123C] cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <FieldLabel label="Name" required />
+                        <input
+                          value={enqSecondFirstName}
+                          onChange={(e) => setEnqSecondFirstName(e.target.value)}
+                          placeholder="First name"
+                          required
+                          className={inputClassName}
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel label="Middle Name" />
+                        <input
+                          value={enqSecondMiddleName}
+                          onChange={(e) => setEnqSecondMiddleName(e.target.value)}
+                          placeholder="Middle name"
+                          className={inputClassName}
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel label="Surname" required />
+                        <input
+                          value={enqSecondSurname}
+                          onChange={(e) => setEnqSecondSurname(e.target.value)}
+                          placeholder="Surname"
+                          required
+                          className={inputClassName}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <FieldLabel label="Date of Birth" required />
+                        <input
+                          type="date"
+                          value={enqSecondDob}
+                          onChange={(e) => setEnqSecondDob(e.target.value)}
+                          required
+                          className={inputClassName}
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel label="Class (2nd Child)" required />
+                        <PastelSelect
+                          ariaLabel="2nd Child Class"
+                          value={enqSecondTargetClass}
+                          onChange={(v) => setEnqSecondTargetClass(v as ClassName)}
+                          options={getDistinctClasses(
+                            divisions,
+                            activeEnqBranch,
+                            CLASS_NAMES,
+                          ).map((cls) => ({value: cls, label: cls}))}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <FieldLabel label="Class Looking For" required />
-                    <PastelSelect
-                      ariaLabel="Class Looking For"
-                      value={targetClass}
-                      onChange={(v) => setTargetClass(v as ClassName)}
-                      options={getDistinctClasses(
-                        divisions,
-                        activeEnqBranch,
-                        CLASS_NAMES,
-                      ).map((cls) => ({value: cls, label: cls}))}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel label="Branch" required />
-                    <PastelSelect
-                      ariaLabel="Branch"
-                      disabled={role === 'branch_head'}
-                      value={activeEnqBranch}
-                      onChange={setBranchId}
-                      options={branches.map((br) => ({value: br.id, label: br.name}))}
-                    />
-                  </div>
-                </div>
+                )}
               </div>
             </section>
 
@@ -2870,14 +3080,24 @@ export const AdmissionsView: React.FC<{
         }
         actions={
           activeTab === 'enquiries' ? (
-            <button
-              type="button"
-              onClick={openNewEnquiryPage}
-              className={primaryButtonClassName}
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Enquiry</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openEnquiryDetail('enq-qr')}
+                className={secondaryButtonClassName}
+              >
+                <QrCode className="w-4 h-4 text-[#6D28D9]" />
+                <span>Enquiry QR</span>
+              </button>
+              <button
+                type="button"
+                onClick={openNewEnquiryPage}
+                className={primaryButtonClassName}
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Enquiry</span>
+              </button>
+            </div>
           ) : (
             <button
               type="button"

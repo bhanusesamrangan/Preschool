@@ -18,6 +18,7 @@ import {AdmissionsPage} from './pages/AdmissionsPage';
 import {StudentsPage} from './pages/StudentsPage';
 import {ParentStudentProfilePage} from './pages/ParentStudentProfilePage';
 import {PublicStudentProfilePage} from './modules/students/components/PublicStudentProfilePage';
+import {PublicEnquiryFormPage} from './modules/admissions/components/PublicEnquiryFormPage';
 import {AttendancePage} from './pages/AttendancePage';
 import {MyAttendancePage} from './pages/MyAttendancePage';
 import {FeesPage} from './pages/FeesPage';
@@ -27,6 +28,10 @@ import {OperationsPage} from './pages/OperationsPage';
 import {LeaveManagementPage} from './pages/LeaveManagementPage';
 import {AuditLogsPage} from './pages/AuditLogsPage';
 import {NotificationsPage} from './pages/NotificationsPage';
+import {OwnerDaycareOverview} from './modules/owner/components/OwnerDaycareOverview';
+import {OwnerStaffOverview, OwnerStaffTab} from './modules/owner/components/OwnerStaffOverview';
+import {OwnerExpensesView} from './modules/owner/components/OwnerExpensesView';
+import {OwnerSalaryTab, OwnerSalaryView} from './modules/owner/components/OwnerSalaryView';
 
 const VALID_SECTIONS = new Set<NavSection>([
   'dashboard',
@@ -48,6 +53,8 @@ const VALID_SECTIONS = new Set<NavSection>([
   'diary',
   'timetable',
   'operations',
+  'expenses',
+  'salary',
   'leaves',
   'audit',
   'notifications',
@@ -55,11 +62,13 @@ const VALID_SECTIONS = new Set<NavSection>([
 
 const VALID_STUDENT_TABS = new Set<StudentProfileTab>(['profile', 'id-card', 'fees']);
 const VALID_DAYCARE_TABS = new Set<DaycareDetailTab>(['profile', 'gate-pass', 'edit']);
+const VALID_OWNER_STAFF_TABS = new Set<OwnerStaffTab>(['directory', 'leaves']);
+const VALID_OWNER_SALARY_TABS = new Set<OwnerSalaryTab>(['sheets', 'staff']);
 
 interface RouteState {
   section: NavSection;
   detailId: string | null;
-  detailTab?: StudentProfileTab | DaycareDetailTab | null;
+  detailTab?: StudentProfileTab | DaycareDetailTab | OwnerStaffTab | OwnerSalaryTab | null;
 }
 
 interface HistoryRouteState extends RouteState {
@@ -95,8 +104,33 @@ function normalizeDaycareDetailTab(route: RouteState): DaycareDetailTab | null {
     : 'profile';
 }
 
-function normalizeRouteDetailTab(route: RouteState): StudentProfileTab | DaycareDetailTab | null {
-  return normalizeStudentDetailTab(route) ?? normalizeDaycareDetailTab(route);
+function normalizeOwnerStaffTab(route: RouteState): OwnerStaffTab | null {
+  if (route.section !== 'staff' || route.detailId) {
+    return null;
+  }
+  return route.detailTab && VALID_OWNER_STAFF_TABS.has(route.detailTab as OwnerStaffTab)
+    ? (route.detailTab as OwnerStaffTab)
+    : 'directory';
+}
+
+function normalizeOwnerSalaryTab(route: RouteState): OwnerSalaryTab | null {
+  if (route.section !== 'salary' || route.detailId) {
+    return null;
+  }
+  return route.detailTab && VALID_OWNER_SALARY_TABS.has(route.detailTab as OwnerSalaryTab)
+    ? (route.detailTab as OwnerSalaryTab)
+    : 'sheets';
+}
+
+function normalizeRouteDetailTab(
+  route: RouteState,
+): StudentProfileTab | DaycareDetailTab | OwnerStaffTab | OwnerSalaryTab | null {
+  return (
+    normalizeStudentDetailTab(route) ??
+    normalizeDaycareDetailTab(route) ??
+    normalizeOwnerStaffTab(route) ??
+    normalizeOwnerSalaryTab(route)
+  );
 }
 
 function isSameRoute(a: RouteState, b: RouteState): boolean {
@@ -121,6 +155,9 @@ function parseHashRoute(): RouteState {
   if (section === 'admissions') {
     if (parts[1] === 'enquiry' && parts[2] === 'new') {
       return {section, detailId: 'enq-form:new'};
+    }
+    if (parts[1] === 'enquiry' && parts[2] === 'qr') {
+      return {section, detailId: 'enq-qr'};
     }
     if (parts[1] === 'new') {
       return {section, detailId: 'adm-form:new'};
@@ -159,6 +196,24 @@ function parseHashRoute(): RouteState {
       candidateTab && VALID_DAYCARE_TABS.has(candidateTab) ? candidateTab : 'profile';
     return {section, detailId: decodeURIComponent(parts[2]), detailTab};
   }
+  if (section === 'staff' && parts[1] !== 'view') {
+    const candidateTab = parts[1] as OwnerStaffTab | undefined;
+    const detailTab: OwnerStaffTab =
+      candidateTab && VALID_OWNER_STAFF_TABS.has(candidateTab) ? candidateTab : 'directory';
+    return {section, detailId: null, detailTab};
+  }
+  if (section === 'salary') {
+    if (parts[1] === 'generate') {
+      return {section, detailId: 'generate', detailTab: null};
+    }
+    if (parts[1] === 'sheets' && parts[2]) {
+      return {section, detailId: decodeURIComponent(parts[2]), detailTab: null};
+    }
+    const candidateTab = parts[1] as OwnerSalaryTab | undefined;
+    const detailTab: OwnerSalaryTab =
+      candidateTab && VALID_OWNER_SALARY_TABS.has(candidateTab) ? candidateTab : 'sheets';
+    return {section, detailId: null, detailTab};
+  }
   const isDetail =
     ((section === 'branches' && parts[1] === 'view') ||
       (section === 'staff' && parts[1] === 'view') ||
@@ -189,6 +244,18 @@ function formatHash(route: RouteState): string {
   if (route.section === 'staff' && route.detailId) {
     return `#/staff/view/${encodeURIComponent(route.detailId)}`;
   }
+  if (route.section === 'staff' && route.detailTab === 'leaves') {
+    return '#/staff/leaves';
+  }
+  if (route.section === 'salary' && route.detailId === 'generate') {
+    return '#/salary/generate';
+  }
+  if (route.section === 'salary' && route.detailId) {
+    return `#/salary/sheets/${encodeURIComponent(route.detailId)}`;
+  }
+  if (route.section === 'salary' && route.detailTab === 'staff') {
+    return '#/salary/staff';
+  }
   if (route.section === 'attendance-setup' && route.detailId) {
     return `#/attendance-setup/view/${encodeURIComponent(route.detailId)}`;
   }
@@ -211,6 +278,9 @@ function formatHash(route: RouteState): string {
   if (route.section === 'admissions' && route.detailId) {
     if (route.detailId === 'enq-form:new') {
       return '#/admissions/enquiry/new';
+    }
+    if (route.detailId === 'enq-qr') {
+      return '#/admissions/enquiry/qr';
     }
     if (route.detailId === 'adm-form:new') {
       return '#/admissions/new';
@@ -414,7 +484,32 @@ const PageRouter: React.FC = () => {
 
   const handleOpenStaffDetail = useCallback(
     (staffId: string) => {
-      navigateTo({section: 'staff', detailId: staffId});
+      navigateTo({section: 'staff', detailId: staffId, detailTab: null});
+    },
+    [navigateTo],
+  );
+
+  const handleSelectOwnerStaffTab = useCallback(
+    (tab: OwnerStaffTab) => {
+      navigateTo({section: 'staff', detailId: null, detailTab: tab});
+    },
+    [navigateTo],
+  );
+
+  const handleSelectOwnerSalaryTab = useCallback(
+    (tab: OwnerSalaryTab) => {
+      navigateTo({section: 'salary', detailId: null, detailTab: tab});
+    },
+    [navigateTo],
+  );
+
+  const handleOpenGenerateSalary = useCallback(() => {
+    navigateTo({section: 'salary', detailId: 'generate', detailTab: null});
+  }, [navigateTo]);
+
+  const handleOpenSalarySheet = useCallback(
+    (sheetId: string) => {
+      navigateTo({section: 'salary', detailId: sheetId, detailTab: null});
     },
     [navigateTo],
   );
@@ -525,6 +620,41 @@ const PageRouter: React.FC = () => {
   const canAccessDaycare = canAccessSetup || branchHeadDaycareAllowed || role === 'parent';
 
   const renderPage = () => {
+    if (role === 'owner') {
+      switch (route.section) {
+        case 'dashboard':
+          return <DashboardPage onNavigate={handleSelectSection} />;
+        case 'daycare':
+          return <OwnerDaycareOverview />;
+        case 'staff':
+          return (
+            <OwnerStaffOverview
+              selectedStaffId={route.detailId}
+              onSelectStaff={handleOpenStaffDetail}
+              onCloseStaff={() => handleCloseDetail('staff')}
+              activeTab={normalizeOwnerStaffTab(route) ?? 'directory'}
+              onChangeTab={handleSelectOwnerStaffTab}
+            />
+          );
+        case 'expenses':
+          return <OwnerExpensesView />;
+        case 'salary':
+          return (
+            <OwnerSalaryView
+              selectedSheetId={route.detailId}
+              activeTab={normalizeOwnerSalaryTab(route) ?? 'sheets'}
+              onChangeTab={handleSelectOwnerSalaryTab}
+              onOpenGenerate={handleOpenGenerateSalary}
+              onOpenSheet={handleOpenSalarySheet}
+              onCloseSheet={() => handleCloseDetail('salary')}
+              onNavigateExpenses={() => handleSelectSection('expenses')}
+            />
+          );
+        default:
+          return <DashboardPage onNavigate={handleSelectSection} />;
+      }
+    }
+
     switch (route.section) {
       case 'dashboard':
         return <DashboardPage onNavigate={handleSelectSection} />;
@@ -666,7 +796,14 @@ const PageRouter: React.FC = () => {
       case 'timetable':
         return <TimeTablePage onNavigate={handleSelectSection} />;
       case 'operations':
-        return <OperationsPage />;
+        return role !== 'parent' ? (
+          <OperationsPage />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
+      case 'expenses':
+      case 'salary':
+        return <DashboardPage onNavigate={handleSelectSection} />;
       case 'leaves':
         return role !== 'parent' ? (
           <LeaveManagementPage />
@@ -692,8 +829,12 @@ const PageRouter: React.FC = () => {
     <AppShell
       activeSection={route.section}
       onSelectSection={handleSelectSection}
-      onNavigateTarget={(section, detailId) =>
-        navigateTo({section, detailId: detailId ?? null})
+      onNavigateTarget={(section, detailId, detailTab) =>
+        navigateTo({
+          section,
+          detailId: detailId ?? null,
+          detailTab: (detailTab as RouteState['detailTab']) ?? null,
+        })
       }
     >
       {renderPage()}
@@ -714,14 +855,39 @@ function parsePublicStudentRoute(): string | null {
   return null;
 }
 
+function parsePublicEnquiryRoute(): {branchId: string | null} | null {
+  if (typeof window === 'undefined') return null;
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!raw) return null;
+  const [pathPart, queryPart] = raw.split('?');
+  const parts = pathPart.split('/').filter(Boolean);
+  const isEnquiryPath =
+    parts[0] === 'enquiry' ||
+    (parts[0] === 'public' && parts[1] === 'enquiry');
+  if (!isEnquiryPath) return null;
+  const params = new URLSearchParams(queryPart || '');
+  const branchFromQuery = params.get('branch')?.trim() || '';
+  const branchFromPath =
+    parts[0] === 'enquiry' && parts[1]
+      ? decodeURIComponent(parts[1])
+      : parts[0] === 'public' && parts[1] === 'enquiry' && parts[2]
+        ? decodeURIComponent(parts[2])
+        : '';
+  return {branchId: branchFromQuery || branchFromPath || null};
+}
+
 export default function App() {
   const [publicStudentId, setPublicStudentId] = useState<string | null>(() =>
     parsePublicStudentRoute(),
   );
+  const [publicEnquiryRoute, setPublicEnquiryRoute] = useState<{
+    branchId: string | null;
+  } | null>(() => parsePublicEnquiryRoute());
 
   useEffect(() => {
     const syncPublicRoute = () => {
       setPublicStudentId(parsePublicStudentRoute());
+      setPublicEnquiryRoute(parsePublicEnquiryRoute());
     };
     window.addEventListener('hashchange', syncPublicRoute);
     window.addEventListener('popstate', syncPublicRoute);
@@ -762,13 +928,51 @@ export default function App() {
     };
 
     document.addEventListener('input', handleInputCapture, true);
-    return () => document.removeEventListener('input', handleInputCapture, true);
+
+    const handleNumberKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement &&
+        target.type === 'number' &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
+        event.preventDefault();
+      }
+    };
+
+    const handleNumberWheel = (event: WheelEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement &&
+        target.type === 'number' &&
+        document.activeElement === target
+      ) {
+        event.preventDefault();
+      }
+    };
+
+    document.addEventListener('keydown', handleNumberKeyDown, true);
+    document.addEventListener('wheel', handleNumberWheel, {passive: false, capture: true});
+
+    return () => {
+      document.removeEventListener('input', handleInputCapture, true);
+      document.removeEventListener('keydown', handleNumberKeyDown, true);
+      document.removeEventListener('wheel', handleNumberWheel, true);
+    };
   }, []);
 
   if (publicStudentId) {
     return (
       <ErrorBoundary>
         <PublicStudentProfilePage studentId={publicStudentId} />
+      </ErrorBoundary>
+    );
+  }
+
+  if (publicEnquiryRoute) {
+    return (
+      <ErrorBoundary>
+        <PublicEnquiryFormPage initialBranchId={publicEnquiryRoute.branchId} />
       </ErrorBoundary>
     );
   }

@@ -281,14 +281,82 @@ ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS login_username VARCHAR(160) N
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS temp_password VARCHAR(80) NOT NULL DEFAULT '';
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS credentials_sent_at TIMESTAMPTZ;
 ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'teaching';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS has_app_access BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(24) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_branch_name VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS upi_id VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS monthly_salary INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS salary_updated_at TIMESTAMPTZ;
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS salary_updated_by VARCHAR(120) NOT NULL DEFAULT '';
 ALTER TABLE staff_members DROP COLUMN IF EXISTS basic_salary;
 ALTER TABLE staff_members DROP COLUMN IF EXISTS allowances;
 ALTER TABLE staff_members DROP COLUMN IF EXISTS deductions;
 
+CREATE TABLE IF NOT EXISTS staff_salary_history (
+  id VARCHAR(64) PRIMARY KEY,
+  staff_id VARCHAR(64) NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+  month_key VARCHAR(7) NOT NULL,
+  amount INTEGER NOT NULL DEFAULT 0,
+  updated_by VARCHAR(120) NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (staff_id, month_key)
+);
+
+CREATE TABLE IF NOT EXISTS salary_sheets (
+  id VARCHAR(64) PRIMARY KEY,
+  title VARCHAR(160) NOT NULL,
+  from_date VARCHAR(10) NOT NULL,
+  to_date VARCHAR(10) NOT NULL,
+  total_calendar_days INTEGER NOT NULL DEFAULT 0,
+  status VARCHAR(24) NOT NULL DEFAULT 'Draft' CHECK (status IN ('Draft', 'Done')),
+  total_amount INTEGER NOT NULL DEFAULT 0,
+  expense_id VARCHAR(64),
+  finalized_at TIMESTAMPTZ,
+  finalized_by VARCHAR(120) NOT NULL DEFAULT '',
+  notes VARCHAR(400) NOT NULL DEFAULT '',
+  created_by VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS salary_sheet_items (
+  id VARCHAR(64) PRIMARY KEY,
+  sheet_id VARCHAR(64) NOT NULL REFERENCES salary_sheets(id) ON DELETE CASCADE,
+  staff_id VARCHAR(64) NOT NULL,
+  employee_code VARCHAR(40) NOT NULL DEFAULT '',
+  staff_name VARCHAR(120) NOT NULL DEFAULT '',
+  designation VARCHAR(120) NOT NULL DEFAULT '',
+  staff_type VARCHAR(24) NOT NULL DEFAULT 'teaching',
+  branch_id VARCHAR(64) NOT NULL DEFAULT '',
+  branch_name VARCHAR(120) NOT NULL DEFAULT '',
+  total_range_days INTEGER NOT NULL DEFAULT 0,
+  present_days INTEGER NOT NULL DEFAULT 0,
+  weekend_days INTEGER NOT NULL DEFAULT 0,
+  attendance_days NUMERIC(5,1) NOT NULL DEFAULT 0,
+  base_monthly_salary INTEGER NOT NULL DEFAULT 0,
+  salary_amount INTEGER NOT NULL DEFAULT 0,
+  bank_account_holder VARCHAR(120) NOT NULL DEFAULT '',
+  bank_name VARCHAR(120) NOT NULL DEFAULT '',
+  bank_account_number VARCHAR(48) NOT NULL DEFAULT '',
+  bank_ifsc VARCHAR(24) NOT NULL DEFAULT '',
+  bank_branch_name VARCHAR(120) NOT NULL DEFAULT '',
+  upi_id VARCHAR(120) NOT NULL DEFAULT '',
+  remarks VARCHAR(200) NOT NULL DEFAULT '',
+  UNIQUE (sheet_id, staff_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_salary_sheets_created ON salary_sheets(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_salary_sheet_items_sheet ON salary_sheet_items(sheet_id);
+
 CREATE TABLE IF NOT EXISTS expenses (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+  branch_id VARCHAR(64),
+  is_common BOOLEAN NOT NULL DEFAULT FALSE,
   category VARCHAR(48) NOT NULL,
   description TEXT NOT NULL,
   amount INTEGER NOT NULL DEFAULT 0,
@@ -296,8 +364,18 @@ CREATE TABLE IF NOT EXISTS expenses (
   payment_mode VARCHAR(32) NOT NULL,
   approval_status VARCHAR(48) NOT NULL,
   logged_by VARCHAR(100) NOT NULL,
+  bill_url TEXT,
+  bill_file_name VARCHAR(200) NOT NULL DEFAULT '',
+  bill_mime_type VARCHAR(120) NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE expenses ALTER COLUMN branch_id DROP NOT NULL;
+ALTER TABLE expenses DROP CONSTRAINT IF EXISTS expenses_branch_id_fkey;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_url TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_file_name VARCHAR(200) NOT NULL DEFAULT '';
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_mime_type VARCHAR(120) NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS inventory_items (
   id VARCHAR(64) PRIMARY KEY,
@@ -328,7 +406,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE TABLE IF NOT EXISTS demo_users (
   id VARCHAR(64) PRIMARY KEY,
   display_name VARCHAR(100) NOT NULL,
-  role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent')),
+  role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent')),
   branch_id VARCHAR(64),
   class_name VARCHAR(32),
   division_name VARCHAR(32),
@@ -336,15 +414,27 @@ CREATE TABLE IF NOT EXISTS demo_users (
   email VARCHAR(160) NOT NULL DEFAULT '',
   phone VARCHAR(32) NOT NULL DEFAULT '',
   password_hash VARCHAR(255) NOT NULL DEFAULT '',
-  photo_url TEXT NOT NULL DEFAULT ''
+  photo_url TEXT NOT NULL DEFAULT '',
+  bank_account_holder VARCHAR(120) NOT NULL DEFAULT '',
+  bank_name VARCHAR(120) NOT NULL DEFAULT '',
+  bank_account_number VARCHAR(48) NOT NULL DEFAULT '',
+  bank_ifsc VARCHAR(24) NOT NULL DEFAULT '',
+  bank_branch_name VARCHAR(120) NOT NULL DEFAULT '',
+  upi_id VARCHAR(120) NOT NULL DEFAULT ''
 );
 
 ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
 ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS phone VARCHAR(32) NOT NULL DEFAULT '';
 ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(24) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS bank_branch_name VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS upi_id VARCHAR(120) NOT NULL DEFAULT '';
 ALTER TABLE demo_users DROP CONSTRAINT IF EXISTS demo_users_role_check;
-ALTER TABLE demo_users ADD CONSTRAINT demo_users_role_check CHECK (role IN ('super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'));
+ALTER TABLE demo_users ADD CONSTRAINT demo_users_role_check CHECK (role IN ('super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'));
 
 -- Separate Daycare Entity (independent from academic preschool classes)
 CREATE TABLE IF NOT EXISTS daycare_children (

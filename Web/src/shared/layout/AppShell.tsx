@@ -15,6 +15,7 @@ import {
   GraduationCap,
   History,
   Home,
+  Landmark,
   LayoutGrid,
   Menu,
   QrCode,
@@ -80,7 +81,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Home',
     shortLabel: 'Home',
     icon: Home,
-    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
+    roles: ['super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
     pastelActive: 'bg-[#FFF1F3] text-[#9F1239] border-[#FECDD6]',
     pastelIconBg: 'bg-[#FFE4E8]',
     pastelIconText: 'text-[#BE123C]',
@@ -171,7 +172,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Staff & Roles',
     shortLabel: 'Staff',
     icon: UserCog,
-    roles: ['super_admin', 'admin', 'principal', 'vice_principal'],
+    roles: ['super_admin', 'owner', 'admin', 'principal', 'vice_principal'],
     pastelActive: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
     pastelIconBg: 'bg-[#D1FAE5]',
     pastelIconText: 'text-[#047857]',
@@ -197,7 +198,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Daycare',
     shortLabel: 'Daycare',
     icon: Baby,
-    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'parent'],
+    roles: ['super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'parent'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
@@ -326,10 +327,36 @@ const NAV_ITEMS: NavItem[] = [
     androidShadow: 'shadow-orange-200/80',
   },
   {
+    id: 'expenses',
+    group: 'operations',
+    label: 'Expenses',
+    shortLabel: 'Expenses',
+    icon: Wallet,
+    roles: ['owner'],
+    pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
+    pastelIconBg: 'bg-[#FFE8D9]',
+    pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
+  },
+  {
+    id: 'salary',
+    group: 'operations',
+    label: 'Salary',
+    shortLabel: 'Salary',
+    icon: Landmark,
+    roles: ['owner'],
+    pastelActive: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
+    pastelIconBg: 'bg-[#EDE9FE]',
+    pastelIconText: 'text-[#6D28D9]',
+    androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
+    androidShadow: 'shadow-violet-200/80',
+  },
+  {
     id: 'operations',
     group: 'operations',
-    label: 'Expenses & Store',
-    shortLabel: 'Expenses',
+    label: 'Store & Attendance',
+    shortLabel: 'Store',
     icon: Wallet,
     roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
@@ -356,7 +383,11 @@ const NAV_ITEMS: NavItem[] = [
 export const AppShell: React.FC<{
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
-  onNavigateTarget?: (section: NavSection, detailId?: string | null) => void;
+  onNavigateTarget?: (
+    section: NavSection,
+    detailId?: string | null,
+    detailTab?: string | null,
+  ) => void;
   children: React.ReactNode;
 }> = ({ activeSection, onSelectSection, onNavigateTarget, children }) => {
   const {
@@ -380,7 +411,8 @@ export const AppShell: React.FC<{
     refreshData,
   } = useERP();
 
-  const requiresLocationGate = !isLoggedOut && role !== 'super_admin' && role !== 'parent';
+  const requiresLocationGate =
+    !isLoggedOut && role !== 'super_admin' && role !== 'parent' && role !== 'owner';
   const [geoPermState, setGeoPermState] = useState<GeoPermissionState>('prompt');
   const [locationChecking, setLocationChecking] = useState<boolean>(requiresLocationGate);
   const [locationVerified, setLocationVerified] = useState<boolean>(false);
@@ -562,6 +594,12 @@ export const AppShell: React.FC<{
         .map((id) => allowedNav.find((n) => n.id === id))
         .filter((x): x is NavItem => Boolean(x));
     }
+    if (role === 'owner') {
+      const priority: NavSection[] = ['dashboard', 'daycare', 'staff', 'expenses'];
+      return priority
+        .map((id) => allowedNav.find((n) => n.id === id))
+        .filter((x): x is NavItem => Boolean(x));
+    }
     const priority: NavSection[] = ['dashboard', 'attendance', 'fees', 'admissions'];
     return priority
       .map((id) => allowedNav.find((n) => n.id === id))
@@ -601,7 +639,39 @@ export const AppShell: React.FC<{
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
-        {NAV_GROUPS.map((grp) => {
+        {role === 'owner'
+          ? (['dashboard', 'daycare', 'staff', 'expenses', 'salary'] as NavSection[])
+              .map((id) => allowedNav.find((item) => item.id === id))
+              .filter((x): x is NavItem => Boolean(x))
+              .map((item) => {
+                const Icon = item.icon;
+                const active = activeSection === item.id;
+                const displayLabel = item.id === 'staff' ? 'Staff' : item.label;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectNav(item.id)}
+                    className={`w-full h-10 flex items-center gap-3 px-3 py-2 rounded-2xl text-[13px] transition-all whitespace-nowrap border ${
+                      active
+                        ? `${item.pastelActive} font-semibold shadow-2xs`
+                        : 'text-slate-600 hover:bg-[#FAF9FC] hover:text-slate-900 border-transparent font-medium'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        active
+                          ? `${item.pastelIconBg} ${item.pastelIconText}`
+                          : 'bg-[#F4F3F8] text-slate-500'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="truncate">{displayLabel}</span>
+                  </button>
+                );
+              })
+          : NAV_GROUPS.map((grp) => {
           const items = allowedNav.filter((item) => item.group === grp.key);
           if (items.length === 0) return null;
 
@@ -957,7 +1027,16 @@ export const AppShell: React.FC<{
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <NotificationMenu activeSection={activeSection} onNavigate={onSelectSection} />
+            <NotificationMenu
+              activeSection={activeSection}
+              onNavigate={(sec, tab) => {
+                if (tab && onNavigateTarget) {
+                  onNavigateTarget(sec, null, tab);
+                } else {
+                  onSelectSection(sec);
+                }
+              }}
+            />
             <div className="hidden sm:block">
               <SessionScopeControl />
             </div>

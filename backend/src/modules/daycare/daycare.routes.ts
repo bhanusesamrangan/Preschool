@@ -14,7 +14,7 @@ export const daycareRouter = Router();
 
 daycareRouter.get(
   '/',
-  requireRoles('super_admin', 'admin', 'branch_head', 'parent'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'parent'),
   async (req, res, next) => {
     try {
       const [children, payments] = await Promise.all([
@@ -106,7 +106,7 @@ daycareRouter.post(
 
 daycareRouter.get(
   '/attendance',
-  requireRoles('super_admin', 'admin', 'branch_head', 'parent'),
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'parent'),
   async (req, res, next) => {
     try {
       const date = typeof req.query.date === 'string' ? req.query.date : undefined;

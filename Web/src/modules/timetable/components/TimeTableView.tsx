@@ -5,18 +5,18 @@ import {
   Building2,
   CalendarClock,
   Check,
-  Clock,
   Coffee,
-  Copy,
+  Download,
   Edit3,
   GraduationCap,
+  Lock,
   MapPin,
   Plus,
-  Printer,
   Sparkles,
   Trash2,
   User,
   Users,
+  Wand2,
 } from 'lucide-react';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
@@ -29,7 +29,13 @@ import {
   TimeTableEntry,
   TimetableEntryType,
 } from '../../../shared/types/erp';
-import { formatTime12, getDistinctClasses } from '../../../shared/utils/formatters';
+import {
+  formatDurationCompact,
+  formatTime12,
+  getDistinctClasses,
+  parseClassShiftTimes,
+  ParsedClassShift,
+} from '../../../shared/utils/formatters';
 import {
   EmptyState,
   FieldLabel,
@@ -42,6 +48,8 @@ import {
   StatusLabel,
   TimePicker12,
 } from '../../../shared/components/SharedUI';
+import { QuickTimetableBuilderModal } from './QuickTimetableBuilderModal';
+import { PrintableTimetablePoster } from './PrintableTimetablePoster';
 
 const DAY_LABELS: Record<TimetableDay, string> = {
   Mon: 'Monday',
@@ -113,7 +121,7 @@ export const TimeTableView: React.FC<{
     getBranchName,
     addTimetableSlots,
     updateTimetableSlot,
-    copyTimetableDay,
+    bulkBuildTimetable,
     deleteTimetableSlot,
   } = useERP();
 
@@ -141,8 +149,6 @@ export const TimeTableView: React.FC<{
   }, [role, branchHeadBranchId, teacherScope.branchId, isParent, activeParentChild, selectedBranchId, branches]);
 
   const [filterBranchId, setFilterBranchId] = useState(initialBranch);
-  const [viewBy, setViewBy] = useState<'class' | 'teacher'>('class');
-  const [layoutMode, setLayoutMode] = useState<'week' | 'day'>('week');
   const [selectedDayTab, setSelectedDayTab] = useState<TimetableDay>('Mon');
 
   const effectiveBranchId =
@@ -170,8 +176,6 @@ export const TimeTableView: React.FC<{
     if (isParent && activeParentChild) return activeParentChild.divisionName || '';
     return '';
   });
-
-  const [filterTeacherId, setFilterTeacherId] = useState<string>('');
 
   useEffect(() => {
     if (initialBranch && !filterBranchId) {
@@ -207,24 +211,80 @@ export const TimeTableView: React.FC<{
     return Array.from(new Set(configured.length > 0 ? configured : DIVISION_NAMES));
   }, [divisions, effectiveBranchId, filterClass]);
 
+  const resolveShiftInfo = (bId: string, cls: string, div: string): {
+    shift: ParsedClassShift | null;
+    mixed: boolean;
+  } => {
+    const matchingDivs = divisions.filter(
+      (d) =>
+        d.branchId === bId &&
+        d.className.trim().toLowerCase() === cls.trim().toLowerCase() &&
+        (!div.trim() ||
+          (d.divisionName || '').trim().toLowerCase() === div.trim().toLowerCase()),
+    );
+    const parsed = matchingDivs
+      .map((d) => parseClassShiftTimes(d.shift))
+      .filter((s): s is ParsedClassShift => Boolean(s));
+    if (parsed.length === 0) return { shift: null, mixed: false };
+    const first = parsed[0];
+    const allSame = parsed.every(
+      (p) => p.startTime === first.startTime && p.endTime === first.endTime,
+    );
+    return allSame ? { shift: first, mixed: false } : { shift: null, mixed: true };
+  };
+
+  const activeShiftInfo = useMemo(
+    () => resolveShiftInfo(effectiveBranchId, filterClass, filterDivision),
+    [divisions, effectiveBranchId, filterClass, filterDivision],
+  );
+  const activeClassShift = activeShiftInfo.shift;
+  const hasMixedDivisionShifts = activeShiftInfo.mixed;
+
   const branchStaffOptions = useMemo(
     () => staff.filter((s) => s.branchId === effectiveBranchId),
     [staff, effectiveBranchId],
   );
 
-  useEffect(() => {
-    if (viewBy === 'teacher' && branchStaffOptions.length > 0 && !branchStaffOptions.some((s) => s.id === filterTeacherId)) {
-      setFilterTeacherId(branchStaffOptions[0].id);
-    }
-  }, [viewBy, branchStaffOptions, filterTeacherId]);
+  // Configured subjects applicable to the active branch & class
+  const activeClassSubjects = useMemo(() => {
+    return subjects.filter((sub) => {
+      const taggedBranches =
+        Array.isArray(sub.assignedBranches) && sub.assignedBranches.length > 0
+          ? sub.assignedBranches
+          : sub.branchId
+            ? [sub.branchId]
+            : [];
+      const branchOk = taggedBranches.length === 0 || taggedBranches.includes(effectiveBranchId);
+      if (!branchOk) return false;
+      const taggedClasses = sub.assignedClasses || [];
+      if (taggedClasses.length === 0) return true;
+      return taggedClasses.some(
+        (c) => c.trim().toLowerCase() === filterClass.trim().toLowerCase(),
+      );
+    });
+  }, [subjects, effectiveBranchId, filterClass]);
+
+  // Suggest the class division's assigned teacher as default
+  const defaultClassTeacherId = useMemo(() => {
+    const matchedDiv = divisions.find(
+      (d) =>
+        d.branchId === effectiveBranchId &&
+        d.className.trim().toLowerCase() === filterClass.trim().toLowerCase() &&
+        (!filterDivision ||
+          (d.divisionName || '').trim().toLowerCase() === filterDivision.trim().toLowerCase()) &&
+        Boolean(d.teacherName?.trim()),
+    );
+    if (!matchedDiv?.teacherName) return '';
+    const matchedStaff = branchStaffOptions.find(
+      (s) => s.name.trim().toLowerCase() === matchedDiv.teacherName!.trim().toLowerCase(),
+    );
+    return matchedStaff?.id || '';
+  }, [divisions, effectiveBranchId, filterClass, filterDivision, branchStaffOptions]);
 
   // Visible entries for active filters
   const visibleEntries = useMemo(() => {
     return timetableEntries.filter((entry) => {
       if (effectiveBranchId && entry.branchId !== effectiveBranchId) return false;
-      if (viewBy === 'teacher') {
-        return filterTeacherId ? entry.staffId === filterTeacherId : true;
-      }
       if (entry.className.trim().toLowerCase() !== filterClass.trim().toLowerCase()) {
         return false;
       }
@@ -234,7 +294,7 @@ export const TimeTableView: React.FC<{
       }
       return true;
     });
-  }, [timetableEntries, effectiveBranchId, viewBy, filterTeacherId, filterClass, filterDivision]);
+  }, [timetableEntries, effectiveBranchId, filterClass, filterDivision]);
 
   // Sorted unique time intervals for the Week Grid matrix
   const timeSlotRows = useMemo(() => {
@@ -270,13 +330,8 @@ export const TimeTableView: React.FC<{
   const [formError, setFormError] = useState('');
   const [savingSlot, setSavingSlot] = useState(false);
 
-  // Copy Day Modal State
-  const [copyModalOpen, setCopyModalOpen] = useState(false);
-  const [copySourceDay, setCopySourceDay] = useState<TimetableDay>('Mon');
-  const [copyTargetDays, setCopyTargetDays] = useState<TimetableDay[]>(['Tue', 'Wed', 'Thu', 'Fri']);
-  const [copyReplace, setCopyReplace] = useState(false);
-  const [copyError, setCopyError] = useState('');
-  const [copying, setCopying] = useState(false);
+  // Easy Builder Modal state
+  const [builderOpen, setBuilderOpen] = useState(false);
 
   const modalSubjects = useMemo(() => {
     return subjects.filter((sub) => {
@@ -324,24 +379,68 @@ export const TimeTableView: React.FC<{
     return Array.from(new Set(configured.length > 0 ? configured : DIVISION_NAMES));
   }, [divisions, mBranchId, mClassName]);
 
+  const modalClassShiftInfo = useMemo(
+    () => resolveShiftInfo(mBranchId, mClassName, mDivisionName),
+    [divisions, mBranchId, mClassName, mDivisionName],
+  );
+  const modalClassShift = modalClassShiftInfo.shift;
+
+  const findLatestEndTime = (days?: TimetableDay[]): string => {
+    const fallbackStart = activeClassShift?.startTime || '09:00';
+    const scoped =
+      days && days.length > 0
+        ? visibleEntries.filter((e) => days.includes(e.dayOfWeek))
+        : visibleEntries;
+    if (scoped.length === 0) return fallbackStart;
+    return scoped.reduce((max, cur) => (cur.endTime > max ? cur.endTime : max), fallbackStart);
+  };
+
+  const getSuggestedTeacherForSubject = (subjectName: string): string => {
+    const clean = subjectName.trim().toLowerCase();
+    if (clean) {
+      const assigned = branchStaffOptions.find((st) =>
+        (st.assignedSubjects || []).some((sub) => sub.trim().toLowerCase() === clean),
+      );
+      if (assigned) return assigned.id;
+    }
+    return defaultClassTeacherId;
+  };
+
   const openAddSlot = (preset?: {
     day?: TimetableDay;
+    days?: TimetableDay[];
     startTime?: string;
     endTime?: string;
   }) => {
-    const start = preset?.startTime || '09:00';
-    const end = preset?.endTime || addMinutesToTime24(start, 45);
+    const targetDays: TimetableDay[] =
+      preset?.days && preset.days.length > 0
+        ? preset.days
+        : preset?.day
+          ? [preset.day]
+          : visibleEntries.length === 0
+            ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']
+            : ['Mon'];
+    const rawStart = preset?.startTime || findLatestEndTime(preset?.day ? [preset.day] : undefined);
+    const start =
+      activeClassShift && rawStart >= activeClassShift.endTime
+        ? activeClassShift.startTime
+        : rawStart;
+    const rawEnd = preset?.endTime || addMinutesToTime24(start, 35);
+    const end =
+      activeClassShift && rawEnd > activeClassShift.endTime && activeClassShift.endTime > start
+        ? activeClassShift.endTime
+        : rawEnd;
     setEditingSlotId(null);
     setMBranchId(effectiveBranchId || branches[0]?.id || '');
     setMClassName(filterClass || branchClassOptions[0] || 'Nursery');
     setMDivisionName(filterDivision || '');
-    setMDays([preset?.day || (layoutMode === 'day' ? selectedDayTab : 'Mon')]);
+    setMDays(targetDays);
     setMStartTime(start);
     setMEndTime(end);
     setMEntryType('Period');
     setMSubjectId('');
     setMSubjectName('');
-    setMStaffId(viewBy === 'teacher' ? filterTeacherId : '');
+    setMStaffId(defaultClassTeacherId);
     setMRoomNumber('');
     setMNotes('');
     setFormError('');
@@ -366,13 +465,21 @@ export const TimeTableView: React.FC<{
     setSlotModalOpen(true);
   };
 
-  const handleSaveSlot = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveSlotInternal = async (keepOpenForNext: boolean) => {
     if (savingSlot) return;
     setFormError('');
 
     if (mEndTime <= mStartTime) {
       setFormError('End time must be later than start time.');
+      return;
+    }
+    if (
+      modalClassShift &&
+      (mStartTime < modalClassShift.startTime || mEndTime > modalClassShift.endTime)
+    ) {
+      setFormError(
+        `Slot must stay within ${mClassName}${mDivisionName ? ` ${mDivisionName}` : ''}'s decided class timing (${formatTime12(modalClassShift.startTime)} – ${formatTime12(modalClassShift.endTime)}).`,
+      );
       return;
     }
     if (!mSubjectName.trim()) {
@@ -384,6 +491,9 @@ export const TimeTableView: React.FC<{
       return;
     }
 
+    const [sh, sm] = mStartTime.split(':').map(Number);
+    const [eh, em] = mEndTime.split(':').map(Number);
+    const durationMins = Math.max(15, eh * 60 + em - (sh * 60 + sm));
     const teacherObj = staff.find((s) => s.id === mStaffId);
     setSavingSlot(true);
     try {
@@ -420,8 +530,28 @@ export const TimeTableView: React.FC<{
           notes: mNotes.trim(),
         });
       }
-      setSlotModalOpen(false);
-      setEditingSlotId(null);
+      if (keepOpenForNext && !editingSlotId) {
+        const nextStart = mEndTime;
+        const rawNextEnd = addMinutesToTime24(nextStart, durationMins);
+        if (modalClassShift && nextStart >= modalClassShift.endTime) {
+          setSlotModalOpen(false);
+          setEditingSlotId(null);
+        } else {
+          setMStartTime(nextStart);
+          setMEndTime(
+            modalClassShift && rawNextEnd > modalClassShift.endTime
+              ? modalClassShift.endTime
+              : rawNextEnd,
+          );
+          setMSubjectId('');
+          setMSubjectName('');
+          setMNotes('');
+          setFormError('');
+        }
+      } else {
+        setSlotModalOpen(false);
+        setEditingSlotId(null);
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save timetable slot.');
     } finally {
@@ -429,46 +559,9 @@ export const TimeTableView: React.FC<{
     }
   };
 
-  const daysWithEntries = useMemo(() => {
-    const set = new Set<TimetableDay>();
-    for (const e of visibleEntries) set.add(e.dayOfWeek);
-    return TIMETABLE_DAYS.filter((d) => set.has(d));
-  }, [visibleEntries]);
-
-  const openCopyDayModal = () => {
-    const firstDay = daysWithEntries[0] || 'Mon';
-    setCopySourceDay(firstDay);
-    setCopyTargetDays(TIMETABLE_DAYS.filter((d) => d !== firstDay && d !== 'Sat'));
-    setCopyReplace(false);
-    setCopyError('');
-    setCopyModalOpen(true);
-  };
-
-  const handleCopyDay = async (e: React.FormEvent) => {
+  const handleSaveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (copying) return;
-    setCopyError('');
-    const targets = copyTargetDays.filter((d) => d !== copySourceDay);
-    if (targets.length === 0) {
-      setCopyError('Select at least one target day different from the source day.');
-      return;
-    }
-    setCopying(true);
-    try {
-      await copyTimetableDay({
-        branchId: effectiveBranchId,
-        className: filterClass,
-        divisionName: filterDivision,
-        sourceDay: copySourceDay,
-        targetDays: targets,
-        replaceExisting: copyReplace,
-      });
-      setCopyModalOpen(false);
-    } catch (err) {
-      setCopyError(err instanceof Error ? err.message : 'Could not copy schedule.');
-    } finally {
-      setCopying(false);
-    }
+    await saveSlotInternal(false);
   };
 
   const toggleDaySelection = (day: TimetableDay) => {
@@ -541,20 +634,12 @@ export const TimeTableView: React.FC<{
         </div>
 
         <div className="text-[11px] text-slate-600 space-y-0.5">
-          {viewBy === 'teacher' ? (
-            <p className="font-semibold text-[#1D4ED8] flex items-center gap-1">
-              <GraduationCap className="w-3 h-3 shrink-0" />
-              <span>
-                {entry.className}
-                {entry.divisionName ? ` · ${entry.divisionName}` : ''}
-              </span>
-            </p>
-          ) : entry.teacherName ? (
+          {entry.teacherName && (
             <p className="flex items-center gap-1 truncate">
               <User className="w-3 h-3 text-slate-400 shrink-0" />
               <span className="truncate">{entry.teacherName}</span>
             </p>
-          ) : null}
+          )}
 
           {entry.roomNumber && (
             <p className="flex items-center gap-1 text-slate-500">
@@ -568,8 +653,43 @@ export const TimeTableView: React.FC<{
     );
   };
 
-  const activeTeacherName =
-    staff.find((s) => s.id === filterTeacherId)?.name || 'Selected Teacher';
+  const activeBranchObj = useMemo(
+    () => branches.find((b) => b.id === effectiveBranchId) || null,
+    [branches, effectiveBranchId],
+  );
+
+  const activeDivisionTeacherName = useMemo(() => {
+    const matched = divisions.find(
+      (d) =>
+        d.branchId === effectiveBranchId &&
+        d.className.trim().toLowerCase() === filterClass.trim().toLowerCase() &&
+        (!filterDivision ||
+          (d.divisionName || '').trim().toLowerCase() === filterDivision.trim().toLowerCase()) &&
+        Boolean(d.teacherName?.trim()),
+    );
+    return matched?.teacherName?.trim() || '';
+  }, [divisions, effectiveBranchId, filterClass, filterDivision]);
+
+  const handlePrintTimetable = () => {
+    const prevTitle = document.title;
+    const rawLabel = `${filterClass}${filterDivision ? `_${filterDivision}` : ''}`;
+    const safeLabel = rawLabel.replace(/[^A-Za-z0-9_-]+/g, '_');
+    document.title = `Sanskar_TimeTable_${safeLabel}`;
+    window.print();
+    window.setTimeout(() => {
+      document.title = prevTitle;
+    }, 500);
+  };
+
+  const handleDeleteSlotEntry = (entry: TimeTableEntry) => {
+    if (
+      window.confirm(
+        `Remove "${entry.subjectName}" (${formatTime12(entry.startTime)} – ${formatTime12(entry.endTime)}) on ${DAY_LABELS[entry.dayOfWeek]}?`,
+      )
+    ) {
+      deleteTimetableSlot(entry.id);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -584,42 +704,22 @@ export const TimeTableView: React.FC<{
             : `Weekly class timetable & periods · Session ${viewingSession}`
         }
         actions={
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
-            {visibleEntries.length > 0 && (
+          canEdit ? (
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
               <button
                 type="button"
-                onClick={() => window.print()}
-                className={secondaryButtonClassName}
-              >
-                <Printer className="w-4 h-4 text-slate-600" />
-                <span>Print</span>
-              </button>
-            )}
-            {canEdit && viewBy === 'class' && daysWithEntries.length > 0 && (
-              <button
-                type="button"
-                onClick={openCopyDayModal}
-                className={secondaryButtonClassName}
-              >
-                <Copy className="w-4 h-4 text-[#6D28D9]" />
-                <span>Copy Day</span>
-              </button>
-            )}
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => openAddSlot()}
+                onClick={() => setBuilderOpen(true)}
                 className={primaryButtonClassName}
               >
-                <Plus className="w-4 h-4" />
-                <span>Add Slot</span>
+                <Wand2 className="w-4 h-4" />
+                <span>Easy Builder</span>
               </button>
-            )}
-          </div>
+            </div>
+          ) : undefined
         }
       />
 
-      {/* Filter & View Controls */}
+      {/* Filter & Download Controls */}
       <div className="luxury-card rounded-3xl p-4 sm:p-5 border-t-[3px] border-t-[#C4B5FD] space-y-4 print:hidden">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
           <div>
@@ -634,7 +734,7 @@ export const TimeTableView: React.FC<{
             />
           </div>
 
-          {!isParent && viewBy === 'class' && (
+          {!isParent && (
             <>
               <div>
                 <FieldLabel label="Class" />
@@ -664,93 +764,57 @@ export const TimeTableView: React.FC<{
             </>
           )}
 
-          {!isParent && viewBy === 'teacher' && (
-            <div className="sm:col-span-2">
-              <FieldLabel label="Select Teacher" />
-              <PastelSelect
-                ariaLabel="Teacher"
-                value={filterTeacherId}
-                onChange={setFilterTeacherId}
-                icon={User}
-                options={
-                  branchStaffOptions.length > 0
-                    ? branchStaffOptions.map((s) => ({
-                        value: s.id,
-                        label: `${s.name} (${s.designation})`,
-                      }))
-                    : [{ value: '', label: 'No staff in this branch' }]
-                }
-              />
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-start lg:justify-end gap-2">
-            {!isParent && (
-              <div className="inline-flex rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-1">
-                <button
-                  type="button"
-                  onClick={() => setViewBy('class')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                    viewBy === 'class'
-                      ? 'bg-white text-[#5B21B6] shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  By Class
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewBy('teacher')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                    viewBy === 'teacher'
-                      ? 'bg-white text-[#5B21B6] shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  By Teacher
-                </button>
-              </div>
-            )}
-
-            <div className="hidden md:inline-flex rounded-2xl border border-[#EAE6F0] bg-[#FAF9FC] p-1">
-              <button
-                type="button"
-                onClick={() => setLayoutMode('week')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                  layoutMode === 'week'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Week Grid
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode('day')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                  layoutMode === 'day'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Day View
-              </button>
-            </div>
+          <div className={`flex items-end ${isParent ? 'sm:justify-end lg:col-span-3' : 'lg:justify-end'}`}>
+            <button
+              type="button"
+              disabled={visibleEntries.length === 0}
+              onClick={handlePrintTimetable}
+              className={`${primaryButtonClassName} w-full sm:w-auto disabled:opacity-45 disabled:cursor-not-allowed`}
+            >
+              <Download className="w-4 h-4" />
+              <span>Download PDF</span>
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Print Header Banner */}
-      <div className="hidden print:block rounded-2xl border border-slate-300 p-4 mb-4">
-        <h2 className="text-lg font-bold text-slate-900">
-          Sanskar Pre-school — Weekly Time Table ({viewingSession})
-        </h2>
-        <p className="text-xs text-slate-600 mt-1">
-          {getBranchName(effectiveBranchId)} ·{' '}
-          {viewBy === 'teacher'
-            ? `Teacher: ${activeTeacherName}`
-            : `${filterClass}${filterDivision ? ` (${filterDivision})` : ''}`}
-        </p>
+        {/* Decided Class Timing Strip */}
+        {!isParent && (
+          <div className="pt-3 border-t border-[#EFEBF5] flex flex-wrap items-center justify-between gap-2 text-xs">
+            {activeClassShift ? (
+              <span className="inline-flex items-center gap-2 rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-3.5 py-1 font-semibold text-[#5B21B6]">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Decided Class Time: {formatTime12(activeClassShift.startTime)} –{' '}
+                  {formatTime12(activeClassShift.endTime)} (
+                  {formatDurationCompact(activeClassShift.totalMinutes)})
+                </span>
+              </span>
+            ) : hasMixedDivisionShifts ? (
+              <span className="inline-flex items-center gap-2 rounded-full border border-[#FDE68A] bg-[#FEF9E7] px-3.5 py-1 font-medium text-[#92400E]">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-[#B45309]" />
+                <span>
+                  Divisions have different class times — select a specific Division to lock the
+                  routine to its exact timing.
+                </span>
+              </span>
+            ) : null}
+            {activeClassShift && visibleEntries.length > 0 && (() => {
+              const lastEnd = timeSlotRows[timeSlotRows.length - 1]?.endTime || activeClassShift.startTime;
+              const isFull = lastEnd >= activeClassShift.endTime;
+              return (
+                <span
+                  className={`text-[11px] font-semibold ${
+                    isFull ? 'text-[#047857]' : 'text-[#B45309]'
+                  }`}
+                >
+                  {isFull
+                    ? `✓ Full class time covered (ends ${formatTime12(lastEnd)})`
+                    : `Scheduled till ${formatTime12(lastEnd)} (ends ${formatTime12(activeClassShift.endTime)})`}
+                </span>
+              );
+            })()}
+          </div>
+        )}
       </div>
 
       {visibleEntries.length === 0 ? (
@@ -758,23 +822,29 @@ export const TimeTableView: React.FC<{
           title="No timetable slots created yet"
           description={
             canEdit
-              ? viewBy === 'teacher'
-                ? `${activeTeacherName} has no periods assigned yet in ${getBranchName(effectiveBranchId)}.`
-                : `Add periods, breaks, or activity slots for ${filterClass}${
-                    filterDivision ? ` (${filterDivision})` : ''
-                  } under ${getBranchName(effectiveBranchId)}.`
+              ? `Add periods, breaks, or activity slots for ${filterClass}${
+                  filterDivision ? ` (${filterDivision})` : ''
+                } under ${getBranchName(effectiveBranchId)}.`
               : 'The weekly timetable for this class has not been published yet.'
           }
           action={
             canEdit ? (
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setBuilderOpen(true)}
+                  className={primaryButtonClassName}
+                >
+                  <Wand2 className="w-4 h-4" />
+                  <span>Easy Week Builder (1 Click)</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => openAddSlot()}
-                  className={primaryButtonClassName}
+                  className={secondaryButtonClassName}
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Add First Slot</span>
+                  <span>Add Single Slot</span>
                 </button>
                 {onNavigate && (role === 'super_admin' || role === 'admin') && (
                   <button
@@ -792,93 +862,95 @@ export const TimeTableView: React.FC<{
         />
       ) : (
         <>
-          {/* Desktop Weekly Grid */}
-          {layoutMode === 'week' && (
-            <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[920px]">
-                  <thead>
-                    <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-700">
-                      <th className="py-3.5 px-4 w-36">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-[#6D28D9]" />
-                          <span>Time</span>
-                        </span>
-                      </th>
-                      {TIMETABLE_DAYS.map((day) => (
-                        <th key={day} className="py-3.5 px-3 min-w-[140px]">
-                          <div className="flex items-center justify-between gap-1">
-                            <span>{DAY_LABELS[day]}</span>
-                            {canEdit && viewBy === 'class' && (
-                              <button
-                                type="button"
-                                onClick={() => openAddSlot({ day })}
-                                title={`Add slot to ${DAY_LABELS[day]}`}
-                                className="print:hidden w-6 h-6 rounded-lg border border-[#DDD6FE] bg-white text-[#6D28D9] hover:bg-[#F5F3FF] inline-flex items-center justify-center"
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
+          {/* Desktop Children-Friendly Landscape Weekly Wall Chart (also always used for Print/PDF) */}
+          <div className="hidden md:block print:block">
+            <PrintableTimetablePoster
+              branch={activeBranchObj}
+              branchName={getBranchName(effectiveBranchId)}
+              sessionName={viewingSession}
+              viewBy="class"
+              classNameLabel={filterClass}
+              divisionLabel={filterDivision}
+              teacherNameLabel=""
+              classTeacherName={activeDivisionTeacherName}
+              classShift={activeClassShift}
+              entries={visibleEntries}
+              timeSlotRows={timeSlotRows}
+              canEdit={canEdit}
+              onEditSlot={openEditSlot}
+              onDeleteSlot={handleDeleteSlotEntry}
+              onAddSlotForDay={(day) => openAddSlot({day})}
+              onClickEmptyCell={(day, startTime, endTime) => {
+                openAddSlot({day, startTime, endTime});
+              }}
+              footerSlot={
+                canEdit && timeSlotRows.length > 0
+                  ? (() => {
+                      const lastEnd = timeSlotRows[timeSlotRows.length - 1].endTime;
+                      const classDone = Boolean(
+                        activeClassShift && lastEnd >= activeClassShift.endTime,
+                      );
+                      const suggestedEnd = activeClassShift
+                        ? addMinutesToTime24(lastEnd, 35) > activeClassShift.endTime
+                          ? activeClassShift.endTime
+                          : addMinutesToTime24(lastEnd, 35)
+                        : addMinutesToTime24(lastEnd, 35);
+                      return (
+                        <div className="print:hidden px-5 py-2.5 border-t border-[#EFEBF5] bg-[#FAF9FC] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                          <span className="text-[11px] text-slate-500">
+                            {classDone && activeClassShift ? (
+                              <span className="font-semibold text-[#047857]">
+                                Full decided class time covered (
+                                {formatTime12(activeClassShift.startTime)} –{' '}
+                                {formatTime12(activeClassShift.endTime)})
+                              </span>
+                            ) : (
+                              <>
+                                Last slot ends at{' '}
+                                <strong className="text-slate-800">
+                                  {formatTime12(lastEnd)}
+                                </strong>
+                                {activeClassShift && (
+                                  <>
+                                    {' '}
+                                    · class ends at{' '}
+                                    <strong className="text-slate-800">
+                                      {formatTime12(activeClassShift.endTime)}
+                                    </strong>
+                                  </>
+                                )}
+                              </>
                             )}
-                          </div>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F2EEF7]">
-                    {timeSlotRows.map((row) => (
-                      <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
-                        <td className="py-3 px-4 bg-[#FAF9FC]/70 border-r border-[#F2EEF7]">
-                          <div className="text-xs font-bold text-slate-900 whitespace-nowrap">
-                            {formatTime12(row.startTime)}
-                          </div>
-                          <div className="text-[11px] text-slate-500 whitespace-nowrap">
-                            to {formatTime12(row.endTime)}
-                          </div>
-                        </td>
-                        {TIMETABLE_DAYS.map((day) => {
-                          const cellSlots = visibleEntries.filter(
-                            (e) =>
-                              e.dayOfWeek === day &&
-                              e.startTime === row.startTime &&
-                              e.endTime === row.endTime,
-                          );
-                          return (
-                            <td key={day} className="p-2 border-r border-[#F6F3FA] last:border-r-0">
-                              {cellSlots.length > 0 ? (
-                                <div className="space-y-2">
-                                  {cellSlots.map((slot) => renderSlotCard(slot, true))}
-                                </div>
-                              ) : canEdit && viewBy === 'class' ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openAddSlot({
-                                      day,
-                                      startTime: row.startTime,
-                                      endTime: row.endTime,
-                                    })
-                                  }
-                                  className="print:hidden w-full min-h-[64px] rounded-2xl border border-dashed border-transparent hover:border-[#DDD6FE] hover:bg-[#FAF8FF] text-slate-300 hover:text-[#6D28D9] flex items-center justify-center transition-all"
-                                  title={`Add slot on ${DAY_LABELS[day]} (${formatTime12(row.startTime)} – ${formatTime12(row.endTime)})`}
-                                >
-                                  <Plus className="w-4 h-4" />
-                                </button>
-                              ) : (
-                                <div className="min-h-[48px]" />
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+                          </span>
+                          {!classDone && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openAddSlot({
+                                  days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+                                  startTime: lastEnd,
+                                  endTime: suggestedEnd,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDD6FE] bg-white px-3 py-1.5 text-xs font-semibold text-[#6D28D9] hover:bg-[#F5F3FF] cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>
+                                Add Next Time Row ({formatTime12(lastEnd)} –{' '}
+                                {formatTime12(suggestedEnd)})
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()
+                  : undefined
+              }
+            />
+          </div>
 
-          {/* Day View (Desktop Day Mode + Always on Mobile) */}
-          <div className={layoutMode === 'day' ? 'space-y-4' : 'md:hidden space-y-4'}>
+          {/* Mobile Day View */}
+          <div className="md:hidden print:hidden space-y-4">
             <div className="flex flex-wrap items-center gap-1.5 print:hidden">
               {TIMETABLE_DAYS.map((day) => {
                 const count = visibleEntries.filter((e) => e.dayOfWeek === day).length;
@@ -908,7 +980,7 @@ export const TimeTableView: React.FC<{
                     {DAY_LABELS[selectedDayTab]} Schedule
                   </h3>
                 </div>
-                {canEdit && viewBy === 'class' && (
+                {canEdit && (
                   <button
                     type="button"
                     onClick={() => openAddSlot({ day: selectedDayTab })}
@@ -1087,6 +1159,16 @@ export const TimeTableView: React.FC<{
 
           {/* Time Selection */}
           <div className="space-y-2">
+            {modalClassShift && (
+              <div className="rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-3 py-2 text-[11px] font-semibold text-[#5B21B6] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Fixed Class Timing: {formatTime12(modalClassShift.startTime)} –{' '}
+                  {formatTime12(modalClassShift.endTime)} (
+                  {formatDurationCompact(modalClassShift.totalMinutes)})
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel label="From Time" required />
@@ -1096,7 +1178,12 @@ export const TimeTableView: React.FC<{
                   onChange={(val) => {
                     setMStartTime(val);
                     if (mEndTime <= val) {
-                      setMEndTime(addMinutesToTime24(val, 45));
+                      const nextEnd = addMinutesToTime24(val, 35);
+                      setMEndTime(
+                        modalClassShift && nextEnd > modalClassShift.endTime && modalClassShift.endTime > val
+                          ? modalClassShift.endTime
+                          : nextEnd,
+                      );
                     }
                     setFormError('');
                   }}
@@ -1116,61 +1203,114 @@ export const TimeTableView: React.FC<{
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-slate-500 mr-1">Quick duration:</span>
-              {[20, 30, 45, 60].map((mins) => (
+              {[15, 20, 30, 35, 45, 60].map((mins) => {
+                const targetEnd = addMinutesToTime24(mStartTime, mins);
+                const outOfBounds = Boolean(
+                  modalClassShift && targetEnd > modalClassShift.endTime,
+                );
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    disabled={outOfBounds}
+                    onClick={() => setMEndTime(targetEnd)}
+                    className="px-2.5 py-0.5 rounded-full border border-[#E5E0EE] bg-[#FAF9FC] text-[11px] font-semibold text-slate-600 hover:bg-white disabled:opacity-40 cursor-pointer"
+                  >
+                    +{mins}m
+                  </button>
+                );
+              })}
+              {modalClassShift && modalClassShift.endTime > mStartTime && (
                 <button
-                  key={mins}
                   type="button"
-                  onClick={() => setMEndTime(addMinutesToTime24(mStartTime, mins))}
-                  className="px-2.5 py-0.5 rounded-full border border-[#E5E0EE] bg-[#FAF9FC] text-[11px] font-semibold text-slate-600 hover:bg-white"
+                  onClick={() => setMEndTime(modalClassShift.endTime)}
+                  className="px-2.5 py-0.5 rounded-full border border-[#C4B5FD] bg-[#F5F3FF] text-[11px] font-semibold text-[#6D28D9] hover:bg-[#EDE9FE] cursor-pointer"
                 >
-                  +{mins}m
+                  Till {formatTime12(modalClassShift.endTime)}
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
           {/* Subject / Title & Teacher */}
           {mEntryType === 'Period' || mEntryType === 'Activity' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <FieldLabel label="Subject (Configured)" />
-                <PastelSelect
-                  ariaLabel="Subject"
-                  value={mSubjectId}
-                  onChange={(val) => {
-                    setMSubjectId(val);
-                    const matched = subjects.find((s) => s.id === val);
-                    if (matched) {
-                      setMSubjectName(matched.name);
-                    }
-                  }}
-                  options={[
-                    { value: '', label: 'Custom / Type Title Below' },
-                    ...modalSubjects.map((s) => ({
-                      value: s.id,
-                      label: s.code ? `${s.name} (${s.code})` : s.name,
-                    })),
-                  ]}
-                />
-              </div>
-              <div>
-                <FieldLabel label="Subject / Activity Title" required />
-                <input
-                  type="text"
-                  required
-                  value={mSubjectName}
-                  onChange={(e) => {
-                    setMSubjectName(e.target.value);
-                    if (mSubjectId) {
-                      const cur = subjects.find((s) => s.id === mSubjectId);
-                      if (cur && cur.name !== e.target.value) setMSubjectId('');
-                    }
-                    setFormError('');
-                  }}
-                  placeholder="e.g. English Phonics"
-                  maxLength={100}
-                  className={inputClassName}
-                />
+            <div className="space-y-2.5">
+              {modalSubjects.length > 0 && (
+                <div>
+                  <span className="text-[11px] text-slate-500 block mb-1.5">
+                    Quick Pick Subject:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {modalSubjects.map((sub) => {
+                      const active = mSubjectId === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => {
+                            setMSubjectId(sub.id);
+                            setMSubjectName(sub.name);
+                            const suggested = getSuggestedTeacherForSubject(sub.name);
+                            if (suggested && !editingSlotId) setMStaffId(suggested);
+                            setFormError('');
+                          }}
+                          className={`px-3 py-1 rounded-full border text-[11px] font-semibold transition-all cursor-pointer ${
+                            active
+                              ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6]'
+                              : 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9] hover:bg-[#EDE9FE]'
+                          }`}
+                        >
+                          {sub.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel label="Subject (Configured)" />
+                  <PastelSelect
+                    ariaLabel="Subject"
+                    value={mSubjectId}
+                    onChange={(val) => {
+                      setMSubjectId(val);
+                      const matched = subjects.find((s) => s.id === val);
+                      if (matched) {
+                        setMSubjectName(matched.name);
+                        const suggested = getSuggestedTeacherForSubject(matched.name);
+                        if (suggested && !editingSlotId) setMStaffId(suggested);
+                      }
+                    }}
+                    options={[
+                      { value: '', label: 'Custom / Type Title Below' },
+                      ...modalSubjects.map((s) => ({
+                        value: s.id,
+                        label: s.code ? `${s.name} (${s.code})` : s.name,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <FieldLabel label="Subject / Activity Title" required />
+                  <input
+                    type="text"
+                    required
+                    value={mSubjectName}
+                    onChange={(e) => {
+                      setMSubjectName(e.target.value);
+                      if (mSubjectId) {
+                        const cur = subjects.find((s) => s.id === mSubjectId);
+                        if (cur && cur.name !== e.target.value) setMSubjectId('');
+                      }
+                      setFormError('');
+                    }}
+                    placeholder="e.g. English Phonics"
+                    maxLength={100}
+                    className={inputClassName}
+                  />
+                </div>
               </div>
             </div>
           ) : (
@@ -1247,7 +1387,7 @@ export const TimeTableView: React.FC<{
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => {
@@ -1258,6 +1398,17 @@ export const TimeTableView: React.FC<{
             >
               Cancel
             </button>
+            {!editingSlotId && (
+              <button
+                type="button"
+                disabled={savingSlot}
+                onClick={() => void saveSlotInternal(true)}
+                className={secondaryButtonClassName}
+              >
+                <Plus className="w-4 h-4 text-[#6D28D9]" />
+                <span>{savingSlot ? 'Saving...' : 'Save & Add Next'}</span>
+              </button>
+            )}
             <button type="submit" disabled={savingSlot} className={primaryButtonClassName}>
               {savingSlot ? 'Saving...' : editingSlotId ? 'Update Slot' : 'Save Slot'}
             </button>
@@ -1265,85 +1416,24 @@ export const TimeTableView: React.FC<{
         </form>
       </Modal>
 
-      {/* Copy Day Schedule Modal */}
-      <Modal
-        open={copyModalOpen}
-        onClose={() => setCopyModalOpen(false)}
-        title="Copy Day Schedule"
-        subtitle={`Copy all slots from one day to other days for ${filterClass}${
-          filterDivision ? ` (${filterDivision})` : ''
-        }.`}
-      >
-        <form onSubmit={handleCopyDay} className="space-y-4">
-          {copyError && (
-            <div className="rounded-xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-medium text-[#BE123C] flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{copyError}</span>
-            </div>
-          )}
-
-          <div>
-            <FieldLabel label="Copy From Day" required />
-            <PastelSelect
-              ariaLabel="Copy From Day"
-              value={copySourceDay}
-              onChange={(val) => setCopySourceDay(val as TimetableDay)}
-              options={daysWithEntries.map((d) => ({ value: d, label: DAY_LABELS[d] }))}
-            />
-          </div>
-
-          <div>
-            <FieldLabel label="Copy To Days" required />
-            <div className="flex flex-wrap gap-1.5 mt-1">
-              {TIMETABLE_DAYS.filter((d) => d !== copySourceDay).map((day) => {
-                const selected = copyTargetDays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() =>
-                      setCopyTargetDays((prev) =>
-                        prev.includes(day) ? prev.filter((x) => x !== day) : [...prev, day],
-                      )
-                    }
-                    className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all ${
-                      selected
-                        ? 'border-[#C4B5FD] bg-[#EDE9FE] text-[#5B21B6]'
-                        : 'border-[#E5E0EE] bg-white text-slate-600'
-                    }`}
-                  >
-                    {selected && <Check className="w-3 h-3" />}
-                    <span>{DAY_LABELS[day]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={copyReplace}
-              onChange={(e) => setCopyReplace(e.target.checked)}
-              className="rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9]"
-            />
-            <span>Replace existing slots on selected target days</span>
-          </label>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setCopyModalOpen(false)}
-              className={secondaryButtonClassName}
-            >
-              Cancel
-            </button>
-            <button type="submit" disabled={copying} className={primaryButtonClassName}>
-              {copying ? 'Copying...' : 'Copy Schedule'}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      {/* Easy One-Click Weekly Timetable Builder */}
+      <QuickTimetableBuilderModal
+        open={builderOpen}
+        onClose={() => setBuilderOpen(false)}
+        branchId={effectiveBranchId}
+        branchName={getBranchName(effectiveBranchId)}
+        className={filterClass}
+        divisionName={filterDivision}
+        classShift={activeClassShift}
+        mixedShifts={hasMixedDivisionShifts}
+        availableSubjects={activeClassSubjects}
+        branchStaff={branchStaffOptions}
+        defaultStaffId={defaultClassTeacherId}
+        hasExistingSlots={visibleEntries.length > 0}
+        onBuild={async (payload) => {
+          await bulkBuildTimetable(payload);
+        }}
+      />
     </div>
   );
 };
