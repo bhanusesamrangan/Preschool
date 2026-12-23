@@ -30,6 +30,9 @@ import {
   FeeStructure,
   FeeTransaction,
   InventoryItem,
+  InventoryMovement,
+  InventoryStudentIssue,
+  InventoryTransfer,
   PaymentMode,
   SalaryReportResponse,
   StaffAttendanceRegularizationRequest,
@@ -66,6 +69,7 @@ interface ERPState {
   staff: StaffMember[];
   expenses: Expense[];
   inventory: InventoryItem[];
+  inventoryTransfers: InventoryTransfer[];
   auditLogs: AuditLog[];
   daycareChildren: DaycareChild[];
   daycarePayments: DaycarePayment[];
@@ -93,6 +97,7 @@ const EMPTY_STATE: ERPState = {
   staff: [],
   expenses: [],
   inventory: [],
+  inventoryTransfers: [],
   auditLogs: [],
   daycareChildren: [],
   daycarePayments: [],
@@ -643,6 +648,23 @@ interface ERPContextValue extends ERPState {
   deleteExpense: (expenseId: string) => Promise<void>;
   adjustInventoryStock: (itemId: string, delta: number) => Promise<void>;
   addInventoryItem: (item: Omit<InventoryItem, 'id' | 'ownerId'>) => Promise<void>;
+  addInventoryStock: (
+    itemId: string,
+    quantity: number,
+    note?: string,
+  ) => Promise<{item: InventoryItem; movement: InventoryMovement}>;
+  transferInventoryStock: (input: {
+    sourceItemId: string;
+    toBranchId: string;
+    quantity: number;
+    note?: string;
+  }) => Promise<InventoryTransfer>;
+  verifyInventoryTransfer: (transferId: string, note?: string) => Promise<InventoryTransfer>;
+  rejectInventoryTransfer: (transferId: string, reason: string) => Promise<InventoryTransfer>;
+  issueInventoryToStudent: (
+    itemId: string,
+    input: {studentId: string; quantity: number; issuedDate?: string; note?: string},
+  ) => Promise<{item: InventoryItem; issue: InventoryStudentIssue; movement: InventoryMovement}>;
   deleteInventoryItem: (itemId: string) => Promise<void>;
   admitDaycareChild: (input: {
     childName: string;
@@ -883,6 +905,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         staff: data.staff,
         expenses: data.expenses,
         inventory: data.inventory,
+        inventoryTransfers: data.inventoryTransfers || [],
         auditLogs: data.auditLogs,
         daycareChildren: data.daycareChildren || [],
         daycarePayments: data.daycarePayments || [],
@@ -2435,7 +2458,135 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       body: JSON.stringify(itemInput),
     });
     setState((prev) => ({...prev, inventory: [item, ...prev.inventory]}));
-    showToast(`${item.itemName} added to school store`);
+    showToast(
+      `${item.itemName} added to ${item.isCommon || item.branchId === 'COMMON' ? 'Main Store' : 'school store'}`,
+    );
+  };
+
+  const addInventoryStock = async (itemId: string, quantity: number, note?: string) => {
+    const res = await apiRequest<{
+      item: InventoryItem;
+      movement: InventoryMovement;
+      auditLog?: AuditLog;
+    }>(`/operations/inventory/${itemId}/add`, {
+      method: 'POST',
+      body: JSON.stringify({quantity, note: note || ''}),
+    });
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === itemId ? res.item : i)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Added ${quantity} × ${res.item.itemName}`);
+    return {item: res.item, movement: res.movement};
+  };
+
+  const issueInventoryToStudent = async (
+    itemId: string,
+    input: {studentId: string; quantity: number; issuedDate?: string; note?: string},
+  ) => {
+    const res = await apiRequest<{
+      item: InventoryItem;
+      issue: InventoryStudentIssue;
+      movement: InventoryMovement;
+      auditLog?: AuditLog;
+    }>(`/operations/inventory/${itemId}/issue`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === itemId ? res.item : i)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      `Provided ${res.issue.quantity} × ${res.item.itemName} to ${res.issue.studentName}`,
+    );
+    return {item: res.item, issue: res.issue, movement: res.movement};
+  };
+
+  const transferInventoryStock = async (input: {
+    sourceItemId: string;
+    toBranchId: string;
+    quantity: number;
+    note?: string;
+  }) => {
+    const res = await apiRequest<{
+      sourceItem: InventoryItem;
+      transfer: InventoryTransfer;
+      auditLog?: AuditLog;
+    }>('/operations/inventory/transfer', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === res.sourceItem.id ? res.sourceItem : i)),
+      inventoryTransfers: [res.transfer, ...prev.inventoryTransfers],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      `Sent ${res.transfer.quantity} × ${res.transfer.itemName} to ${res.transfer.toBranchName} — awaiting verification`,
+    );
+    return res.transfer;
+  };
+
+  const verifyInventoryTransfer = async (transferId: string, note?: string) => {
+    const res = await apiRequest<{
+      targetItem: InventoryItem;
+      transfer: InventoryTransfer;
+      auditLog?: AuditLog;
+    }>(`/operations/inventory/transfers/${transferId}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({note: note || ''}),
+    });
+    setState((prev) => {
+      const targetExists = prev.inventory.some((i) => i.id === res.targetItem.id);
+      const nextInventory = targetExists
+        ? prev.inventory.map((i) => (i.id === res.targetItem.id ? res.targetItem : i))
+        : [res.targetItem, ...prev.inventory];
+      return {
+        ...prev,
+        inventory: nextInventory,
+        inventoryTransfers: prev.inventoryTransfers.map((t) =>
+          t.id === res.transfer.id ? res.transfer : t,
+        ),
+        auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+      };
+    });
+    showToast(
+      `Verified & collected ${res.transfer.quantity} × ${res.transfer.itemName} into ${res.transfer.toBranchName}`,
+    );
+    return res.transfer;
+  };
+
+  const rejectInventoryTransfer = async (transferId: string, reason: string) => {
+    const res = await apiRequest<{
+      sourceItem: InventoryItem;
+      transfer: InventoryTransfer;
+      auditLog?: AuditLog;
+    }>(`/operations/inventory/transfers/${transferId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({reason}),
+    });
+    setState((prev) => {
+      const sourceExists = prev.inventory.some((i) => i.id === res.sourceItem.id);
+      const nextInventory = sourceExists
+        ? prev.inventory.map((i) => (i.id === res.sourceItem.id ? res.sourceItem : i))
+        : [res.sourceItem, ...prev.inventory];
+      return {
+        ...prev,
+        inventory: nextInventory,
+        inventoryTransfers: prev.inventoryTransfers.map((t) =>
+          t.id === res.transfer.id ? res.transfer : t,
+        ),
+        auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+      };
+    });
+    showToast(
+      `Rejected transfer of ${res.transfer.quantity} × ${res.transfer.itemName} — returned to ${res.transfer.fromBranchName || 'sender'}`,
+    );
+    return res.transfer;
   };
 
   const deleteAcademicSession = async (sessionId: string) => {
@@ -2967,6 +3118,11 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteExpense,
     adjustInventoryStock,
     addInventoryItem,
+    addInventoryStock,
+    transferInventoryStock,
+    verifyInventoryTransfer,
+    rejectInventoryTransfer,
+    issueInventoryToStudent,
     deleteInventoryItem,
     admitDaycareChild,
     updateDaycareChild,

@@ -6,14 +6,23 @@ import {
   ChevronRight,
   Clock,
   Megaphone,
+  PackageCheck,
   ReceiptIndianRupee,
   ShieldCheck,
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import {isSuperOrAdminRole, ROLE_LABELS, StaffAttendanceRegularizationRequest, UserRole} from '../../../shared/types/erp';
+import {
+  FeeTransaction,
+  InventoryTransfer,
+  isSuperOrAdminRole,
+  NavSection,
+  ROLE_LABELS,
+  StaffAttendanceRegularizationRequest,
+  StaffMember,
+  UserRole,
+} from '../../../shared/types/erp';
 import { useERP } from '../../../shared/context/ERPContext';
-import { FeeTransaction, NavSection, StaffMember } from '../../../shared/types/erp';
 import { formatINR, formatShortDate, formatTime12 } from '../../../shared/utils/formatters';
 import {
   FieldLabel,
@@ -29,7 +38,8 @@ import {
 type SelectedRequest =
   | { kind: 'cancellation'; item: FeeTransaction }
   | { kind: 'leave'; item: StaffMember }
-  | { kind: 'regularization'; item: StaffAttendanceRegularizationRequest };
+  | { kind: 'regularization'; item: StaffAttendanceRegularizationRequest }
+  | { kind: 'transfer'; item: InventoryTransfer };
 
 export const NotificationsView: React.FC<{
   onNavigate: (section: NavSection) => void;
@@ -44,16 +54,20 @@ export const NotificationsView: React.FC<{
     staff,
     circulars,
     staffRegularizations,
+    inventoryTransfers,
     getBranchName,
     requestOrApproveReceiptCancel,
     rejectReceiptCancel,
     updateStaffLeave,
     decideStaffRegularization,
+    verifyInventoryTransfer,
+    rejectInventoryTransfer,
   } = useERP();
 
   const [selectedReq, setSelectedReq] = useState<SelectedRequest | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [verifyNote, setVerifyNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const effectiveBranch = role === 'branch_head' ? branchHeadBranchId : selectedBranchId;
@@ -96,6 +110,20 @@ export const NotificationsView: React.FC<{
     [isAdminTier, staffRegularizations, effectiveBranch],
   );
 
+  const pendingTransfers = useMemo(
+    () =>
+      canSeeRequests
+        ? inventoryTransfers.filter(
+            (trf) =>
+              trf.status === 'Pending' &&
+              (role === 'branch_head'
+                ? trf.toBranchId === branchHeadBranchId
+                : effectiveBranch === 'ALL' || trf.toBranchId === effectiveBranch),
+          )
+        : [],
+    [canSeeRequests, inventoryTransfers, role, branchHeadBranchId, effectiveBranch],
+  );
+
   const parentForwardedReceipts = useMemo(() => {
     if (role !== 'parent') return [];
     const child = students.find((s) => s.id === parentStudentId) || students[0];
@@ -122,6 +150,7 @@ export const NotificationsView: React.FC<{
     setSelectedReq(req);
     setRejecting(false);
     setRejectReason('');
+    setVerifyNote('');
   };
 
   const closeModal = () => {
@@ -129,6 +158,7 @@ export const NotificationsView: React.FC<{
     setSelectedReq(null);
     setRejecting(false);
     setRejectReason('');
+    setVerifyNote('');
   };
 
   const canActOnSelected =
@@ -136,7 +166,11 @@ export const NotificationsView: React.FC<{
       ? canSeeRequests
       : selectedReq?.kind === 'regularization'
         ? isAdminTier
-        : role === 'super_admin';
+        : selectedReq?.kind === 'transfer'
+          ? role === 'branch_head'
+            ? selectedReq.item.toBranchId === branchHeadBranchId
+            : isAdminTier
+          : role === 'super_admin';
 
   const handleApprove = async () => {
     if (!selectedReq || submitting) return;
@@ -146,12 +180,15 @@ export const NotificationsView: React.FC<{
         await requestOrApproveReceiptCancel(selectedReq.item.id);
       } else if (selectedReq.kind === 'regularization') {
         await decideStaffRegularization(selectedReq.item.id, 'Approved');
+      } else if (selectedReq.kind === 'transfer') {
+        await verifyInventoryTransfer(selectedReq.item.id, verifyNote.trim());
       } else {
         await updateStaffLeave(selectedReq.item.id, 'Approved');
       }
       setSelectedReq(null);
       setRejecting(false);
       setRejectReason('');
+      setVerifyNote('');
     } finally {
       setSubmitting(false);
     }
@@ -167,12 +204,15 @@ export const NotificationsView: React.FC<{
         await rejectReceiptCancel(selectedReq.item.id, reason);
       } else if (selectedReq.kind === 'regularization') {
         await decideStaffRegularization(selectedReq.item.id, 'Rejected', reason);
+      } else if (selectedReq.kind === 'transfer') {
+        await rejectInventoryTransfer(selectedReq.item.id, reason);
       } else {
         await updateStaffLeave(selectedReq.item.id, 'Rejected', reason);
       }
       setSelectedReq(null);
       setRejecting(false);
       setRejectReason('');
+      setVerifyNote('');
     } finally {
       setSubmitting(false);
     }
@@ -185,7 +225,9 @@ export const NotificationsView: React.FC<{
         ? 'Staff Leave Request Details'
         : selectedReq?.kind === 'regularization'
           ? 'Attendance Regularisation Request'
-          : 'Request Details';
+          : selectedReq?.kind === 'transfer'
+            ? 'Verify & Collect Stock Transfer'
+            : 'Request Details';
 
   return (
     <div className="space-y-5">
@@ -206,7 +248,15 @@ export const NotificationsView: React.FC<{
       />
 
       {canSeeRequests && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <KpiCard
+            tone="emerald"
+            icon={PackageCheck}
+            label="Stock Transfers"
+            value={pendingTransfers.length}
+            subtitle="Awaiting verification"
+            compact
+          />
           <KpiCard
             tone="rose"
             icon={ReceiptIndianRupee}
@@ -231,6 +281,69 @@ export const NotificationsView: React.FC<{
             subtitle="Recent announcements"
             compact
           />
+        </div>
+      )}
+
+      {/* Incoming Stock Transfers to Verify & Collect */}
+      {canSeeRequests && pendingTransfers.length > 0 && (
+        <div className="luxury-card rounded-3xl overflow-hidden">
+          <div className="h-[3px] w-full bg-gradient-to-r from-[#86EFAC] to-[#10B981]" />
+          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#ECFDF5]/60 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#D1FAE5] text-[#047857] flex items-center justify-center shrink-0">
+                <PackageCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Incoming Stock Transfers
+                </h2>
+                <p className="text-xs text-slate-500 truncate">
+                  Verify and collect transferred stock to add it to your store
+                </p>
+              </div>
+            </div>
+            <StatusLabel label={`${pendingTransfers.length} pending`} tone="amber" />
+          </div>
+
+          <div className="divide-y divide-[#F2EEF7]">
+            {pendingTransfers.map((trf) => {
+              const fromLabel =
+                trf.fromBranchName ||
+                (trf.fromBranchId && trf.fromBranchId !== 'COMMON'
+                  ? getBranchName(trf.fromBranchId)
+                  : 'Main Store');
+              const toLabel =
+                trf.toBranchName ||
+                (trf.toBranchId === 'COMMON'
+                  ? 'Main Store'
+                  : getBranchName(trf.toBranchId));
+              return (
+                <button
+                  key={trf.id}
+                  type="button"
+                  onClick={() => openRequestModal({ kind: 'transfer', item: trf })}
+                  className="w-full px-5 py-3.5 text-left hover:bg-[#FAF8FF] transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <StatusLabel label="Verify & Collect" tone="emerald" />
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        {trf.quantity} × {trf.itemName}
+                      </p>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {fromLabel} → {toLabel} · Sent by {trf.transferredBy} ·{' '}
+                      {formatShortDate(trf.createdAt.slice(0, 10))}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <StatusLabel label={`${trf.quantity} pcs`} tone="sky" />
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -714,6 +827,81 @@ export const NotificationsView: React.FC<{
               </div>
             )}
 
+            {selectedReq.kind === 'transfer' && (() => {
+              const trf = selectedReq.item;
+              const fromLabel =
+                trf.fromBranchName ||
+                (trf.fromBranchId && trf.fromBranchId !== 'COMMON'
+                  ? getBranchName(trf.fromBranchId)
+                  : 'Main Store');
+              const toLabel =
+                trf.toBranchName ||
+                (trf.toBranchId === 'COMMON'
+                  ? 'Main Store'
+                  : getBranchName(trf.toBranchId));
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusLabel label="Stock Transfer Verification" tone="emerald" />
+                    <span className="text-lg font-bold tabular-nums text-slate-900">
+                      {trf.quantity} pcs
+                    </span>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF8FF] border border-[#EAE6F0] p-3.5 grid grid-cols-2 gap-2.5">
+                    <div className="col-span-2">
+                      <span className="text-slate-500 block">Item</span>
+                      <strong className="text-sm text-slate-900">
+                        {trf.itemName} ({trf.category})
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">From</span>
+                      <strong className="text-slate-900">{fromLabel}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">To (Receiver)</span>
+                      <strong className="text-slate-900">{toLabel}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Sent By</span>
+                      <strong className="text-slate-900">{trf.transferredBy}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Date</span>
+                      <strong className="text-slate-900">
+                        {formatShortDate(trf.createdAt.slice(0, 10))}
+                      </strong>
+                    </div>
+                  </div>
+                  {trf.note && (
+                    <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5">
+                      <span className="text-[11px] font-bold text-[#B45309] block mb-1">
+                        Sender Note
+                      </span>
+                      <p className="text-sm font-medium text-slate-900">{trf.note}</p>
+                    </div>
+                  )}
+                  {!rejecting && canActOnSelected && (
+                    <div>
+                      <FieldLabel label="Verification / Collection Note (Optional)" />
+                      <input
+                        value={verifyNote}
+                        onChange={(e) => setVerifyNote(e.target.value)}
+                        maxLength={300}
+                        placeholder="e.g. Counted and verified at reception"
+                        className={inputClassName}
+                      />
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Collecting will add <strong>{trf.quantity}</strong> to{' '}
+                    <strong>{toLabel}</strong>. Rejecting will return the stock back to{' '}
+                    <strong>{fromLabel}</strong>.
+                  </p>
+                </div>
+              );
+            })()}
+
             {!canActOnSelected ? (
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#EFEBF5]">
                 <StatusLabel label="Awaiting Super Admin Approval" tone="amber" />
@@ -771,7 +959,9 @@ export const NotificationsView: React.FC<{
                   className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] px-4 py-2 text-[13px] font-semibold text-[#BE123C] hover:bg-[#FFE4E8] transition-all"
                 >
                   <XCircle className="w-4 h-4" />
-                  <span>Reject</span>
+                  <span>
+                    {selectedReq.kind === 'transfer' ? 'Reject & Return' : 'Reject'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -780,7 +970,15 @@ export const NotificationsView: React.FC<{
                   className={primaryButtonClassName}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{submitting ? 'Approving...' : 'Approve'}</span>
+                  <span>
+                    {selectedReq.kind === 'transfer'
+                      ? submitting
+                        ? 'Collecting...'
+                        : 'Verify & Collect'
+                      : submitting
+                        ? 'Approving...'
+                        : 'Approve'}
+                  </span>
                 </button>
               </div>
             )}

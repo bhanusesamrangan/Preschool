@@ -380,7 +380,8 @@ ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_mime_type VARCHAR(120) NOT NU
 CREATE TABLE IF NOT EXISTS inventory_items (
   id VARCHAR(64) PRIMARY KEY,
   owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
-  branch_id VARCHAR(64) NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+  branch_id VARCHAR(64),
+  is_common BOOLEAN NOT NULL DEFAULT FALSE,
   item_name VARCHAR(120) NOT NULL,
   category VARCHAR(48) NOT NULL,
   stock_qty INTEGER NOT NULL DEFAULT 0,
@@ -388,6 +389,81 @@ CREATE TABLE IF NOT EXISTS inventory_items (
   unit_price INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE inventory_items ALTER COLUMN branch_id DROP NOT NULL;
+ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_branch_id_fkey;
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS inventory_transfers (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  source_item_id VARCHAR(64) NOT NULL,
+  target_item_id VARCHAR(64),
+  item_name VARCHAR(120) NOT NULL,
+  category VARCHAR(48) NOT NULL,
+  from_branch_id VARCHAR(64),
+  to_branch_id VARCHAR(64) NOT NULL,
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  status VARCHAR(24) NOT NULL DEFAULT 'Pending',
+  note TEXT NOT NULL DEFAULT '',
+  transferred_by VARCHAR(100) NOT NULL,
+  verified_by VARCHAR(100) NOT NULL DEFAULT '',
+  verified_at TIMESTAMPTZ,
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS from_branch_id VARCHAR(64);
+ALTER TABLE inventory_transfers ALTER COLUMN target_item_id DROP NOT NULL;
+ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS status VARCHAR(24) NOT NULL DEFAULT 'Collected';
+ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS verified_by VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS rejection_reason TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_inventory_transfers_created ON inventory_transfers(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS inventory_movements (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  item_id VARCHAR(64) NOT NULL,
+  movement_type VARCHAR(32) NOT NULL,
+  quantity_delta INTEGER NOT NULL,
+  stock_after INTEGER NOT NULL,
+  from_branch_id VARCHAR(64),
+  to_branch_id VARCHAR(64),
+  student_id VARCHAR(64),
+  student_name VARCHAR(120) NOT NULL DEFAULT '',
+  student_admission_no VARCHAR(48) NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  performed_by VARCHAR(100) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_movements_item_created
+  ON inventory_movements(item_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS inventory_student_issues (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  item_id VARCHAR(64) NOT NULL,
+  branch_id VARCHAR(64),
+  student_id VARCHAR(64) NOT NULL,
+  student_name VARCHAR(120) NOT NULL,
+  student_admission_no VARCHAR(48) NOT NULL DEFAULT '',
+  class_name VARCHAR(40) NOT NULL DEFAULT '',
+  division_name VARCHAR(40) NOT NULL DEFAULT '',
+  student_branch_id VARCHAR(64),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  issued_date VARCHAR(24) NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  issued_by VARCHAR(100) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_item_created
+  ON inventory_student_issues(item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_student
+  ON inventory_student_issues(student_id);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id VARCHAR(64) PRIMARY KEY,

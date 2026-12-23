@@ -355,7 +355,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     id: 'operations',
     group: 'operations',
-    label: 'Store & Attendance',
+    label: 'School Store',
     shortLabel: 'Store',
     icon: Wallet,
     roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],

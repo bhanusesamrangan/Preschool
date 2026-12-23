@@ -613,16 +613,187 @@ export const expenseDecisionSchema = z.object({
 
 export const adjustInventorySchema = z.object({
   delta: z.number().int(),
+  note: z.string().max(300).optional().default(''),
+});
+
+export const addInventoryStockSchema = z.object({
+  quantity: z.number().int().min(1, 'Quantity to add must be at least 1'),
+  note: z.string().max(300).optional().default(''),
+});
+
+export const issueInventorySchema = z.object({
+  studentId: z.string().min(1, 'Please select a student'),
+  quantity: z.number().int().min(1, 'Quantity must be at least 1'),
+  issuedDate: z.string().max(24).optional(),
+  note: z.string().max(300).optional().default(''),
 });
 
 export const createInventorySchema = z.object({
-  branchId: z.string().min(1),
+  branchId: z.string().optional().nullable(),
+  isCommon: z.boolean().optional().default(false),
   itemName: z.string().min(2).max(100),
   category: z.enum(['Uniforms', 'Books', 'Bags', 'Stationery Kits']),
   stockQty: z.number().int().min(0),
   reorderLevel: z.number().int().min(0),
   unitPrice: z.number().min(0),
 });
+
+export const transferInventorySchema = z.object({
+  sourceItemId: z.string().min(1),
+  toBranchId: z.string().min(1),
+  quantity: z.number().int().min(1, 'Transfer quantity must be at least 1'),
+  note: z.string().max(300).optional().default(''),
+});
+
+export const verifyInventoryTransferSchema = z.object({
+  note: z.string().max(300).optional().default(''),
+});
+
+export const rejectInventoryTransferSchema = z.object({
+  reason: z.string().min(2, 'Please enter a rejection reason').max(300),
+});
+
+let inventoryColumnsEnsured = false;
+async function ensureInventoryColumns() {
+  if (inventoryColumnsEnsured) return;
+  await pool.query(`
+    ALTER TABLE inventory_items ALTER COLUMN branch_id DROP NOT NULL;
+    ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_branch_id_fkey;
+    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+
+    CREATE TABLE IF NOT EXISTS inventory_transfers (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      source_item_id VARCHAR(64) NOT NULL,
+      target_item_id VARCHAR(64),
+      item_name VARCHAR(120) NOT NULL,
+      category VARCHAR(48) NOT NULL,
+      from_branch_id VARCHAR(64),
+      to_branch_id VARCHAR(64) NOT NULL,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      status VARCHAR(24) NOT NULL DEFAULT 'Pending',
+      note TEXT NOT NULL DEFAULT '',
+      transferred_by VARCHAR(100) NOT NULL,
+      verified_by VARCHAR(100) NOT NULL DEFAULT '',
+      verified_at TIMESTAMPTZ,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS from_branch_id VARCHAR(64);
+    ALTER TABLE inventory_transfers ALTER COLUMN target_item_id DROP NOT NULL;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS status VARCHAR(24) NOT NULL DEFAULT 'Collected';
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS verified_by VARCHAR(100) NOT NULL DEFAULT '';
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS rejection_reason TEXT NOT NULL DEFAULT '';
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfers_created ON inventory_transfers(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_movements (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      item_id VARCHAR(64) NOT NULL,
+      movement_type VARCHAR(32) NOT NULL,
+      quantity_delta INTEGER NOT NULL,
+      stock_after INTEGER NOT NULL,
+      from_branch_id VARCHAR(64),
+      to_branch_id VARCHAR(64),
+      student_id VARCHAR(64),
+      student_name VARCHAR(120) NOT NULL DEFAULT '',
+      student_admission_no VARCHAR(48) NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      performed_by VARCHAR(100) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inventory_movements_item_created
+      ON inventory_movements(item_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_student_issues (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      item_id VARCHAR(64) NOT NULL,
+      branch_id VARCHAR(64),
+      student_id VARCHAR(64) NOT NULL,
+      student_name VARCHAR(120) NOT NULL,
+      student_admission_no VARCHAR(48) NOT NULL DEFAULT '',
+      class_name VARCHAR(40) NOT NULL DEFAULT '',
+      division_name VARCHAR(40) NOT NULL DEFAULT '',
+      student_branch_id VARCHAR(64),
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      issued_date VARCHAR(24) NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      issued_by VARCHAR(100) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_item_created
+      ON inventory_student_issues(item_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_student
+      ON inventory_student_issues(student_id);
+  `);
+  inventoryColumnsEnsured = true;
+}
+
+const INVENTORY_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`;
+const INVENTORY_TRANSFER_SELECT_COLS = `t.id, t.owner_id AS "ownerId", t.source_item_id AS "sourceItemId", t.target_item_id AS "targetItemId", t.item_name AS "itemName", t.category, CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'COMMON' ELSE t.from_branch_id END AS "fromBranchId", CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, t.from_branch_id) END AS "fromBranchName", t.to_branch_id AS "toBranchId", CASE WHEN t.to_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(tb.name, t.to_branch_id) END AS "toBranchName", t.quantity, COALESCE(t.status, 'Collected') AS status, t.note, t.transferred_by AS "transferredBy", COALESCE(t.verified_by, '') AS "verifiedBy", t.verified_at AS "verifiedAt", COALESCE(t.rejection_reason, '') AS "rejectionReason", t.created_at AS "createdAt"`;
+
+async function appendInventoryMovement(
+  client: PoolClient,
+  params: {
+    itemId: string;
+    movementType:
+      | 'initial'
+      | 'add'
+      | 'transfer_in'
+      | 'transfer_out'
+      | 'transfer_return'
+      | 'issue_student'
+      | 'adjustment';
+    quantityDelta: number;
+    stockAfter: number;
+    fromBranchId?: string | null;
+    toBranchId?: string | null;
+    studentId?: string | null;
+    studentName?: string;
+    studentAdmissionNo?: string;
+    note?: string;
+    performedBy: string;
+  },
+) {
+  const id = sanitizeId(`mov-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
+  const res = await client.query(
+    `INSERT INTO inventory_movements (
+       id, owner_id, item_id, movement_type, quantity_delta, stock_after,
+       from_branch_id, to_branch_id, student_id, student_name, student_admission_no,
+       note, performed_by
+     )
+     VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     RETURNING
+       id, owner_id AS "ownerId", item_id AS "itemId",
+       movement_type AS "movementType", quantity_delta AS "quantityDelta",
+       stock_after AS "stockAfter",
+       CASE WHEN from_branch_id = 'COMMON' THEN 'COMMON' ELSE from_branch_id END AS "fromBranchId",
+       CASE WHEN to_branch_id = 'COMMON' THEN 'COMMON' ELSE to_branch_id END AS "toBranchId",
+       student_id AS "studentId", student_name AS "studentName",
+       student_admission_no AS "studentAdmissionNo",
+       note, performed_by AS "performedBy", created_at AS "createdAt"`,
+    [
+      id,
+      params.itemId,
+      params.movementType,
+      params.quantityDelta,
+      params.stockAfter,
+      params.fromBranchId ?? null,
+      params.toBranchId ?? null,
+      params.studentId ?? null,
+      clampStr(params.studentName || '', 120),
+      clampStr(params.studentAdmissionNo || '', 48),
+      clampStr((params.note || '').trim(), 300),
+      clampStr(params.performedBy, 100),
+    ],
+  );
+  return res.rows[0];
+}
 
 function resolveExpenseBillAttachment(input: {
   billUrl?: string | null;
@@ -2014,64 +2185,889 @@ export const operationsService = {
   },
 
   async listInventory(actor: ActorContext) {
+    await ensureInventoryColumns();
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", branch_id AS "branchId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"
-       FROM inventory_items ${isBranchScoped ? 'WHERE branch_id = $1' : ''} ORDER BY created_at DESC`,
+      `SELECT ${INVENTORY_SELECT_COLS}
+       FROM inventory_items
+       ${isBranchScoped ? 'WHERE branch_id = $1 OR COALESCE(is_common, FALSE) = TRUE OR branch_id IS NULL' : ''}
+       ORDER BY created_at DESC`,
       isBranchScoped ? [actor.assignedBranchId] : [],
     );
     return res.rows;
   },
 
-  async adjustInventory(id: string, delta: number, actor: ActorContext) {
-    const existing = await pool.query<{branch_id: string; stock_qty: number}>(
-      'SELECT branch_id, stock_qty FROM inventory_items WHERE id = $1',
-      [id],
-    );
-    if (!existing.rows[0]) throw new HttpError(404, 'Inventory item not found');
-    if (actor.role === 'branch_head' && existing.rows[0].branch_id !== actor.assignedBranchId) {
-      throw new HttpError(403, 'Branch Head cannot adjust stock of another branch.');
-    }
-    const nextQty = Math.max(0, existing.rows[0].stock_qty + delta);
-    const res = await pool.query(
-      `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
-       RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`,
-      [nextQty, id],
-    );
-    return res.rows[0];
+  async adjustInventory(id: string, delta: number, actor: ActorContext, note = '') {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        branch_id: string | null;
+        is_common: boolean;
+        stock_qty: number;
+      }>(
+        'SELECT branch_id, COALESCE(is_common, FALSE) AS is_common, stock_qty FROM inventory_items WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      if (!existing.rows[0]) throw new HttpError(404, 'Inventory item not found');
+      const isCommon = Boolean(existing.rows[0].is_common || !existing.rows[0].branch_id);
+      if (
+        actor.role === 'branch_head' &&
+        (isCommon || existing.rows[0].branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          isCommon
+            ? 'Only Super Admin or Admin can adjust Main Store stock.'
+            : 'Branch Head cannot adjust stock of another branch.',
+        );
+      }
+      if (!isCommon && delta > 0) {
+        throw new HttpError(
+          400,
+          'Stock can only be added in the Main Store. Transfer stock from Main Store to branches.',
+        );
+      }
+      const nextQty = Math.max(0, existing.rows[0].stock_qty + delta);
+      const actualDelta = nextQty - existing.rows[0].stock_qty;
+      const res = await client.query(
+        `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
+         RETURNING ${INVENTORY_SELECT_COLS}`,
+        [nextQty, id],
+      );
+      if (actualDelta !== 0) {
+        await appendInventoryMovement(client, {
+          itemId: id,
+          movementType: 'adjustment',
+          quantityDelta: actualDelta,
+          stockAfter: nextQty,
+          note: note || (actualDelta > 0 ? 'Quick restock' : 'Quick stock deduction'),
+          performedBy: actor.name,
+        });
+      }
+      return res.rows[0];
+    });
   },
 
-  async createInventory(input: z.infer<typeof createInventorySchema>) {
-    const id = sanitizeId(`inv-${Date.now()}`);
-    const res = await pool.query(
-      `INSERT INTO inventory_items (id, owner_id, branch_id, item_name, category, stock_qty, reorder_level, unit_price)
-       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7)
-       RETURNING id, owner_id AS "ownerId", branch_id AS "branchId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`,
-      [
-        id,
-        input.branchId,
-        clampStr(input.itemName, 100),
-        input.category,
-        Math.max(0, input.stockQty),
-        Math.max(0, input.reorderLevel),
-        Math.max(0, Math.round(input.unitPrice)),
-      ],
-    );
-    return res.rows[0];
+  async addInventoryStock(
+    id: string,
+    input: z.infer<typeof addInventoryStockSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        branch_id: string | null;
+        is_common: boolean;
+        item_name: string;
+        category: string;
+        stock_qty: number;
+      }>(
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty
+         FROM inventory_items WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Inventory item not found');
+      const isCommon = Boolean(target.is_common || !target.branch_id);
+      if (
+        actor.role === 'branch_head' &&
+        (isCommon || target.branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          isCommon
+            ? 'Only Super Admin or Admin can add stock to Main Store.'
+            : 'Branch Head cannot add stock to another branch.',
+        );
+      }
+      if (!isCommon) {
+        throw new HttpError(
+          400,
+          'Stock can only be added in the Main Store. Transfer stock from Main Store to branches.',
+        );
+      }
+
+      const nextQty = target.stock_qty + input.quantity;
+      const upd = await client.query(
+        `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
+         RETURNING ${INVENTORY_SELECT_COLS}`,
+        [nextQty, target.id],
+      );
+      const item = upd.rows[0];
+      const cleanNote = clampStr((input.note || '').trim(), 300);
+
+      const movement = await appendInventoryMovement(client, {
+        itemId: target.id,
+        movementType: 'add',
+        quantityDelta: input.quantity,
+        stockAfter: nextQty,
+        toBranchId: isCommon ? 'COMMON' : target.branch_id,
+        note: cleanNote || 'Stock added',
+        performedBy: actor.name,
+      });
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Stock Added',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: isCommon ? 'ALL' : String(target.branch_id),
+          details: `Added ${input.quantity} × ${target.item_name} (${target.category}) to Main Store. New stock: ${nextQty}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        },
+        client,
+      );
+
+      return {item, movement, auditLog};
+    });
+  },
+
+  async createInventory(input: z.infer<typeof createInventorySchema>, actor: ActorContext) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const id = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+      const rawBranch = (input.branchId || '').trim();
+      const isCommon = Boolean(
+        input.isCommon || !rawBranch || rawBranch === 'COMMON' || rawBranch === 'ALL',
+      );
+      if (!isCommon) {
+        throw new HttpError(
+          400,
+          'New items can only be added in the Main Store. Transfer stock from Main Store to branches.',
+        );
+      }
+      const branchIdVal = null;
+      const openingQty = Math.max(0, input.stockQty);
+      const res = await client.query(
+        `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8)
+         RETURNING ${INVENTORY_SELECT_COLS}`,
+        [
+          id,
+          branchIdVal,
+          true,
+          clampStr(input.itemName, 100),
+          input.category,
+          openingQty,
+          Math.max(0, input.reorderLevel),
+          Math.max(0, Math.round(input.unitPrice)),
+        ],
+      );
+      const item = res.rows[0];
+      await appendInventoryMovement(client, {
+        itemId: item.id,
+        movementType: 'initial',
+        quantityDelta: openingQty,
+        stockAfter: openingQty,
+        toBranchId: 'COMMON',
+        note: 'Opening stock recorded',
+        performedBy: actor.name,
+      });
+      return item;
+    });
   },
 
   async deleteInventory(id: string, actor: ActorContext) {
-    const existing = await pool.query<{id: string; branch_id: string; item_name: string}>(
-      'SELECT id, branch_id, item_name FROM inventory_items WHERE id = $1',
+    await ensureInventoryColumns();
+    const existing = await pool.query<{
+      id: string;
+      branch_id: string | null;
+      is_common: boolean;
+      item_name: string;
+    }>(
+      'SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name FROM inventory_items WHERE id = $1',
       [id],
     );
     const target = existing.rows[0];
     if (!target) throw new HttpError(404, 'Inventory item not found');
-    if (actor.role === 'branch_head' && target.branch_id !== actor.assignedBranchId) {
-      throw new HttpError(403, 'Branch Head cannot delete store items of another branch.');
+    const isCommon = Boolean(target.is_common || !target.branch_id);
+    if (
+      actor.role === 'branch_head' &&
+      (isCommon || target.branch_id !== actor.assignedBranchId)
+    ) {
+      throw new HttpError(
+        403,
+        isCommon
+          ? 'Only Super Admin or Admin can delete Main Store items.'
+          : 'Branch Head cannot delete store items of another branch.',
+      );
     }
     await pool.query('DELETE FROM inventory_items WHERE id = $1', [id]);
     return {id: target.id};
+  },
+
+  async listInventoryTransfers(actor: ActorContext) {
+    await ensureInventoryColumns();
+    const isBranchScoped = actor.role === 'branch_head';
+    const res = await pool.query(
+      `SELECT ${INVENTORY_TRANSFER_SELECT_COLS}
+       FROM inventory_transfers t
+       LEFT JOIN branches fb ON fb.id = t.from_branch_id
+       LEFT JOIN branches tb ON tb.id = t.to_branch_id
+       ${isBranchScoped ? 'WHERE t.to_branch_id = $1 OR t.from_branch_id = $1' : ''}
+       ORDER BY t.created_at DESC
+       LIMIT 200`,
+      isBranchScoped ? [actor.assignedBranchId] : [],
+    );
+    return res.rows;
+  },
+
+  async transferInventory(input: z.infer<typeof transferInventorySchema>, actor: ActorContext) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const destRaw = input.toBranchId.trim();
+      const destIsCommon = destRaw === 'COMMON';
+
+      let targetBranchId: string | null = null;
+      let targetStoreName = 'Main Store';
+      if (!destIsCommon) {
+        const branchRes = await client.query<{id: string; name: string}>(
+          'SELECT id, name FROM branches WHERE id = $1',
+          [destRaw],
+        );
+        const targetBranch = branchRes.rows[0];
+        if (!targetBranch) {
+          throw new HttpError(404, 'Target branch not found.');
+        }
+        targetBranchId = targetBranch.id;
+        targetStoreName = targetBranch.name;
+      }
+
+      const srcRes = await client.query<{
+        id: string;
+        branch_id: string | null;
+        is_common: boolean;
+        item_name: string;
+        category: string;
+        stock_qty: number;
+        reorder_level: number;
+        unit_price: number;
+      }>(
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty, reorder_level, unit_price
+         FROM inventory_items WHERE id = $1 FOR UPDATE`,
+        [input.sourceItemId.trim()],
+      );
+      const source = srcRes.rows[0];
+      if (!source) {
+        throw new HttpError(404, 'Store item not found.');
+      }
+
+      const sourceIsCommon = Boolean(source.is_common || !source.branch_id);
+      if (
+        actor.role === 'branch_head' &&
+        (sourceIsCommon || source.branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          sourceIsCommon
+            ? 'Only Super Admin or Admin can transfer stock from Main Store.'
+            : 'Branch Head can only transfer stock from their assigned branch.',
+        );
+      }
+
+      if (
+        (sourceIsCommon && destIsCommon) ||
+        (!sourceIsCommon && !destIsCommon && source.branch_id === targetBranchId)
+      ) {
+        throw new HttpError(400, 'Please select a different destination store.');
+      }
+
+      if (input.quantity > source.stock_qty) {
+        throw new HttpError(
+          400,
+          `Insufficient stock. Available: ${source.stock_qty}.`,
+        );
+      }
+
+      let sourceStoreName = 'Main Store';
+      if (!sourceIsCommon && source.branch_id) {
+        const srcBrRes = await client.query<{name: string}>(
+          'SELECT name FROM branches WHERE id = $1',
+          [source.branch_id],
+        );
+        sourceStoreName = srcBrRes.rows[0]?.name || source.branch_id;
+      }
+
+      const updatedSourceRes = await client.query(
+        `UPDATE inventory_items SET stock_qty = stock_qty - $1 WHERE id = $2
+         RETURNING ${INVENTORY_SELECT_COLS}`,
+        [input.quantity, source.id],
+      );
+      const sourceItem = updatedSourceRes.rows[0];
+
+      const fromBranchVal = sourceIsCommon ? 'COMMON' : String(source.branch_id);
+      const toBranchVal = destIsCommon ? 'COMMON' : String(targetBranchId);
+      const cleanNote = clampStr((input.note || '').trim(), 300);
+
+      await appendInventoryMovement(client, {
+        itemId: source.id,
+        movementType: 'transfer_out',
+        quantityDelta: -input.quantity,
+        stockAfter: sourceItem.stockQty,
+        fromBranchId: fromBranchVal,
+        toBranchId: toBranchVal,
+        note: cleanNote
+          ? `${cleanNote} (Pending receiver verification)`
+          : 'Pending receiver verification',
+        performedBy: actor.name,
+      });
+
+      const transferId = sanitizeId(`trf-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+      const trfRes = await client.query(
+        `INSERT INTO inventory_transfers (
+           id, owner_id, source_item_id, target_item_id, item_name, category,
+           from_branch_id, to_branch_id, quantity, status, note, transferred_by
+         )
+         VALUES ($1,'demo-owner',$2,NULL,$3,$4,$5,$6,$7,'Pending',$8,$9)
+         RETURNING
+           id, owner_id AS "ownerId", source_item_id AS "sourceItemId",
+           target_item_id AS "targetItemId", item_name AS "itemName", category,
+           to_branch_id AS "toBranchId", quantity, status, note,
+           transferred_by AS "transferredBy",
+           COALESCE(verified_by, '') AS "verifiedBy",
+           verified_at AS "verifiedAt",
+           COALESCE(rejection_reason, '') AS "rejectionReason",
+           created_at AS "createdAt"`,
+        [
+          transferId,
+          source.id,
+          source.item_name,
+          source.category,
+          sourceIsCommon ? null : source.branch_id,
+          toBranchVal,
+          input.quantity,
+          cleanNote,
+          clampStr(actor.name, 100),
+        ],
+      );
+      const transfer = {
+        ...trfRes.rows[0],
+        fromBranchId: fromBranchVal,
+        fromBranchName: sourceStoreName,
+        toBranchName: targetStoreName,
+      };
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Transfer Initiated',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: destIsCommon ? (sourceIsCommon ? 'ALL' : String(source.branch_id)) : String(targetBranchId),
+          details: `Sent ${input.quantity} × ${source.item_name} (${source.category}) from ${sourceStoreName} to ${targetStoreName} (awaiting receiver verification).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        },
+        client,
+      );
+
+      return {sourceItem, transfer, auditLog};
+    });
+  },
+
+  async verifyInventoryTransfer(
+    transferId: string,
+    input: z.infer<typeof verifyInventoryTransferSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const trfLockRes = await client.query<{
+        id: string;
+        source_item_id: string;
+        item_name: string;
+        category: string;
+        from_branch_id: string | null;
+        to_branch_id: string;
+        quantity: number;
+        status: string;
+        note: string;
+      }>(
+        `SELECT id, source_item_id, item_name, category, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status, note
+         FROM inventory_transfers WHERE id = $1 FOR UPDATE`,
+        [transferId],
+      );
+      const trf = trfLockRes.rows[0];
+      if (!trf) throw new HttpError(404, 'Stock transfer not found.');
+      if (trf.status !== 'Pending') {
+        throw new HttpError(400, `This transfer is already ${trf.status.toLowerCase()}.`);
+      }
+
+      const destIsCommon = trf.to_branch_id === 'COMMON';
+      if (
+        actor.role === 'branch_head' &&
+        (destIsCommon || trf.to_branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          'Only the receiving store can verify and collect this stock transfer.',
+        );
+      }
+      if (actor.role === 'owner' || actor.role === 'teacher' || actor.role === 'parent') {
+        throw new HttpError(403, 'You are not permitted to collect store stock.');
+      }
+
+      const srcMetaRes = await client.query<{reorder_level: number; unit_price: number}>(
+        'SELECT reorder_level, unit_price FROM inventory_items WHERE id = $1',
+        [trf.source_item_id],
+      );
+      const defaultReorder = srcMetaRes.rows[0]?.reorder_level ?? 10;
+      const defaultPrice = srcMetaRes.rows[0]?.unit_price ?? 0;
+
+      const destRes = destIsCommon
+        ? await client.query<{id: string}>(
+            `SELECT id FROM inventory_items
+             WHERE (COALESCE(is_common, FALSE) = TRUE OR branch_id IS NULL)
+               AND LOWER(TRIM(item_name)) = LOWER(TRIM($1))
+               AND LOWER(TRIM(category)) = LOWER(TRIM($2))
+             ORDER BY created_at ASC
+             LIMIT 1
+             FOR UPDATE`,
+            [trf.item_name, trf.category],
+          )
+        : await client.query<{id: string}>(
+            `SELECT id FROM inventory_items
+             WHERE branch_id = $1
+               AND COALESCE(is_common, FALSE) = FALSE
+               AND LOWER(TRIM(item_name)) = LOWER(TRIM($2))
+               AND LOWER(TRIM(category)) = LOWER(TRIM($3))
+             ORDER BY created_at ASC
+             LIMIT 1
+             FOR UPDATE`,
+            [trf.to_branch_id, trf.item_name, trf.category],
+          );
+
+      let targetItem;
+      if (destRes.rows[0]) {
+        const updDest = await client.query(
+          `UPDATE inventory_items SET stock_qty = stock_qty + $1 WHERE id = $2
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [trf.quantity, destRes.rows[0].id],
+        );
+        targetItem = updDest.rows[0];
+      } else {
+        const newDestId = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+        const insDest = await client.query(
+          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8)
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [
+            newDestId,
+            destIsCommon ? null : trf.to_branch_id,
+            destIsCommon,
+            trf.item_name,
+            trf.category,
+            trf.quantity,
+            defaultReorder,
+            defaultPrice,
+          ],
+        );
+        targetItem = insDest.rows[0];
+      }
+
+      const fromBranchVal =
+        !trf.from_branch_id || trf.from_branch_id === 'COMMON' ? 'COMMON' : trf.from_branch_id;
+      const cleanNote = clampStr((input.note || '').trim(), 300);
+
+      await appendInventoryMovement(client, {
+        itemId: targetItem.id,
+        movementType: 'transfer_in',
+        quantityDelta: trf.quantity,
+        stockAfter: targetItem.stockQty,
+        fromBranchId: fromBranchVal,
+        toBranchId: trf.to_branch_id,
+        note: cleanNote
+          ? `${cleanNote} (Verified & collected)`
+          : trf.note
+            ? `${trf.note} (Verified & collected)`
+            : 'Verified & collected',
+        performedBy: actor.name,
+      });
+
+      await client.query(
+        `UPDATE inventory_transfers
+         SET status = 'Collected', target_item_id = $1, verified_by = $2, verified_at = NOW()
+         WHERE id = $3`,
+        [targetItem.id, clampStr(actor.name, 100), trf.id],
+      );
+
+      const fullTrfRes = await client.query(
+        `SELECT ${INVENTORY_TRANSFER_SELECT_COLS}
+         FROM inventory_transfers t
+         LEFT JOIN branches fb ON fb.id = t.from_branch_id
+         LEFT JOIN branches tb ON tb.id = t.to_branch_id
+         WHERE t.id = $1`,
+        [trf.id],
+      );
+      const transfer = fullTrfRes.rows[0];
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Transfer Collected',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: destIsCommon ? 'ALL' : trf.to_branch_id,
+          details: `Verified and collected ${trf.quantity} × ${trf.item_name} (${trf.category}) from ${transfer.fromBranchName} into ${transfer.toBranchName}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        },
+        client,
+      );
+
+      return {targetItem, transfer, auditLog};
+    });
+  },
+
+  async rejectInventoryTransfer(
+    transferId: string,
+    input: z.infer<typeof rejectInventoryTransferSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const trfLockRes = await client.query<{
+        id: string;
+        source_item_id: string;
+        item_name: string;
+        category: string;
+        from_branch_id: string | null;
+        to_branch_id: string;
+        quantity: number;
+        status: string;
+      }>(
+        `SELECT id, source_item_id, item_name, category, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status
+         FROM inventory_transfers WHERE id = $1 FOR UPDATE`,
+        [transferId],
+      );
+      const trf = trfLockRes.rows[0];
+      if (!trf) throw new HttpError(404, 'Stock transfer not found.');
+      if (trf.status !== 'Pending') {
+        throw new HttpError(400, `This transfer is already ${trf.status.toLowerCase()}.`);
+      }
+
+      const destIsCommon = trf.to_branch_id === 'COMMON';
+      if (
+        actor.role === 'branch_head' &&
+        (destIsCommon || trf.to_branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(403, 'Only the receiving store can reject this stock transfer.');
+      }
+      if (actor.role === 'owner' || actor.role === 'teacher' || actor.role === 'parent') {
+        throw new HttpError(403, 'You are not permitted to reject store transfers.');
+      }
+
+      const srcIsCommon = !trf.from_branch_id || trf.from_branch_id === 'COMMON';
+      const srcCheckRes = await client.query<{id: string}>(
+        'SELECT id FROM inventory_items WHERE id = $1 FOR UPDATE',
+        [trf.source_item_id],
+      );
+
+      let sourceItem;
+      if (srcCheckRes.rows[0]) {
+        const updSrc = await client.query(
+          `UPDATE inventory_items SET stock_qty = stock_qty + $1 WHERE id = $2
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [trf.quantity, srcCheckRes.rows[0].id],
+        );
+        sourceItem = updSrc.rows[0];
+      } else {
+        const restoredId = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+        const insSrc = await client.query(
+          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,10,0)
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [
+            restoredId,
+            srcIsCommon ? null : trf.from_branch_id,
+            srcIsCommon,
+            trf.item_name,
+            trf.category,
+            trf.quantity,
+          ],
+        );
+        sourceItem = insSrc.rows[0];
+      }
+
+      const reason = clampStr(input.reason.trim(), 300);
+      await appendInventoryMovement(client, {
+        itemId: sourceItem.id,
+        movementType: 'transfer_return',
+        quantityDelta: trf.quantity,
+        stockAfter: sourceItem.stockQty,
+        fromBranchId: trf.to_branch_id,
+        toBranchId: srcIsCommon ? 'COMMON' : trf.from_branch_id,
+        note: `Transfer rejected — returned to sender. Reason: ${reason}`,
+        performedBy: actor.name,
+      });
+
+      await client.query(
+        `UPDATE inventory_transfers
+         SET status = 'Rejected', verified_by = $1, verified_at = NOW(), rejection_reason = $2
+         WHERE id = $3`,
+        [clampStr(actor.name, 100), reason, trf.id],
+      );
+
+      const fullTrfRes = await client.query(
+        `SELECT ${INVENTORY_TRANSFER_SELECT_COLS}
+         FROM inventory_transfers t
+         LEFT JOIN branches fb ON fb.id = t.from_branch_id
+         LEFT JOIN branches tb ON tb.id = t.to_branch_id
+         WHERE t.id = $1`,
+        [trf.id],
+      );
+      const transfer = fullTrfRes.rows[0];
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Transfer Rejected',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: destIsCommon ? 'ALL' : trf.to_branch_id,
+          details: `Rejected transfer of ${trf.quantity} × ${trf.item_name} (${transfer.fromBranchName} → ${transfer.toBranchName}). Stock returned to ${transfer.fromBranchName}. Reason: ${reason}`,
+        },
+        client,
+      );
+
+      return {sourceItem, transfer, auditLog};
+    });
+  },
+
+  async issueInventoryToStudent(
+    id: string,
+    input: z.infer<typeof issueInventorySchema>,
+    actor: ActorContext,
+  ) {
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const srcRes = await client.query<{
+        id: string;
+        branch_id: string | null;
+        is_common: boolean;
+        item_name: string;
+        category: string;
+        stock_qty: number;
+      }>(
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty
+         FROM inventory_items WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      const source = srcRes.rows[0];
+      if (!source) throw new HttpError(404, 'Inventory item not found.');
+
+      const isCommon = Boolean(source.is_common || !source.branch_id);
+      if (
+        actor.role === 'branch_head' &&
+        (isCommon || source.branch_id !== actor.assignedBranchId)
+      ) {
+        throw new HttpError(
+          403,
+          isCommon
+            ? 'Only Super Admin or Admin can issue stock from Main Store.'
+            : 'Branch Head cannot issue stock from another branch.',
+        );
+      }
+      if (input.quantity > source.stock_qty) {
+        throw new HttpError(400, `Insufficient stock. Available: ${source.stock_qty}.`);
+      }
+
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      const stuRes = await client.query<{
+        id: string;
+        name: string;
+        admission_no: string;
+        class_name: string;
+        division_name: string;
+        branch_id: string;
+      }>(
+        `SELECT id, name, admission_no, class_name, division_name, branch_id
+         FROM students
+         WHERE id = $1
+         ORDER BY (academic_year = $2) DESC, created_at DESC
+         LIMIT 1`,
+        [input.studentId.trim(), activeSession],
+      );
+      const student = stuRes.rows[0];
+      if (!student) throw new HttpError(404, 'Student not found.');
+      if (!isCommon && student.branch_id !== source.branch_id) {
+        throw new HttpError(
+          400,
+          'This student belongs to a different branch than this store item.',
+        );
+      }
+
+      const nextQty = source.stock_qty - input.quantity;
+      const upd = await client.query(
+        `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
+         RETURNING ${INVENTORY_SELECT_COLS}`,
+        [nextQty, source.id],
+      );
+      const item = upd.rows[0];
+
+      const stuBrRes = await client.query<{name: string}>(
+        'SELECT name FROM branches WHERE id = $1',
+        [student.branch_id],
+      );
+      const studentBranchName = stuBrRes.rows[0]?.name || student.branch_id;
+
+      const cleanNote = clampStr((input.note || '').trim(), 300);
+      const issuedDate =
+        input.issuedDate && /^\d{4}-\d{2}-\d{2}$/.test(input.issuedDate.trim())
+          ? input.issuedDate.trim()
+          : new Date().toISOString().slice(0, 10);
+
+      const issueId = sanitizeId(`iss-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+      const issueRes = await client.query(
+        `INSERT INTO inventory_student_issues (
+           id, owner_id, item_id, branch_id, student_id, student_name, student_admission_no,
+           class_name, division_name, student_branch_id, quantity, issued_date, note, issued_by
+         )
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING
+           id, owner_id AS "ownerId", item_id AS "itemId",
+           CASE WHEN branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId",
+           student_id AS "studentId", student_name AS "studentName",
+           student_admission_no AS "studentAdmissionNo",
+           class_name AS "className", division_name AS "divisionName",
+           student_branch_id AS "studentBranchId",
+           quantity, issued_date AS "issuedDate", note,
+           issued_by AS "issuedBy", created_at AS "createdAt"`,
+        [
+          issueId,
+          source.id,
+          isCommon ? null : source.branch_id,
+          student.id,
+          clampStr(student.name, 120),
+          clampStr(student.admission_no || '', 48),
+          clampStr(student.class_name || '', 40),
+          clampStr(student.division_name || '', 40),
+          student.branch_id,
+          input.quantity,
+          issuedDate,
+          cleanNote,
+          clampStr(actor.name, 100),
+        ],
+      );
+      const issue = {...issueRes.rows[0], studentBranchName};
+
+      const movement = await appendInventoryMovement(client, {
+        itemId: source.id,
+        movementType: 'issue_student',
+        quantityDelta: -input.quantity,
+        stockAfter: nextQty,
+        fromBranchId: isCommon ? 'COMMON' : source.branch_id,
+        studentId: student.id,
+        studentName: student.name,
+        studentAdmissionNo: student.admission_no,
+        note: cleanNote,
+        performedBy: actor.name,
+      });
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Item Provided to Student',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: student.branch_id,
+          details: `Provided ${input.quantity} × ${source.item_name} to ${student.name} (${student.admission_no || student.class_name}).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        },
+        client,
+      );
+
+      return {item, issue, movement, auditLog};
+    });
+  },
+
+  async getInventoryItemDetail(id: string, actor: ActorContext) {
+    await ensureInventoryColumns();
+    const itemRes = await pool.query(
+      `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+      [id],
+    );
+    const item = itemRes.rows[0];
+    if (!item) throw new HttpError(404, 'Inventory item not found.');
+    const isCommon = Boolean(item.isCommon || item.branchId === 'COMMON');
+    if (
+      actor.role === 'branch_head' &&
+      !isCommon &&
+      item.branchId !== actor.assignedBranchId
+    ) {
+      throw new HttpError(403, 'Branch Head cannot view store items of another branch.');
+    }
+
+    const [movementsRes, issuesRes, movStatsRes, issueStatsRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           m.id, m.owner_id AS "ownerId", m.item_id AS "itemId",
+           m.movement_type AS "movementType", m.quantity_delta AS "quantityDelta",
+           m.stock_after AS "stockAfter",
+           m.from_branch_id AS "fromBranchId",
+           CASE WHEN m.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, m.from_branch_id) END AS "fromBranchName",
+           m.to_branch_id AS "toBranchId",
+           CASE WHEN m.to_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(tb.name, m.to_branch_id) END AS "toBranchName",
+           m.student_id AS "studentId", m.student_name AS "studentName",
+           m.student_admission_no AS "studentAdmissionNo",
+           m.note, m.performed_by AS "performedBy", m.created_at AS "createdAt"
+         FROM inventory_movements m
+         LEFT JOIN branches fb ON fb.id = m.from_branch_id
+         LEFT JOIN branches tb ON tb.id = m.to_branch_id
+         WHERE m.item_id = $1
+         ORDER BY m.created_at DESC
+         LIMIT 300`,
+        [id],
+      ),
+      pool.query(
+        `SELECT
+           i.id, i.owner_id AS "ownerId", i.item_id AS "itemId",
+           CASE WHEN i.branch_id IS NULL THEN 'COMMON' ELSE i.branch_id END AS "branchId",
+           i.student_id AS "studentId", i.student_name AS "studentName",
+           i.student_admission_no AS "studentAdmissionNo",
+           i.class_name AS "className", i.division_name AS "divisionName",
+           i.student_branch_id AS "studentBranchId",
+           COALESCE(b.name, i.student_branch_id) AS "studentBranchName",
+           i.quantity, i.issued_date AS "issuedDate", i.note,
+           i.issued_by AS "issuedBy", i.created_at AS "createdAt"
+         FROM inventory_student_issues i
+         LEFT JOIN branches b ON b.id = i.student_branch_id
+         WHERE i.item_id = $1
+         ORDER BY i.issued_date DESC, i.created_at DESC
+         LIMIT 300`,
+        [id],
+      ),
+      pool.query<{
+        total_added: string;
+        total_transfer_in: string;
+        total_transfer_out: string;
+      }>(
+        `SELECT
+           COALESCE(SUM(CASE WHEN movement_type IN ('initial', 'add') OR (movement_type = 'adjustment' AND quantity_delta > 0) THEN quantity_delta ELSE 0 END), 0)::text AS total_added,
+           COALESCE(SUM(CASE WHEN movement_type = 'transfer_in' THEN quantity_delta ELSE 0 END), 0)::text AS total_transfer_in,
+           COALESCE(SUM(CASE WHEN movement_type = 'transfer_out' THEN ABS(quantity_delta) ELSE 0 END), 0)::text AS total_transfer_out
+         FROM inventory_movements
+         WHERE item_id = $1`,
+        [id],
+      ),
+      pool.query<{total_issued: string; unique_students: string}>(
+        `SELECT
+           COALESCE(SUM(quantity), 0)::text AS total_issued,
+           COUNT(DISTINCT student_id)::text AS unique_students
+         FROM inventory_student_issues
+         WHERE item_id = $1`,
+        [id],
+      ),
+    ]);
+
+    return {
+      item,
+      summary: {
+        totalAdded: Number(movStatsRes.rows[0]?.total_added || 0),
+        totalTransferredIn: Number(movStatsRes.rows[0]?.total_transfer_in || 0),
+        totalTransferredOut: Number(movStatsRes.rows[0]?.total_transfer_out || 0),
+        totalIssuedToStudents: Number(issueStatsRes.rows[0]?.total_issued || 0),
+        uniqueStudentsCount: Number(issueStatsRes.rows[0]?.unique_students || 0),
+      },
+      movements: movementsRes.rows,
+      studentIssues: issuesRes.rows,
+    };
   },
 
   async listLeaveRequests(actor: ActorContext): Promise<StaffLeaveRequestRow[]> {

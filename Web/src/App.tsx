@@ -528,6 +528,13 @@ const PageRouter: React.FC = () => {
     [navigateTo],
   );
 
+  const handleOpenStoreItemDetail = useCallback(
+    (itemId: string) => {
+      navigateTo({section: 'operations', detailId: itemId});
+    },
+    [navigateTo],
+  );
+
   const handleOpenAttendanceSetupBranch = useCallback(
     (branchId: string) => {
       navigateTo({section: 'attendance-setup', detailId: branchId});
@@ -797,7 +804,11 @@ const PageRouter: React.FC = () => {
         return <TimeTablePage onNavigate={handleSelectSection} />;
       case 'operations':
         return role !== 'parent' ? (
-          <OperationsPage />
+          <OperationsPage
+            selectedItemId={route.detailId}
+            onSelectItem={handleOpenStoreItemDetail}
+            onCloseItem={() => handleCloseDetail('operations')}
+          />
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );

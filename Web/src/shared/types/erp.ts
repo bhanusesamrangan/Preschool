@@ -540,11 +540,95 @@ export interface InventoryItem {
   id: string;
   ownerId: string;
   branchId: string;
+  isCommon?: boolean;
   itemName: string;
   category: InventoryCategory;
   stockQty: number;
   reorderLevel: number;
   unitPrice: number;
+}
+
+export type InventoryTransferStatus = 'Pending' | 'Collected' | 'Rejected';
+
+export interface InventoryTransfer {
+  id: string;
+  ownerId: string;
+  sourceItemId: string;
+  targetItemId: string | null;
+  itemName: string;
+  category: InventoryCategory;
+  fromBranchId?: string;
+  fromBranchName?: string;
+  toBranchId: string;
+  toBranchName: string;
+  quantity: number;
+  status: InventoryTransferStatus;
+  note: string;
+  transferredBy: string;
+  verifiedBy: string;
+  verifiedAt: string | null;
+  rejectionReason: string;
+  createdAt: string;
+}
+
+export type InventoryMovementType =
+  | 'initial'
+  | 'add'
+  | 'transfer_in'
+  | 'transfer_out'
+  | 'transfer_return'
+  | 'issue_student'
+  | 'adjustment';
+
+export interface InventoryMovement {
+  id: string;
+  ownerId: string;
+  itemId: string;
+  movementType: InventoryMovementType;
+  quantityDelta: number;
+  stockAfter: number;
+  fromBranchId: string | null;
+  fromBranchName: string | null;
+  toBranchId: string | null;
+  toBranchName: string | null;
+  studentId: string | null;
+  studentName: string;
+  studentAdmissionNo: string;
+  note: string;
+  performedBy: string;
+  createdAt: string;
+}
+
+export interface InventoryStudentIssue {
+  id: string;
+  ownerId: string;
+  itemId: string;
+  branchId: string;
+  studentId: string;
+  studentName: string;
+  studentAdmissionNo: string;
+  className: string;
+  divisionName: string;
+  studentBranchId: string;
+  studentBranchName: string;
+  quantity: number;
+  issuedDate: string;
+  note: string;
+  issuedBy: string;
+  createdAt: string;
+}
+
+export interface InventoryItemDetail {
+  item: InventoryItem;
+  summary: {
+    totalAdded: number;
+    totalTransferredIn: number;
+    totalTransferredOut: number;
+    totalIssuedToStudents: number;
+    uniqueStudentsCount: number;
+  };
+  movements: InventoryMovement[];
+  studentIssues: InventoryStudentIssue[];
 }
 
 export interface AuditLog {

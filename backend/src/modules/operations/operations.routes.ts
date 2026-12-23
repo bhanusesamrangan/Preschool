@@ -1,5 +1,6 @@
 import {NextFunction, Request, Response, Router} from 'express';
 import {
+  addInventoryStockSchema,
   adjustInventorySchema,
   bulkStaffSchema,
   createExpenseSchema,
@@ -7,15 +8,19 @@ import {
   createLeaveRequestSchema,
   createStaffSchema,
   expenseDecisionSchema,
+  issueInventorySchema,
   leaveDecisionSchema,
   operationsService,
+  rejectInventoryTransferSchema,
   staffAttendanceSchema,
   staffLeaveSchema,
+  transferInventorySchema,
   updateExpenseSchema,
   updateStaffAccessSchema,
   updateStaffProfileSchema,
   updateStaffRolesSchema,
   updateStaffSalarySchema,
+  verifyInventoryTransferSchema,
 } from './operations.service.js';
 import {
   createSalarySheetSchema,
@@ -400,8 +405,21 @@ operationsRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = createInventorySchema.parse(req.body);
-      enforceBranchAccess(req, parsed.branchId);
-      res.status(201).json(await operationsService.createInventory(parsed));
+      const rawBranch = (parsed.branchId || '').trim();
+      const isCommon = Boolean(
+        parsed.isCommon || !rawBranch || rawBranch === 'COMMON' || rawBranch === 'ALL',
+      );
+      if (isCommon) {
+        if (req.actor.role === 'branch_head') {
+          throw new HttpError(403, 'Only Super Admin or Admin can add items to the Main Store.');
+        }
+      } else {
+        throw new HttpError(
+          400,
+          'New items can only be added in the Main Store. Transfer stock from Main Store to branches.',
+        );
+      }
+      res.status(201).json(await operationsService.createInventory(parsed, req.actor));
     } catch (err) {
       next(err);
     }
@@ -415,7 +433,127 @@ operationsRouter.patch(
     try {
       const parsed = adjustInventorySchema.parse(req.body);
       res.json(
-        await operationsService.adjustInventory(String(req.params.id), parsed.delta, req.actor),
+        await operationsService.adjustInventory(
+          String(req.params.id),
+          parsed.delta,
+          req.actor,
+          parsed.note,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/inventory/:id/add',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = addInventoryStockSchema.parse(req.body);
+      res
+        .status(201)
+        .json(
+          await operationsService.addInventoryStock(String(req.params.id), parsed, req.actor),
+        );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/inventory/:id/issue',
+  requireRoles('super_admin', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = issueInventorySchema.parse(req.body);
+      res
+        .status(201)
+        .json(
+          await operationsService.issueInventoryToStudent(
+            String(req.params.id),
+            parsed,
+            req.actor,
+          ),
+        );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/inventory/:id/detail',
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(
+        await operationsService.getInventoryItemDetail(String(req.params.id), req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/inventory/transfers',
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await operationsService.listInventoryTransfers(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/inventory/transfer',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = transferInventorySchema.parse(req.body);
+      res.status(201).json(await operationsService.transferInventory(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/inventory/transfers/:id/verify',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = verifyInventoryTransferSchema.parse(req.body || {});
+      res.json(
+        await operationsService.verifyInventoryTransfer(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/inventory/transfers/:id/reject',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = rejectInventoryTransferSchema.parse(req.body);
+      res.json(
+        await operationsService.rejectInventoryTransfer(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
       );
     } catch (err) {
       next(err);

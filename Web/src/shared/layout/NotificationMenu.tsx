@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bell, CalendarOff, ChevronRight, Clock, Megaphone, ReceiptIndianRupee, UserCheck } from 'lucide-react';
+import { Bell, CalendarOff, ChevronRight, Clock, Megaphone, PackageCheck, ReceiptIndianRupee, UserCheck } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useERP } from '../context/ERPContext';
 import { isSuperOrAdminRole, NavSection, StaffLeaveRequestItem } from '../types/erp';
@@ -28,6 +28,7 @@ export const NotificationMenu: React.FC<{
     staff,
     circulars,
     staffRegularizations,
+    inventoryTransfers,
     getBranchName,
   } = useERP();
 
@@ -152,9 +153,34 @@ export const NotificationMenu: React.FC<{
           }
         }
       }
+      for (const trf of inventoryTransfers) {
+        const isIncomingForActor =
+          trf.status === 'Pending' &&
+          (role === 'branch_head'
+            ? trf.toBranchId === branchHeadBranchId
+            : effectiveBranch === 'ALL' || trf.toBranchId === effectiveBranch);
+        if (isIncomingForActor) {
+          const fromLabel =
+            trf.fromBranchName ||
+            (trf.fromBranchId && trf.fromBranchId !== 'COMMON'
+              ? getBranchName(trf.fromBranchId)
+              : 'Main Store');
+          const toLabel =
+            trf.toBranchName ||
+            (trf.toBranchId === 'COMMON' ? 'Main Store' : getBranchName(trf.toBranchId));
+          list.push({
+            id: `trf-${trf.id}`,
+            label: 'Verify Stock',
+            title: `${trf.quantity} × ${trf.itemName}`,
+            meta: `${fromLabel} → ${toLabel}`,
+            badgeClass: 'bg-[#D1FAE5] text-[#047857]',
+            icon: PackageCheck,
+          });
+        }
+      }
     }
     return list;
-  }, [isOwner, ownerLeaveItems, canSeeRequests, isAdminTier, transactions, students, staff, staffRegularizations, effectiveBranch, getBranchName]);
+  }, [isOwner, ownerLeaveItems, canSeeRequests, isAdminTier, role, branchHeadBranchId, transactions, students, staff, staffRegularizations, inventoryTransfers, effectiveBranch, getBranchName]);
 
   const fallbackNotices = useMemo<ShortNoticeItem[]>(() => {
     if (isOwner || items.length > 0) return [];

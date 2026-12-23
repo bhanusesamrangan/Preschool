@@ -112,7 +112,10 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
   const branchStaffTotal = staff.filter((st) => st.branchId === branchHeadBranchId).length;
 
   const lowStockItems = inventory.filter(
-    (i) => i.branchId === branchHeadBranchId && i.stockQty <= i.reorderLevel,
+    (i) =>
+      !(i.isCommon || i.branchId === 'COMMON') &&
+      i.branchId === branchHeadBranchId &&
+      i.stockQty <= i.reorderLevel,
   );
 
   const myClassStudents = isAlsoClassTeacher
