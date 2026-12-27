@@ -30,6 +30,7 @@ import {
   getInitials,
   TODAY_ISO,
 } from '../../../shared/utils/formatters';
+import {StaffLeaveAllotmentCard} from '../../operations/components/StaffLeaveAllotmentCard';
 import {
   EmptyState,
   FieldLabel,
@@ -39,6 +40,7 @@ import {
   KpiCard,
   Modal,
   PageHeader,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -136,6 +138,7 @@ export const OwnerStaffDetailView: React.FC<{
   const [rejectMode, setRejectMode] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [allotmentRefreshKey, setAllotmentRefreshKey] = useState(0);
 
   const loadHistory = useCallback(async () => {
     if (!fromDate || !toDate) return;
@@ -226,6 +229,7 @@ export const OwnerStaffDetailView: React.FC<{
       setReviewItem(null);
       setReviewNote('');
       await Promise.all([onRefreshLeaves(), refreshData()]);
+      setAllotmentRefreshKey((k) => k + 1);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to update leave request');
     } finally {
@@ -299,7 +303,7 @@ export const OwnerStaffDetailView: React.FC<{
                 <span className="text-[11px] text-slate-400 block">Phone</span>
                 <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5">
                   <Phone className="w-3.5 h-3.5 text-slate-500" />
-                  <span>{staff.phone || 'Not set'}</span>
+                  <PhoneLink phone={staff.phone} fallback="Not set" />
                 </span>
               </div>
               <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] p-3">
@@ -604,6 +608,13 @@ export const OwnerStaffDetailView: React.FC<{
           </>
         )}
       </div>
+
+      {/* Staff Leave Allotment (Owner can manage different leave types) */}
+      <StaffLeaveAllotmentCard
+        staff={staff}
+        canManage
+        refreshTrigger={allotmentRefreshKey}
+      />
 
       {/* Staff Leave Request History */}
       <div className="luxury-card rounded-3xl overflow-hidden">

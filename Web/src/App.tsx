@@ -23,8 +23,10 @@ import {AttendancePage} from './pages/AttendancePage';
 import {MyAttendancePage} from './pages/MyAttendancePage';
 import {FeesPage} from './pages/FeesPage';
 import {DiarySyllabusPage} from './pages/DiarySyllabusPage';
+import {ActivitiesNoticesPage} from './pages/ActivitiesNoticesPage';
 import {TimeTablePage} from './pages/TimeTablePage';
 import {OperationsPage} from './pages/OperationsPage';
+import {StoreScannerPage} from './pages/StoreScannerPage';
 import {LeaveManagementPage} from './pages/LeaveManagementPage';
 import {AuditLogsPage} from './pages/AuditLogsPage';
 import {NotificationsPage} from './pages/NotificationsPage';
@@ -51,8 +53,10 @@ const VALID_SECTIONS = new Set<NavSection>([
   'my-attendance',
   'fees',
   'diary',
+  'activities-notices',
   'timetable',
   'operations',
+  'store-scanner',
   'expenses',
   'salary',
   'leaves',
@@ -60,7 +64,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'notifications',
 ]);
 
-const VALID_STUDENT_TABS = new Set<StudentProfileTab>(['profile', 'id-card', 'fees']);
+const VALID_STUDENT_TABS = new Set<StudentProfileTab>(['profile', 'parent-profile', 'id-card', 'fees']);
 const VALID_DAYCARE_TABS = new Set<DaycareDetailTab>(['profile', 'gate-pass', 'edit']);
 const VALID_OWNER_STAFF_TABS = new Set<OwnerStaffTab>(['directory', 'leaves']);
 const VALID_OWNER_SALARY_TABS = new Set<OwnerSalaryTab>(['sheets', 'staff']);
@@ -80,7 +84,9 @@ interface HistoryRouteState extends RouteState {
 
 function normalizeStudentDetailTab(route: RouteState): StudentProfileTab | null {
   if (route.section === 'student-profile') {
-    return route.detailTab === 'id-card' ? 'id-card' : 'profile';
+    return route.detailTab === 'id-card' || route.detailTab === 'parent-profile'
+      ? route.detailTab
+      : 'profile';
   }
   if (route.section !== 'students' || !route.detailId || route.detailId === 'bulk-dry-run') {
     return null;
@@ -170,7 +176,8 @@ function parseHashRoute(): RouteState {
     }
   }
   if (section === 'student-profile') {
-    const detailTab: StudentProfileTab = parts[1] === 'id-card' ? 'id-card' : 'profile';
+    const detailTab: StudentProfileTab =
+      parts[1] === 'id-card' || parts[1] === 'parent-profile' ? parts[1] : 'profile';
     return {section, detailId: null, detailTab};
   }
   if (section === 'students') {
@@ -266,7 +273,9 @@ function formatHash(route: RouteState): string {
     return `#/fees/view/${encodeURIComponent(route.detailId)}`;
   }
   if (route.section === 'student-profile') {
-    return route.detailTab === 'id-card' ? '#/student-profile/id-card' : '#/student-profile';
+    if (route.detailTab === 'id-card') return '#/student-profile/id-card';
+    if (route.detailTab === 'parent-profile') return '#/student-profile/parent-profile';
+    return '#/student-profile';
   }
   if (route.section === 'students' && route.detailId) {
     if (route.detailId === 'bulk-dry-run') {
@@ -563,7 +572,8 @@ const PageRouter: React.FC = () => {
         navigateTo({
           section: 'student-profile',
           detailId: null,
-          detailTab: tab === 'id-card' ? 'id-card' : 'profile',
+          detailTab:
+            tab === 'id-card' || tab === 'parent-profile' ? tab : 'profile',
         });
         return;
       }
@@ -657,6 +667,16 @@ const PageRouter: React.FC = () => {
               onNavigateExpenses={() => handleSelectSection('expenses')}
             />
           );
+        case 'operations':
+          return (
+            <OperationsPage
+              selectedItemId={route.detailId}
+              onSelectItem={handleOpenStoreItemDetail}
+              onCloseItem={() => handleCloseDetail('operations')}
+            />
+          );
+        case 'activities-notices':
+          return <ActivitiesNoticesPage />;
         default:
           return <DashboardPage onNavigate={handleSelectSection} />;
       }
@@ -772,7 +792,11 @@ const PageRouter: React.FC = () => {
       case 'student-profile':
         return role === 'parent' ? (
           <ParentStudentProfilePage
-            profileTab={route.detailTab === 'id-card' ? 'id-card' : 'profile'}
+            profileTab={
+              route.detailTab === 'id-card' || route.detailTab === 'parent-profile'
+                ? route.detailTab
+                : 'profile'
+            }
             onSelectTab={handleSelectStudentProfileTab}
           />
         ) : (
@@ -800,6 +824,8 @@ const PageRouter: React.FC = () => {
         );
       case 'diary':
         return <DiarySyllabusPage />;
+      case 'activities-notices':
+        return <ActivitiesNoticesPage />;
       case 'timetable':
         return <TimeTablePage onNavigate={handleSelectSection} />;
       case 'operations':
@@ -809,6 +835,12 @@ const PageRouter: React.FC = () => {
             onSelectItem={handleOpenStoreItemDetail}
             onCloseItem={() => handleCloseDetail('operations')}
           />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
+      case 'store-scanner':
+        return role !== 'parent' ? (
+          <StoreScannerPage />
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );

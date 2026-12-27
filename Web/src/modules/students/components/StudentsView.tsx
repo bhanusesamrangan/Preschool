@@ -4,8 +4,10 @@ import * as XLSX from 'xlsx';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRightLeft,
   Baby,
   BadgeCheck,
+  Briefcase,
   Building2,
   CalendarDays,
   Camera,
@@ -63,6 +65,7 @@ import {
 } from '../../../shared/utils/formatters';
 import {
   EmptyState,
+  FieldLabel,
   getDivisionTone,
   getPastelAvatarClass,
   getToneForStatus,
@@ -71,6 +74,8 @@ import {
   Modal,
   PageHeader,
   PastelSelect,
+  CallIconButton,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -78,6 +83,11 @@ import {
 } from '../../../shared/components/SharedUI';
 import { StudentFeeModifyModal } from '../../../shared/components/StudentFeeModifyModal';
 import { StudentDocumentsPanel } from './StudentDocumentsPanel';
+import { StoreCouponsPanel } from './StoreCouponsPanel';
+import {
+  hasSecondaryParentDetails,
+  ParentProfileEditorModal,
+} from './ParentProfileEditorModal';
 
 function normalizeExcelDate(val: unknown, fallback = ''): string {
   if (typeof val === 'number' && Number.isFinite(val) && val > 20000 && val < 90000) {
@@ -152,6 +162,7 @@ export const StudentsView: React.FC<{
     fetchStudentFeeDetails,
     updateStudentPhoto,
     promoteStudent,
+    shiftStudentsBranch,
     fetchPromotableStudents,
     deleteStudent,
   } = useERP();
@@ -187,17 +198,32 @@ export const StudentsView: React.FC<{
   const canEditStudent = isSuperOrAdminRole(role) || role === 'branch_head';
   const canDeleteStudent = isSuperOrAdminRole(role) || role === 'branch_head';
   const canBulkUpload = isSuperOrAdminRole(role) || role === 'branch_head';
+  const canShiftBranch = isSuperOrAdminRole(role) && branches.length > 1;
   const canUploadStudentPhoto = isParentView || canEditStudent;
+  const canEditParentProfile = isParentView || canEditStudent;
   const canUploadStudentDocs = isParentView || canEditStudent;
   const canDeleteStudentDocs = isParentView || canEditStudent;
   const photoFileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [parentProfileModalOpen, setParentProfileModalOpen] = useState(false);
+  const [expandAddParentOnOpen, setExpandAddParentOnOpen] = useState(false);
   const canManageDaycare =
     (isSuperOrAdminRole(role) && branches.some((b) => b.daycareAvailable)) ||
     (role === 'branch_head' &&
       Boolean(branches.find((b) => b.id === branchHeadBranchId)?.daycareAvailable));
   const [search, setSearch] = useState('');
+  // Multi-select & Shift Branch state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [shiftTargets, setShiftTargets] = useState<Student[]>([]);
+  const [sTargetBranchId, setSTargetBranchId] = useState('');
+  const [sClassName, setSClassName] = useState('');
+  const [sDivisionName, setSDivisionName] = useState('');
+  const [sSyncFee, setSSyncFee] = useState(true);
+  const [sRemarks, setSRemarks] = useState('');
+  const [sError, setSError] = useState<string | null>(null);
+  const [shiftingBranch, setShiftingBranch] = useState(false);
   const [classFilter, setClassFilter] = useState<string>('ALL');
   const [divFilter, setDivFilter] = useState<string>('ALL');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
@@ -1131,6 +1157,275 @@ export const StudentsView: React.FC<{
     });
   }, [students, effectiveBranch, role, hasRole, myClassOnly, teacherScope, classFilter, divFilter, search]);
 
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const validIds = new Set(students.map((s) => s.id));
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [students]);
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedStudentsForShift = useMemo(
+    () => students.filter((s) => selectedIdSet.has(s.id)),
+    [students, selectedIdSet],
+  );
+  const allVisibleSelected =
+    filtered.length > 0 && filtered.every((s) => selectedIdSet.has(s.id));
+
+  const toggleSelectStudent = (studentId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId],
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    const visibleIds = filtered.map((s) => s.id);
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const openShiftBranchModal = (targets: Student[]) => {
+    if (!canShiftBranch || targets.length === 0) return;
+    setShiftTargets(targets);
+    const commonBranch =
+      targets.every((t) => t.branchId === targets[0].branchId) ? targets[0].branchId : null;
+    const defaultTarget =
+      branches.find((b) => b.id !== commonBranch)?.id || branches[0]?.id || '';
+    setSTargetBranchId(defaultTarget);
+    setSClassName('');
+    setSDivisionName('');
+    setSSyncFee(true);
+    setSRemarks('');
+    setSError(null);
+    setShiftModalOpen(true);
+  };
+
+  const shiftEligibleToMove = useMemo(
+    () => shiftTargets.filter((s) => s.branchId !== sTargetBranchId),
+    [shiftTargets, sTargetBranchId],
+  );
+  const shiftSkippedCount = shiftTargets.length - shiftEligibleToMove.length;
+  const shiftTargetClasses = useMemo(
+    () => (sTargetBranchId ? getDistinctClasses(divisions, sTargetBranchId, CLASS_NAMES) : []),
+    [divisions, sTargetBranchId],
+  );
+  const shiftTargetDivisions = useMemo(() => {
+    if (!sTargetBranchId || !sClassName) return [];
+    const unique = new Set<string>();
+    for (const d of divisions) {
+      if (
+        d.branchId === sTargetBranchId &&
+        d.className.trim().toLowerCase() === sClassName.trim().toLowerCase() &&
+        d.divisionName
+      ) {
+        unique.add(d.divisionName);
+      }
+    }
+    return Array.from(unique);
+  }, [divisions, sTargetBranchId, sClassName]);
+  const linkedDaycareCountForShift = useMemo(() => {
+    const moveIds = new Set(shiftEligibleToMove.map((s) => s.id));
+    return daycareChildren.filter((dc) => dc.studentId && moveIds.has(dc.studentId)).length;
+  }, [daycareChildren, shiftEligibleToMove]);
+
+  const handleConfirmShiftBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sTargetBranchId || shiftEligibleToMove.length === 0 || shiftingBranch) return;
+    setShiftingBranch(true);
+    setSError(null);
+    try {
+      await shiftStudentsBranch({
+        studentIds: shiftTargets.map((s) => s.id),
+        targetBranchId: sTargetBranchId,
+        className: sClassName || undefined,
+        divisionName: sClassName && sDivisionName ? sDivisionName : undefined,
+        syncFeeStructure: sSyncFee,
+        remarks: sRemarks.trim(),
+      });
+      setShiftModalOpen(false);
+      setShiftTargets([]);
+      setSelectedIds([]);
+    } catch (err) {
+      setSError(err instanceof Error ? err.message : 'Unable to shift student(s) to branch.');
+    } finally {
+      setShiftingBranch(false);
+    }
+  };
+
+  const shiftBranchModal = (
+    <Modal
+      open={shiftModalOpen}
+      onClose={() => {
+        if (!shiftingBranch) {
+          setShiftModalOpen(false);
+          setSError(null);
+        }
+      }}
+      title={
+        shiftTargets.length === 1
+          ? 'Shift Student to Another Branch'
+          : `Shift ${shiftTargets.length} Students to Another Branch`
+      }
+      subtitle="Move selected student(s) to a different branch within the current academic session"
+      maxWidth="max-w-lg"
+    >
+      <form onSubmit={handleConfirmShiftBranch} className="space-y-4">
+        {sError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+            {sError}
+          </div>
+        )}
+
+        {/* Selected Students Preview */}
+        <div className="rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[#5B21B6]">
+              Selected Student{shiftTargets.length === 1 ? '' : 's'} ({shiftTargets.length})
+            </span>
+            {shiftSkippedCount > 0 && sTargetBranchId && (
+              <span className="text-[11px] font-semibold text-[#B45309]">
+                {shiftSkippedCount} already in target branch
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+            {shiftTargets.map((stu) => {
+              const alreadyThere = stu.branchId === sTargetBranchId;
+              return (
+                <span
+                  key={stu.id}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    alreadyThere
+                      ? 'border-[#FDE68A] bg-[#FEF9E7] text-[#92400E] line-through opacity-80'
+                      : 'border-[#DDD6FE] bg-white text-slate-800'
+                  }`}
+                >
+                  <span>{stu.name}</span>
+                  <span className="text-slate-400">
+                    ({getBranchName(stu.branchId)} · {stu.className})
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <FieldLabel label="Target Branch" required />
+          <PastelSelect
+            ariaLabel="Target Branch"
+            value={sTargetBranchId}
+            onChange={(val) => {
+              setSTargetBranchId(val);
+              setSClassName('');
+              setSDivisionName('');
+            }}
+            options={branches.map((b) => ({value: b.id, label: b.name}))}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <FieldLabel label="Class in New Branch" />
+            <PastelSelect
+              ariaLabel="Class in New Branch"
+              value={sClassName}
+              onChange={(val) => {
+                setSClassName(val);
+                setSDivisionName('');
+              }}
+              options={[
+                {value: '', label: 'Keep Current Class'},
+                ...shiftTargetClasses.map((cls) => ({value: cls, label: cls})),
+              ]}
+            />
+          </div>
+          <div>
+            <FieldLabel label="Division" />
+            <PastelSelect
+              ariaLabel="Division in New Branch"
+              disabled={!sClassName}
+              value={sDivisionName}
+              onChange={setSDivisionName}
+              options={[
+                {value: '', label: 'Auto / Keep Same'},
+                ...shiftTargetDivisions.map((div) => ({value: div, label: div})),
+              ]}
+            />
+          </div>
+        </div>
+
+        <label className="flex items-start gap-2.5 rounded-2xl border border-[#EFEBF5] bg-[#FAF9FC] p-3 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={sSyncFee}
+            onChange={(e) => setSSyncFee(e.target.checked)}
+            className="mt-0.5 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9]"
+          />
+          <span className="text-slate-700 leading-snug">
+            <strong className="text-slate-900">Sync annual fee to target branch&apos;s fee structure</strong>
+            <span className="block text-[11px] text-slate-500 mt-0.5">
+              Custom fee overrides are preserved. Existing receipts and past attendance remain linked to their original branch.
+            </span>
+          </span>
+        </label>
+
+        {linkedDaycareCountForShift > 0 && sTargetBranchId && (
+          <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2 text-xs text-[#065F46]">
+            <strong>{linkedDaycareCountForShift}</strong> linked daycare enrollment
+            {linkedDaycareCountForShift === 1 ? '' : 's'} will also move to{' '}
+            <strong>{getBranchName(sTargetBranchId)}</strong>.
+          </div>
+        )}
+
+        <div>
+          <FieldLabel label="Remarks / Reason (Optional)" />
+          <input
+            value={sRemarks}
+            onChange={(e) => setSRemarks(e.target.value)}
+            maxLength={240}
+            placeholder="e.g. Family relocated closer to new branch"
+            className={inputClassName}
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2 border-t border-[#EFEBF5]">
+          <button
+            type="button"
+            disabled={shiftingBranch}
+            onClick={() => {
+              setShiftModalOpen(false);
+              setSError(null);
+            }}
+            className={secondaryButtonClassName}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={
+              !sTargetBranchId || shiftEligibleToMove.length === 0 || shiftingBranch
+            }
+            className={primaryButtonClassName}
+          >
+            <ArrowRightLeft className="w-4 h-4" />
+            <span>
+              {shiftingBranch
+                ? 'Shifting...'
+                : `Shift ${shiftEligibleToMove.length} Student${shiftEligibleToMove.length === 1 ? '' : 's'}`}
+            </span>
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+
   if ((dryRunResult || bulkResult) && (selectedDetailId === undefined || selectedDetailId === 'bulk-dry-run')) {
     return (
       <div className="space-y-5">
@@ -1605,7 +1900,12 @@ export const StudentsView: React.FC<{
     };
 
     const handleDownloadPdf = (
-      suffix: 'Profile' | 'ID_Card_Portrait' | 'ID_Card_Horizontal' | 'Fee_Ledger',
+      suffix:
+        | 'Profile'
+        | 'Parent_Profile'
+        | 'ID_Card_Portrait'
+        | 'ID_Card_Horizontal'
+        | 'Fee_Ledger',
     ) => {
       const prevTitle = document.title;
       const safeName = selectedStudent.name.replace(/[^A-Za-z0-9]+/g, '_');
@@ -1622,9 +1922,18 @@ export const StudentsView: React.FC<{
       );
     };
 
-    const currentPdfSuffix = profileTab === 'fees' ? 'Fee_Ledger' : 'Profile';
+    const currentPdfSuffix =
+      profileTab === 'fees'
+        ? 'Fee_Ledger'
+        : profileTab === 'parent-profile'
+          ? 'Parent_Profile'
+          : 'Profile';
     const currentPdfLabel =
-      profileTab === 'fees' ? 'Download Fee PDF' : 'Download Profile PDF';
+      profileTab === 'fees'
+        ? 'Download Fee PDF'
+        : profileTab === 'parent-profile'
+          ? 'Download Parent PDF'
+          : 'Download Profile PDF';
 
     const secondaryContactMatches =
       Boolean(selectedStudent.secondaryParentPhone?.trim()) &&
@@ -1660,7 +1969,7 @@ export const StudentsView: React.FC<{
                 ) : null}
               </p>
               <span className="font-bold text-[#065F46] tabular-nums shrink-0">
-                {selectedStudent.parentPhone}
+                <PhoneLink phone={selectedStudent.parentPhone} />
               </span>
             </div>
             {secondaryContactMatches && (
@@ -1678,7 +1987,7 @@ export const StudentsView: React.FC<{
                   ) : null}
                 </p>
                 <span className="font-bold text-[#065F46] tabular-nums shrink-0 text-[10.5px]">
-                  {selectedStudent.secondaryParentPhone}
+                  <PhoneLink phone={selectedStudent.secondaryParentPhone} />
                 </span>
               </div>
             )}
@@ -1755,7 +2064,9 @@ export const StudentsView: React.FC<{
         ? 'ID Card'
         : profileTab === 'fees'
           ? 'Fee Section'
-          : 'Student Profile';
+          : profileTab === 'parent-profile'
+            ? 'Parent Profile'
+            : 'Student Profile';
 
     const existingDaycareChild =
       daycareChildren.find(
@@ -1825,6 +2136,12 @@ export const StudentsView: React.FC<{
                 label: 'Student Profile',
                 icon: User,
                 activeTone: 'rose',
+              },
+              {
+                key: 'parent-profile',
+                label: 'Parent Profile',
+                icon: Users,
+                activeTone: 'amber',
               },
               {
                 key: 'id-card',
@@ -1901,6 +2218,16 @@ export const StudentsView: React.FC<{
                   <span>Promote to Next Class</span>
                 </button>
               )}
+              {!isParentView && profileTab === 'profile' && canShiftBranch && (
+                <button
+                  type="button"
+                  onClick={() => openShiftBranchModal([selectedStudent])}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-xs font-semibold text-[#6D28D9] hover:bg-[#EDE9FE] inline-flex items-center gap-1.5 shadow-2xs"
+                >
+                  <ArrowRightLeft className="w-4 h-4" />
+                  <span>Shift Branch</span>
+                </button>
+              )}
               {!isParentView && profileTab === 'profile' && canEditStudent && (
                 <button
                   type="button"
@@ -1909,6 +2236,19 @@ export const StudentsView: React.FC<{
                 >
                   <Pencil className="w-4 h-4 text-[#6D28D9]" />
                   <span>Edit Profile</span>
+                </button>
+              )}
+              {profileTab === 'parent-profile' && canEditParentProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandAddParentOnOpen(false);
+                    setParentProfileModalOpen(true);
+                  }}
+                  className={secondaryButtonClassName}
+                >
+                  <Pencil className="w-4 h-4 text-[#B45309]" />
+                  <span>Edit Parent Profile</span>
                 </button>
               )}
               <button
@@ -1979,10 +2319,11 @@ export const StudentsView: React.FC<{
                     <span>{branchObj?.address || 'Campus'}</span>
                   </p>
                   {branchObj?.phone && (
-                    <p className="font-semibold text-slate-800 flex items-center flex-row sm:flex-row-reverse print:flex-row-reverse gap-1.5 tabular-nums">
-                      <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                      <span>{branchObj.phone}</span>
-                    </p>
+                    <div className="font-semibold text-slate-800 flex items-center flex-row sm:flex-row-reverse print:flex-row-reverse gap-1.5 tabular-nums">
+                      <CallIconButton phone={branchObj.phone} label={branchObj.name} size="sm" />
+                      <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0 hidden print:inline" />
+                      <PhoneLink phone={branchObj.phone} />
+                    </div>
                   )}
                 </div>
               </div>
@@ -2153,9 +2494,16 @@ export const StudentsView: React.FC<{
                         <span className="text-[10.5px] font-bold text-slate-500 block">
                           Primary Contact Phone
                         </span>
-                        <span className="text-sm font-bold text-slate-900 mt-1 block tabular-nums">
-                          {selectedStudent.parentPhone || '—'}
-                        </span>
+                        <div className="mt-1 flex items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900 tabular-nums">
+                            <PhoneLink phone={selectedStudent.parentPhone} />
+                          </span>
+                          <CallIconButton
+                            phone={selectedStudent.parentPhone}
+                            label={selectedStudent.parentName}
+                            size="sm"
+                          />
+                        </div>
                       </div>
                       <div className="rounded-2xl border border-[#EAE6F0] bg-[#FCFBFE] px-3.5 py-3 sm:whitespace-nowrap print:whitespace-nowrap min-w-0">
                         <span className="text-[10.5px] font-bold text-slate-500 block">
@@ -2207,10 +2555,15 @@ export const StudentsView: React.FC<{
                           <StatusLabel label="Primary Contact" tone="emerald" />
                         </div>
                         <div className="flex flex-col sm:flex-row sm:flex-wrap print:flex-row print:flex-wrap items-start gap-x-5 gap-y-1.5 text-xs">
-                          <p className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0">
+                          <div className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0">
                             <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                            <span>{selectedStudent.parentPhone}</span>
-                          </p>
+                            <PhoneLink phone={selectedStudent.parentPhone} />
+                            <CallIconButton
+                              phone={selectedStudent.parentPhone}
+                              label={selectedStudent.parentName}
+                              size="sm"
+                            />
+                          </div>
                           <p className="font-semibold text-slate-800 flex items-center gap-1.5 max-w-full break-words">
                             <Mail className="w-3.5 h-3.5 text-[#6D28D9] shrink-0" />
                             <span>{selectedStudent.parentEmail}</span>
@@ -2243,10 +2596,15 @@ export const StudentsView: React.FC<{
                             <StatusLabel label="Emergency Contact" tone="lavender" />
                           </div>
                           <div className="flex flex-col sm:flex-row sm:flex-wrap print:flex-row print:flex-wrap items-start gap-x-5 gap-y-1.5 text-xs">
-                            <p className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0">
+                            <div className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0">
                               <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                              <span>{selectedStudent.secondaryParentPhone || '—'}</span>
-                            </p>
+                              <PhoneLink phone={selectedStudent.secondaryParentPhone} />
+                              <CallIconButton
+                                phone={selectedStudent.secondaryParentPhone}
+                                label={selectedStudent.secondaryParentName}
+                                size="sm"
+                              />
+                            </div>
                             <p className="font-semibold text-slate-800 flex items-center gap-1.5 max-w-full break-words">
                               <Mail className="w-3.5 h-3.5 text-[#6D28D9] shrink-0" />
                               <span>{selectedStudent.secondaryParentEmail || '—'}</span>
@@ -2304,8 +2662,257 @@ export const StudentsView: React.FC<{
                 canDelete={canDeleteStudentDocs}
               />
             </div>
+            <div className="xl:col-span-12 no-print">
+              <StoreCouponsPanel student={selectedStudent} isParentView={isParentView} />
+            </div>
           </div>
         )}
+
+        {/* ============================================================ */}
+        {/* TAB: PARENT PROFILE (Single or Both Parents + Photos)        */}
+        {/* ============================================================ */}
+        {profileTab === 'parent-profile' && (() => {
+          const hasBothParents = hasSecondaryParentDetails(selectedStudent);
+          const guardians = [
+            {
+              key: 'primary',
+              roleLabel: hasBothParents ? 'Primary Contact' : 'Parent / Guardian',
+              roleTone: 'bg-[#F5F3FF] border-[#E9D5FF] text-[#6D28D9]',
+              accentBar: 'from-[#8B5CF6] via-[#A78BFA] to-[#C4B5FD]',
+              name: selectedStudent.parentName || '—',
+              relation:
+                selectedStudent.parentRelation ||
+                inferParentRelation({
+                  parentName: selectedStudent.parentName,
+                  parentRelation: selectedStudent.parentRelation,
+                }) ||
+                'Parent',
+              phone: selectedStudent.parentPhone || '',
+              email: selectedStudent.parentEmail || '',
+              occupation: selectedStudent.parentOccupation || '',
+              photoUrl: selectedStudent.parentPhotoUrl
+                ? resolveStorageUrl(selectedStudent.parentPhotoUrl)
+                : '',
+            },
+            ...(hasBothParents
+              ? [
+                  {
+                    key: 'secondary',
+                    roleLabel: 'Secondary Contact',
+                    roleTone: 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]',
+                    accentBar: 'from-[#10B981] via-[#34D399] to-[#6EE7B7]',
+                    name: selectedStudent.secondaryParentName || '—',
+                    relation:
+                      selectedStudent.secondaryParentRelation ||
+                      inferParentRelation({
+                        parentName: selectedStudent.secondaryParentName,
+                        parentRelation: selectedStudent.secondaryParentRelation,
+                      }) ||
+                      'Parent',
+                    phone: selectedStudent.secondaryParentPhone || '',
+                    email: selectedStudent.secondaryParentEmail || '',
+                    occupation: selectedStudent.secondaryParentOccupation || '',
+                    photoUrl: selectedStudent.secondaryParentPhotoUrl
+                      ? resolveStorageUrl(selectedStudent.secondaryParentPhotoUrl)
+                      : '',
+                  },
+                ]
+              : []),
+          ];
+
+          return (
+            <div className="space-y-4">
+              {/* Summary Strip */}
+              <div className="luxury-card rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-11 h-11 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] flex items-center justify-center shrink-0">
+                    {hasBothParents ? (
+                      <Users className="w-5 h-5" />
+                    ) : (
+                      <User className="w-5 h-5" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-slate-900">Parent Profile</h2>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      Guardian details &amp; photos for {selectedStudent.name} ({selectedStudent.admissionNo})
+                    </p>
+                  </div>
+                </div>
+
+                {canEditParentProfile && (
+                  <div className="no-print flex flex-wrap items-center gap-2">
+                    {!hasBothParents && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandAddParentOnOpen(true);
+                          setParentProfileModalOpen(true);
+                        }}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-semibold text-[#047857] hover:bg-[#D1FAE5] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Parent</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandAddParentOnOpen(false);
+                        setParentProfileModalOpen(true);
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] text-xs font-semibold text-[#B45309] hover:bg-[#FEF3C7] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{hasBothParents ? 'Edit Parent Profile' : 'Edit Profile'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Guardian Card(s) */}
+              <div
+                className={
+                  hasBothParents
+                    ? 'grid grid-cols-1 lg:grid-cols-2 gap-4'
+                    : 'max-w-3xl'
+                }
+              >
+                {guardians.map((g) => (
+                  <div
+                    key={g.key}
+                    className="luxury-card rounded-3xl overflow-hidden border border-[#EAE6F0] bg-white"
+                  >
+                    <div className={`h-1.5 w-full bg-gradient-to-r ${g.accentBar}`} />
+                    <div className="p-4 sm:p-6 flex flex-col sm:flex-row gap-5 items-center sm:items-start">
+                      <div className="shrink-0">
+                        {g.photoUrl ? (
+                          <img
+                            src={g.photoUrl}
+                            alt={g.name}
+                            className="w-28 h-36 sm:w-32 sm:h-40 rounded-2xl object-cover object-top border-2 border-[#EAE6F0] bg-slate-50 shadow-sm"
+                          />
+                        ) : (
+                          <div
+                            className={`w-28 h-36 sm:w-32 sm:h-40 rounded-2xl border-2 border-dashed border-[#DDD6FE] flex flex-col items-center justify-center shadow-2xs ${getPastelAvatarClass(
+                              g.name || g.key,
+                            )}`}
+                          >
+                            <span className="text-3xl font-semibold tracking-tight">
+                              {getInitials(g.name || 'P')}
+                            </span>
+                            <span className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide opacity-75">
+                              No Photo
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 w-full space-y-3 text-center sm:text-left">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${g.roleTone}`}
+                            >
+                              {g.roleLabel}
+                            </span>
+                            <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
+                              {g.relation}
+                            </span>
+                          </div>
+                          <h3 className="text-lg font-bold text-slate-900 break-words">
+                            {g.name}
+                          </h3>
+                        </div>
+
+                        <div className="divide-y divide-[#F3EFF8] rounded-2xl border border-[#EFEBF5] bg-[#FCFBFE] px-3.5 py-1 text-left">
+                          <div className="py-2.5 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Phone className="w-4 h-4 text-[#059669] shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                                  Mobile Number
+                                </p>
+                                {g.phone ? (
+                                  <PhoneLink
+                                    phone={g.phone}
+                                    className="text-sm font-semibold text-slate-900"
+                                  />
+                                ) : (
+                                  <p className="text-sm font-medium text-slate-400">Not provided</p>
+                                )}
+                              </div>
+                            </div>
+                            {g.phone && (
+                              <CallIconButton
+                                phone={g.phone}
+                                label={`Call ${g.name}`}
+                                size="sm"
+                                className="no-print shrink-0"
+                              />
+                            )}
+                          </div>
+
+                          <div className="py-2.5 flex items-start gap-2.5 min-w-0">
+                            <Mail className="w-4 h-4 text-[#6D28D9] mt-0.5 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                                Email Address
+                              </p>
+                              {g.email ? (
+                                <a
+                                  href={`mailto:${g.email}`}
+                                  className="text-sm font-medium text-slate-800 hover:text-[#6D28D9] hover:underline break-all"
+                                >
+                                  {g.email}
+                                </a>
+                              ) : (
+                                <p className="text-sm font-medium text-slate-400">Not provided</p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="py-2.5 flex items-start gap-2.5 min-w-0">
+                            <Briefcase className="w-4 h-4 text-[#D97706] mt-0.5 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                                Occupation
+                              </p>
+                              <p
+                                className={`text-sm ${
+                                  g.occupation
+                                    ? 'font-medium text-slate-800'
+                                    : 'font-medium text-slate-400'
+                                }`}
+                              >
+                                {g.occupation || 'Not provided'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Residential Address Card */}
+              <div className="luxury-card rounded-3xl p-4 sm:p-5 flex items-start gap-3 border border-[#EAE6F0]">
+                <span className="w-10 h-10 rounded-2xl bg-[#FFF1F3] border border-[#FECDD6] text-[#BE123C] flex items-center justify-center shrink-0">
+                  <MapPin className="w-4.5 h-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    Residential Address
+                  </p>
+                  <p className="text-sm font-medium text-slate-800 mt-0.5 leading-relaxed">
+                    {selectedStudent.address || 'Not provided'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* ============================================================ */}
         {/* TAB 2: PORTRAIT / HORIZONTAL STUDENT ID CARD WITH VIEW SWAP  */}
@@ -3753,6 +4360,16 @@ export const StudentsView: React.FC<{
         {editStudentModal}
         {modifyFeeModal}
         {promoteStudentModal}
+        {shiftBranchModal}
+        <ParentProfileEditorModal
+          open={parentProfileModalOpen}
+          onClose={() => {
+            setParentProfileModalOpen(false);
+            setExpandAddParentOnOpen(false);
+          }}
+          student={selectedStudent}
+          initialExpandSecondParent={expandAddParentOnOpen}
+        />
       </>
     );
   }
@@ -3876,6 +4493,36 @@ export const StudentsView: React.FC<{
         )}
       </div>
 
+      {canShiftBranch && selectedStudentsForShift.length > 0 && (
+        <div className="luxury-card rounded-2xl border border-[#C4B5FD] bg-gradient-to-r from-[#F5F3FF] via-white to-[#EFF6FF] px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5 text-xs">
+            <span className="inline-flex items-center justify-center min-w-[26px] h-[26px] px-2 rounded-full bg-[#6D28D9] text-white font-bold tabular-nums">
+              {selectedStudentsForShift.length}
+            </span>
+            <span className="font-semibold text-slate-900">
+              student{selectedStudentsForShift.length === 1 ? '' : 's'} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className={secondaryButtonClassName}
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => openShiftBranchModal(selectedStudentsForShift)}
+              className={primaryButtonClassName}
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              <span>Shift Branch</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {filtered.length === 0 ? (
         <EmptyState
           title={students.length === 0 ? 'No students enrolled in this academic session yet' : 'No students found'}
@@ -3906,6 +4553,17 @@ export const StudentsView: React.FC<{
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
+                    {canShiftBranch && (
+                      <th className="py-3.5 pl-4 pr-1 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all visible students"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                          className="h-4 w-4 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9] cursor-pointer"
+                        />
+                      </th>
+                    )}
                     <th className="py-3.5 px-5">Student</th>
                     <th className="py-3.5 px-4">Branch</th>
                     <th className="py-3.5 px-4">Class &amp; Division</th>
@@ -3928,8 +4586,24 @@ export const StudentsView: React.FC<{
                       <tr
                         key={stu.id}
                         onClick={() => openStudentDetail(stu.id)}
-                        className="hover:bg-[#FAF8FF] cursor-pointer transition-colors"
+                        className={`hover:bg-[#FAF8FF] cursor-pointer transition-colors ${
+                          selectedIdSet.has(stu.id) ? 'bg-[#F5F3FF]/60' : ''
+                        }`}
                       >
+                        {canShiftBranch && (
+                          <td
+                            className="py-3.5 pl-4 pr-1 w-10"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${stu.name}`}
+                              checked={selectedIdSet.has(stu.id)}
+                              onChange={() => toggleSelectStudent(stu.id)}
+                              className="h-4 w-4 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9] cursor-pointer"
+                            />
+                          </td>
+                        )}
                         <td className="py-3.5 px-5">
                           <div className="flex items-center gap-3">
                             <div
@@ -3957,7 +4631,9 @@ export const StudentsView: React.FC<{
                         </td>
                         <td className="py-3.5 px-4">
                           <p className="text-slate-800">{stu.parentName}</p>
-                          <p className="text-xs text-slate-500">{stu.parentPhone}</p>
+                          <p className="text-xs text-slate-500">
+                            <PhoneLink phone={stu.parentPhone} />
+                          </p>
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <p className="tabular-nums font-bold text-slate-900">
@@ -3969,6 +4645,10 @@ export const StudentsView: React.FC<{
                         </td>
                         <td className="py-3.5 px-5 text-right">
                           <div className="inline-flex items-center justify-end gap-2">
+                            <CallIconButton
+                              phone={stu.parentPhone}
+                              label={`${stu.name} parent`}
+                            />
                             <button
                               type="button"
                               title="View Details"
@@ -3981,6 +4661,20 @@ export const StudentsView: React.FC<{
                             >
                               <Eye className="w-3.5 h-3.5" />
                             </button>
+                            {canShiftBranch && (
+                              <button
+                                type="button"
+                                title="Shift Branch"
+                                aria-label={`Shift branch for ${stu.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openShiftBranchModal([stu]);
+                                }}
+                                className="min-h-[36px] w-9 inline-flex items-center justify-center rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9] hover:bg-[#EDE9FE]"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {canEditStudent && (
                               <button
                                 type="button"
@@ -4042,10 +4736,24 @@ export const StudentsView: React.FC<{
                       openStudentDetail(stu.id);
                     }
                   }}
-                  className="w-full text-left luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] border-t-[#A7F3D0] cursor-pointer"
+                  className={`w-full text-left luxury-card luxury-card-hover rounded-3xl p-4 space-y-2.5 border-t-[3px] cursor-pointer ${
+                    selectedIdSet.has(stu.id)
+                      ? 'border-t-[#8B5CF6] ring-2 ring-[#DDD6FE]'
+                      : 'border-t-[#A7F3D0]'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
+                      {canShiftBranch && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${stu.name}`}
+                          checked={selectedIdSet.has(stu.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleSelectStudent(stu.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9] shrink-0"
+                        />
+                      )}
                       <div
                         className={`w-10 h-10 rounded-full border font-bold text-xs flex items-center justify-center shrink-0 ${getPastelAvatarClass(stu.id)}`}
                       >
@@ -4073,6 +4781,26 @@ export const StudentsView: React.FC<{
                       <span className="tabular-nums font-bold text-slate-800">
                         Due: {formatINR(balance)}
                       </span>
+                      <CallIconButton
+                        phone={stu.parentPhone}
+                        label={`${stu.name} parent`}
+                        size="sm"
+                        className="min-h-[30px] w-8 rounded-xl"
+                      />
+                      {canShiftBranch && (
+                        <button
+                          type="button"
+                          title="Shift Branch"
+                          aria-label={`Shift branch for ${stu.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openShiftBranchModal([stu]);
+                          }}
+                          className="min-h-[30px] w-8 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9] hover:bg-[#EDE9FE] inline-flex items-center justify-center"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {canEditStudent && (
                         <button
                           type="button"
@@ -4097,6 +4825,7 @@ export const StudentsView: React.FC<{
       )}
 
       {/* Bulk Students Excel Upload Modal (Step 1 & 2) */}
+      {shiftBranchModal}
       <Modal
         open={bulkModalOpen}
         onClose={() => setBulkModalOpen(false)}

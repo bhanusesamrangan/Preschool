@@ -19,6 +19,7 @@ import {
   DaycareWeekday,
   DiaryEntry,
   DivisionName,
+  SchoolActivity,
   Enquiry,
   EnquiryParentDecision,
   EnquiryStatus,
@@ -33,6 +34,11 @@ import {
   InventoryMovement,
   InventoryStudentIssue,
   InventoryTransfer,
+  StoreCoupon,
+  StoreCatalogItem,
+  StoreCouponStockLocation,
+  StorePurchaseReceipt,
+  CouponFeeTransferRequest,
   PaymentMode,
   SalaryReportResponse,
   StaffAttendanceRegularizationRequest,
@@ -44,7 +50,6 @@ import {
   Student,
   StudentDocumentRecord,
   StudentDocumentRequirement,
-  SyllabusItem,
   TimetableDay,
   TimeTableEntry,
   TimetableEntryType,
@@ -63,13 +68,15 @@ interface ERPState {
   feeStructures: FeeStructure[];
   transactions: FeeTransaction[];
   diaryEntries: DiaryEntry[];
-  syllabusItems: SyllabusItem[];
   circulars: Circular[];
+  schoolActivities: SchoolActivity[];
   timetableEntries: TimeTableEntry[];
   staff: StaffMember[];
   expenses: Expense[];
   inventory: InventoryItem[];
   inventoryTransfers: InventoryTransfer[];
+  storeCoupons: StoreCoupon[];
+  couponTransferRequests: CouponFeeTransferRequest[];
   auditLogs: AuditLog[];
   daycareChildren: DaycareChild[];
   daycarePayments: DaycarePayment[];
@@ -91,13 +98,15 @@ const EMPTY_STATE: ERPState = {
   feeStructures: [],
   transactions: [],
   diaryEntries: [],
-  syllabusItems: [],
   circulars: [],
+  schoolActivities: [],
   timetableEntries: [],
   staff: [],
   expenses: [],
   inventory: [],
   inventoryTransfers: [],
+  storeCoupons: [],
+  couponTransferRequests: [],
   auditLogs: [],
   daycareChildren: [],
   daycarePayments: [],
@@ -126,6 +135,7 @@ interface BootstrapResponse extends ERPState {
     role: UserRole;
     branchId: string;
     assignedBranchId: string;
+    canScanStoreQr?: boolean;
   };
   profile?: UserProfile;
   globalActiveSession?: string;
@@ -331,7 +341,7 @@ interface ERPContextValue extends ERPState {
   ) => Promise<StaffMember>;
   updateStaffAccess: (
     staffId: string,
-    input: {hasAppAccess: boolean; email?: string},
+    input: {hasAppAccess: boolean; canScanStoreQr?: boolean; email?: string},
   ) => Promise<{staff: StaffMember; emailDispatch: StaffEmailDispatch | null}>;
   updateStaffSalary: (
     staffId: string,
@@ -434,6 +444,25 @@ interface ERPContextValue extends ERPState {
   ) => Promise<Student>;
   fetchStudentFeeDetails: (studentId: string) => Promise<void>;
   updateStudentPhoto: (studentId: string, dataUrl: string | null) => Promise<Student>;
+  updateParentProfile: (
+    studentId: string,
+    input: {
+      parentMode: 'single' | 'both';
+      parentName: string;
+      parentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      parentPhone: string;
+      parentEmail: string;
+      parentOccupation?: string;
+      parentPhotoDataUrl?: string | null;
+      secondaryParentName?: string;
+      secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
+      secondaryParentPhone?: string;
+      secondaryParentEmail?: string;
+      secondaryParentOccupation?: string;
+      secondaryParentPhotoDataUrl?: string | null;
+      address?: string;
+    },
+  ) => Promise<Student>;
   promoteStudent: (
     studentId: string,
     input: {
@@ -445,6 +474,21 @@ interface ERPContextValue extends ERPState {
       remarks?: string;
     },
   ) => Promise<Student>;
+  shiftStudentsBranch: (input: {
+    studentIds: string[];
+    targetBranchId: string;
+    className?: string;
+    divisionName?: string;
+    syncFeeStructure?: boolean;
+    remarks?: string;
+  }) => Promise<{
+    students: Student[];
+    shiftedCount: number;
+    skippedCount: number;
+    targetBranchId: string;
+    targetBranchName: string;
+    shiftedDaycareIds: string[];
+  }>;
   fetchPromotableStudents: (sourceSession?: string) => Promise<Student[]>;
   deleteStudent: (studentId: string) => Promise<void>;
   createDocumentRequirement: (input: {
@@ -488,6 +532,8 @@ interface ERPContextValue extends ERPState {
     frequency: FeeHeadFrequency;
     isOptional: boolean;
     isActive: boolean;
+    isStoreCoupon?: boolean;
+    qtyPerStudent?: number;
     description: string;
   }) => Promise<FeeHead>;
   updateFeeHead: (
@@ -497,6 +543,8 @@ interface ERPContextValue extends ERPState {
       frequency: FeeHeadFrequency;
       isOptional: boolean;
       isActive: boolean;
+      isStoreCoupon?: boolean;
+      qtyPerStudent?: number;
       description: string;
     },
   ) => Promise<FeeHead>;
@@ -510,6 +558,7 @@ interface ERPContextValue extends ERPState {
     paymentMode: PaymentMode;
     feeHead: string;
     feeHeads?: string[];
+    headAllocations?: Record<string, number>;
     remarks: string;
     screenshotUrl?: string | null;
   }) => Promise<FeeTransaction | null>;
@@ -518,6 +567,7 @@ interface ERPContextValue extends ERPState {
     amount: number;
     feeHead: string;
     feeHeads?: string[];
+    headAllocations?: Record<string, number>;
     gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
     gatewayReference?: string;
   }) => Promise<FeeTransaction | null>;
@@ -525,11 +575,12 @@ interface ERPContextValue extends ERPState {
   rejectReceiptCancel: (txId: string, reason?: string) => Promise<void>;
   addDiaryEntry: (entry: Omit<DiaryEntry, 'id' | 'ownerId'>) => Promise<void>;
   deleteDiaryEntry: (entryId: string) => Promise<void>;
-  toggleSyllabusItem: (itemId: string) => Promise<void>;
-  addSyllabusItem: (item: Omit<SyllabusItem, 'id' | 'ownerId'>) => Promise<void>;
-  deleteSyllabusItem: (itemId: string) => Promise<void>;
   addCircular: (circular: Omit<Circular, 'id' | 'ownerId' | 'publishedDate'>) => Promise<void>;
   deleteCircular: (circularId: string) => Promise<void>;
+  addSchoolActivity: (
+    activity: Omit<SchoolActivity, 'id' | 'ownerId' | 'createdBy' | 'createdByRole' | 'createdAt'>,
+  ) => Promise<void>;
+  deleteSchoolActivity: (activityId: string) => Promise<void>;
   addTimetableSlots: (input: {
     branchId: string;
     className: ClassName;
@@ -647,7 +698,41 @@ interface ERPContextValue extends ERPState {
   ) => Promise<void>;
   deleteExpense: (expenseId: string) => Promise<void>;
   adjustInventoryStock: (itemId: string, delta: number) => Promise<void>;
-  addInventoryItem: (item: Omit<InventoryItem, 'id' | 'ownerId'>) => Promise<void>;
+  canScanStoreQr: boolean;
+  fetchStoreCatalog: () => Promise<StoreCatalogItem[]>;
+  purchaseStoreItems: (input: {
+    items: {feeHeadId: string; quantity: number}[];
+    paymentMode: 'UPI' | 'Card' | 'Net Banking';
+  }) => Promise<{purchase: StorePurchaseReceipt; coupons: StoreCoupon[]}>;
+  lookupStoreCoupon: (code: string) => Promise<{
+    coupon: StoreCoupon;
+    defaultBranchId: string | null;
+    stockLocations: StoreCouponStockLocation[];
+  }>;
+  redeemStoreCoupon: (input: {
+    qrPayload: string;
+    branchId?: string;
+    note?: string;
+  }) => Promise<{coupon: StoreCoupon; item: InventoryItem}>;
+  requestCouponFeeTransfer: (
+    couponId: string,
+    reason?: string,
+  ) => Promise<CouponFeeTransferRequest>;
+  decideCouponFeeTransfer: (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    reviewNote?: string,
+  ) => Promise<CouponFeeTransferRequest>;
+  addInventoryItem: (item: {
+    branchId?: string;
+    isCommon?: boolean;
+    feeHeadId: string;
+    category?: InventoryItem['category'];
+    stockQty: number;
+    reorderLevel: number;
+    unitPrice: number;
+  }) => Promise<void>;
+  updateInventoryPrice: (itemId: string, unitPrice: number) => Promise<InventoryItem>;
   addInventoryStock: (
     itemId: string,
     quantity: number,
@@ -778,6 +863,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [globalActiveSession, setGlobalActiveSession] = useState<string>('2026-27');
   const [viewingSession, setViewingSession] = useState<string>('2026-27');
   const [accessibleSessionNames, setAccessibleSessionNames] = useState<string[]>([]);
+  const [canScanStoreQr, setCanScanStoreQr] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const setParentStudentId = (id: string) => {
@@ -887,6 +973,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       if (Array.isArray(data.accessibleSessionNames)) {
         setAccessibleSessionNames(data.accessibleSessionNames);
       }
+      setCanScanStoreQr(Boolean(data.actor?.canScanStoreQr));
       setState({
         academicSessions: data.academicSessions || [],
         branches: data.branches,
@@ -899,13 +986,15 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         feeStructures: data.feeStructures,
         transactions: data.transactions,
         diaryEntries: data.diaryEntries,
-        syllabusItems: data.syllabusItems,
         circulars: data.circulars,
+        schoolActivities: data.schoolActivities || [],
         timetableEntries: data.timetableEntries || [],
         staff: data.staff,
         expenses: data.expenses,
         inventory: data.inventory,
         inventoryTransfers: data.inventoryTransfers || [],
+        storeCoupons: data.storeCoupons || [],
+        couponTransferRequests: data.couponTransferRequests || [],
         auditLogs: data.auditLogs,
         daycareChildren: data.daycareChildren || [],
         daycarePayments: data.daycarePayments || [],
@@ -1333,7 +1422,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const updateStaffAccess = async (
     staffId: string,
-    input: {hasAppAccess: boolean; email?: string},
+    input: {hasAppAccess: boolean; canScanStoreQr?: boolean; email?: string},
   ): Promise<{staff: StaffMember; emailDispatch: StaffEmailDispatch | null}> => {
     const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const res = await apiRequest<{
@@ -1827,6 +1916,26 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.student;
   };
 
+  const updateParentProfile: ERPContextValue['updateParentProfile'] = async (
+    studentId,
+    input,
+  ) => {
+    const res = await apiRequest<{student: Student; auditLog?: AuditLog}>(
+      `/students/${studentId}/parent-profile`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === res.student.id ? res.student : s)),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Parent profile updated');
+    return res.student;
+  };
+
   const promoteStudent: ERPContextValue['promoteStudent'] = async (studentId, input) => {
     const res = await apiRequest<{
       student: Student;
@@ -2156,27 +2265,40 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     res: {
       transaction: FeeTransaction;
       studentUpdate: {id: string; paidAmount: number; discountAmount: number};
+      issuedCoupons?: StoreCoupon[];
       auditLog?: AuditLog | null;
     },
     toastPrefix?: string,
   ): FeeTransaction => {
     const targetStu = state.students.find((s) => s.id === res.studentUpdate.id);
-    setState((prev) => ({
-      ...prev,
-      transactions: [res.transaction, ...prev.transactions],
-      students: prev.students.map((s) =>
-        s.id === res.studentUpdate.id
-          ? {
-              ...s,
-              paidAmount: res.studentUpdate.paidAmount,
-              discountAmount: res.studentUpdate.discountAmount,
-            }
-          : s,
-      ),
-      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
-    }));
+    const issued = res.issuedCoupons || [];
+    setState((prev) => {
+      const nextCoupons = [...prev.storeCoupons];
+      for (const cpn of issued) {
+        const idx = nextCoupons.findIndex((c) => c.id === cpn.id);
+        if (idx >= 0) nextCoupons[idx] = cpn;
+        else nextCoupons.unshift(cpn);
+      }
+      return {
+        ...prev,
+        transactions: [res.transaction, ...prev.transactions],
+        students: prev.students.map((s) =>
+          s.id === res.studentUpdate.id
+            ? {
+                ...s,
+                paidAmount: res.studentUpdate.paidAmount,
+                discountAmount: res.studentUpdate.discountAmount,
+              }
+            : s,
+        ),
+        storeCoupons: nextCoupons,
+        auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+      };
+    });
+    const cpnSuffix =
+      issued.length > 0 ? ` · ${issued.length} store coupon${issued.length === 1 ? '' : 's'} generated` : '';
     showToast(
-      `${toastPrefix || ''}Receipt ${res.transaction.receiptNo} generated & forwarded to ${targetStu?.parentName || 'parent'}`,
+      `${toastPrefix || ''}Receipt ${res.transaction.receiptNo} generated & forwarded to ${targetStu?.parentName || 'parent'}${cpnSuffix}`,
     );
     return res.transaction;
   };
@@ -2188,12 +2310,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     paymentMode: PaymentMode;
     feeHead: string;
     feeHeads?: string[];
+    headAllocations?: Record<string, number>;
     remarks: string;
     screenshotUrl?: string | null;
   }): Promise<FeeTransaction | null> => {
     const res = await apiRequest<{
       transaction: FeeTransaction;
       studentUpdate: {id: string; paidAmount: number; discountAmount: number};
+      issuedCoupons?: StoreCoupon[];
       auditLog?: AuditLog | null;
     }>('/fees/payments', {
       method: 'POST',
@@ -2207,12 +2331,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     amount: number;
     feeHead: string;
     feeHeads?: string[];
+    headAllocations?: Record<string, number>;
     gatewayChannel: 'UPI' | 'Card' | 'Net Banking';
     gatewayReference?: string;
   }): Promise<FeeTransaction | null> => {
     const res = await apiRequest<{
       transaction: FeeTransaction;
       studentUpdate: {id: string; paidAmount: number; discountAmount: number};
+      issuedCoupons?: StoreCoupon[];
       auditLog?: AuditLog | null;
     }>('/fees/online-payment', {
       method: 'POST',
@@ -2253,6 +2379,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         ? `Receipt ${res.transaction.receiptNo} cancelled`
         : 'Cancel request sent to Super Admin',
     );
+    if (res.transaction.status === 'Cancelled') {
+      void refreshData();
+    }
   };
 
   const rejectReceiptCancel = async (txId: string, reason?: string) => {
@@ -2271,32 +2400,13 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast(`Cancellation request for ${res.transaction.receiptNo} rejected`);
   };
 
-  const addDiaryEntry = async (entryInput: Omit<DiaryEntry, 'id' | 'ownerId'>) => {
+  const addDiaryEntry: ERPContextValue['addDiaryEntry'] = async (entryInput) => {
     const entry = await apiRequest<DiaryEntry>('/diary/entries', {
       method: 'POST',
       body: JSON.stringify(entryInput),
     });
     setState((prev) => ({...prev, diaryEntries: [entry, ...prev.diaryEntries]}));
-    showToast('Daily update shared');
-  };
-
-  const toggleSyllabusItem = async (itemId: string) => {
-    const updated = await apiRequest<SyllabusItem>(`/diary/syllabus/${itemId}/toggle`, {
-      method: 'PATCH',
-    });
-    setState((prev) => ({
-      ...prev,
-      syllabusItems: prev.syllabusItems.map((s) => (s.id === itemId ? updated : s)),
-    }));
-  };
-
-  const addSyllabusItem = async (itemInput: Omit<SyllabusItem, 'id' | 'ownerId'>) => {
-    const item = await apiRequest<SyllabusItem>('/diary/syllabus', {
-      method: 'POST',
-      body: JSON.stringify(itemInput),
-    });
-    setState((prev) => ({...prev, syllabusItems: [...prev.syllabusItems, item]}));
-    showToast('New learning topic added');
+    showToast('Study note saved');
   };
 
   const addCircular = async (
@@ -2307,7 +2417,29 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       body: JSON.stringify(circularInput),
     });
     setState((prev) => ({...prev, circulars: [circular, ...prev.circulars]}));
-    showToast('Notice sent to parents and staff');
+    showToast(
+      circular.audience === 'staff_only'
+        ? 'Notice sent to staff & admins'
+        : 'Notice sent successfully',
+    );
+  };
+
+  const addSchoolActivity: ERPContextValue['addSchoolActivity'] = async (activityInput) => {
+    const activity = await apiRequest<SchoolActivity>('/diary/activities', {
+      method: 'POST',
+      body: JSON.stringify(activityInput),
+    });
+    setState((prev) => ({...prev, schoolActivities: [activity, ...prev.schoolActivities]}));
+    showToast('Activity posted');
+  };
+
+  const deleteSchoolActivity = async (activityId: string) => {
+    await apiRequest<{id: string}>(`/diary/activities/${activityId}`, {method: 'DELETE'});
+    setState((prev) => ({
+      ...prev,
+      schoolActivities: prev.schoolActivities.filter((a) => a.id !== activityId),
+    }));
+    showToast('Activity deleted');
   };
 
   const updateStaffAttendance = async (staffId: string, todayStatus: StaffAttendanceStatus) => {
@@ -2452,15 +2584,177 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }));
   };
 
-  const addInventoryItem = async (itemInput: Omit<InventoryItem, 'id' | 'ownerId'>) => {
+  const addInventoryItem: ERPContextValue['addInventoryItem'] = async (itemInput) => {
     const item = await apiRequest<InventoryItem>('/operations/inventory', {
       method: 'POST',
       body: JSON.stringify(itemInput),
     });
     setState((prev) => ({...prev, inventory: [item, ...prev.inventory]}));
+    showToast(`${item.itemName} added to Main Store`);
+  };
+
+  const updateInventoryPrice: ERPContextValue['updateInventoryPrice'] = async (
+    itemId,
+    unitPrice,
+  ) => {
+    const res = await apiRequest<{
+      item: InventoryItem;
+      updatedItems: InventoryItem[];
+      auditLog?: AuditLog;
+    }>(`/operations/inventory/${encodeURIComponent(itemId)}/price`, {
+      method: 'PATCH',
+      body: JSON.stringify({unitPrice}),
+    });
+    const byId = new Map(res.updatedItems.map((i) => [i.id, i]));
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => byId.get(i.id) || i),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(`Updated cost for ${res.item.itemName}`);
+    return res.item;
+  };
+
+  const fetchStoreCatalog: ERPContextValue['fetchStoreCatalog'] = async () => {
+    return apiRequest<StoreCatalogItem[]>('/operations/store-coupons/catalog');
+  };
+
+  const purchaseStoreItems: ERPContextValue['purchaseStoreItems'] = async (input) => {
+    const res = await apiRequest<{
+      purchase: StorePurchaseReceipt;
+      coupons: StoreCoupon[];
+      auditLog?: AuditLog;
+    }>('/operations/store-coupons/purchase', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => {
+      const newIds = new Set(res.coupons.map((c) => c.id));
+      return {
+        ...prev,
+        storeCoupons: [
+          ...res.coupons,
+          ...prev.storeCoupons.filter((c) => !newIds.has(c.id)),
+        ],
+        auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+      };
+    });
     showToast(
-      `${item.itemName} added to ${item.isCommon || item.branchId === 'COMMON' ? 'Main Store' : 'school store'}`,
+      `${res.coupons.length} store coupon${res.coupons.length === 1 ? '' : 's'} generated!`,
     );
+    return {purchase: res.purchase, coupons: res.coupons};
+  };
+
+  const lookupStoreCoupon: ERPContextValue['lookupStoreCoupon'] = async (code) => {
+    return apiRequest<{
+      coupon: StoreCoupon;
+      defaultBranchId: string | null;
+      stockLocations: StoreCouponStockLocation[];
+    }>(`/operations/store-coupons/lookup?code=${encodeURIComponent(code.trim())}`);
+  };
+
+  const redeemStoreCoupon: ERPContextValue['redeemStoreCoupon'] = async (input) => {
+    const res = await apiRequest<{
+      coupon: StoreCoupon;
+      item: InventoryItem;
+      auditLog?: AuditLog;
+    }>('/operations/store-coupons/redeem', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((i) => (i.id === res.item.id ? res.item : i)),
+      storeCoupons: prev.storeCoupons.some((c) => c.id === res.coupon.id)
+        ? prev.storeCoupons.map((c) => (c.id === res.coupon.id ? res.coupon : c))
+        : [res.coupon, ...prev.storeCoupons],
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      `Delivered ${res.coupon.quantity} × ${res.coupon.feeHeadName} to ${res.coupon.studentName}`,
+    );
+    return {coupon: res.coupon, item: res.item};
+  };
+
+  const requestCouponFeeTransfer: ERPContextValue['requestCouponFeeTransfer'] = async (
+    couponId,
+    reason,
+  ) => {
+    const res = await apiRequest<{
+      transferRequest: CouponFeeTransferRequest;
+      auditLog?: AuditLog;
+    }>(`/operations/store-coupons/${encodeURIComponent(couponId)}/transfer-to-fee`, {
+      method: 'POST',
+      body: JSON.stringify({reason: reason || ''}),
+    });
+    setState((prev) => ({
+      ...prev,
+      couponTransferRequests: [res.transferRequest, ...prev.couponTransferRequests],
+      storeCoupons: prev.storeCoupons.map((c) =>
+        c.id === couponId
+          ? {
+              ...c,
+              pendingTransferRequestId: res.transferRequest.id,
+              latestTransferStatus: 'Pending',
+              hasPendingTransfer: true,
+            }
+          : c,
+      ),
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast('Transfer to Academic Fee request submitted');
+    return res.transferRequest;
+  };
+
+  const decideCouponFeeTransfer: ERPContextValue['decideCouponFeeTransfer'] = async (
+    requestId,
+    decision,
+    reviewNote,
+  ) => {
+    const res = await apiRequest<{
+      transferRequest: CouponFeeTransferRequest;
+      coupon: StoreCoupon;
+      transaction: FeeTransaction | null;
+      studentUpdate: {
+        id: string;
+        discountAmount: number;
+        feeHeadDiscounts?: Record<string, FeeHeadDiscount>;
+      } | null;
+      auditLog?: AuditLog;
+    }>(`/operations/store-coupons/transfer-requests/${encodeURIComponent(requestId)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({decision, reviewNote: reviewNote || ''}),
+    });
+    setState((prev) => ({
+      ...prev,
+      couponTransferRequests: prev.couponTransferRequests.map((r) =>
+        r.id === res.transferRequest.id ? res.transferRequest : r,
+      ),
+      storeCoupons: prev.storeCoupons.map((c) =>
+        c.id === res.coupon.id ? res.coupon : c,
+      ),
+      transactions: res.transaction
+        ? [res.transaction, ...prev.transactions]
+        : prev.transactions,
+      students: res.studentUpdate
+        ? prev.students.map((s) =>
+            s.id === res.studentUpdate!.id
+              ? {
+                  ...s,
+                  discountAmount: res.studentUpdate!.discountAmount,
+                  feeHeadDiscounts: res.studentUpdate!.feeHeadDiscounts ?? s.feeHeadDiscounts,
+                }
+              : s,
+          )
+        : prev.students,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    showToast(
+      decision === 'Approved'
+        ? `Approved · ${res.transferRequest.feeHeadName} credited to Academic Fee`
+        : 'Coupon transfer request rejected',
+    );
+    return res.transferRequest;
   };
 
   const addInventoryStock = async (itemId: string, quantity: number, note?: string) => {
@@ -2696,6 +2990,49 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     showToast('Enquiry deleted');
   };
 
+  const shiftStudentsBranch: ERPContextValue['shiftStudentsBranch'] = async (input) => {
+    const res = await apiRequest<{
+      students: Student[];
+      shiftedCount: number;
+      skippedCount: number;
+      targetBranchId: string;
+      targetBranchName: string;
+      shiftedDaycareIds: string[];
+      auditLog?: AuditLog;
+    }>('/students/shift-branch', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    const shiftedMap = new Map(res.students.map((s) => [s.id, s]));
+    const shiftedDaycareSet = new Set(res.shiftedDaycareIds || []);
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => shiftedMap.get(s.id) || s),
+      daycareChildren:
+        shiftedDaycareSet.size > 0
+          ? prev.daycareChildren.map((dc) =>
+              shiftedDaycareSet.has(dc.id)
+                ? {...dc, branchId: res.targetBranchId}
+                : dc,
+            )
+          : prev.daycareChildren,
+      auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    const skippedSuffix =
+      res.skippedCount > 0 ? ` (${res.skippedCount} already in branch skipped)` : '';
+    showToast(
+      `Shifted ${res.shiftedCount} student${res.shiftedCount === 1 ? '' : 's'} to ${res.targetBranchName}${skippedSuffix}`,
+    );
+    return {
+      students: res.students,
+      shiftedCount: res.shiftedCount,
+      skippedCount: res.skippedCount,
+      targetBranchId: res.targetBranchId,
+      targetBranchName: res.targetBranchName,
+      shiftedDaycareIds: res.shiftedDaycareIds || [],
+    };
+  };
+
   const deleteStudent = async (studentId: string) => {
     const res = await apiRequest<{id: string; auditLog?: AuditLog}>(`/students/${studentId}`, {
       method: 'DELETE',
@@ -2714,16 +3051,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       ...prev,
       diaryEntries: prev.diaryEntries.filter((d) => d.id !== entryId),
     }));
-    showToast('Diary entry deleted');
-  };
-
-  const deleteSyllabusItem = async (itemId: string) => {
-    await apiRequest<{id: string}>(`/diary/syllabus/${itemId}`, {method: 'DELETE'});
-    setState((prev) => ({
-      ...prev,
-      syllabusItems: prev.syllabusItems.filter((s) => s.id !== itemId),
-    }));
-    showToast('Syllabus topic deleted');
+    showToast('Study note deleted');
   };
 
   const deleteCircular = async (circularId: string) => {
@@ -3076,7 +3404,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     updateStudentFee,
     fetchStudentFeeDetails,
     updateStudentPhoto,
+    updateParentProfile,
     promoteStudent,
+    shiftStudentsBranch,
     fetchPromotableStudents,
     deleteStudent,
     createDocumentRequirement,
@@ -3097,11 +3427,10 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     rejectReceiptCancel,
     addDiaryEntry,
     deleteDiaryEntry,
-    toggleSyllabusItem,
-    addSyllabusItem,
-    deleteSyllabusItem,
     addCircular,
     deleteCircular,
+    addSchoolActivity,
+    deleteSchoolActivity,
     addTimetableSlots,
     updateTimetableSlot,
     copyTimetableDay,
@@ -3118,6 +3447,14 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     deleteExpense,
     adjustInventoryStock,
     addInventoryItem,
+    updateInventoryPrice,
+    canScanStoreQr,
+    fetchStoreCatalog,
+    purchaseStoreItems,
+    lookupStoreCoupon,
+    redeemStoreCoupon,
+    requestCouponFeeTransfer,
+    decideCouponFeeTransfer,
     addInventoryStock,
     transferInventoryStock,
     verifyInventoryTransfer,

@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   GraduationCap,
   History,
+  IndianRupee,
   Package,
   Plus,
   Search,
@@ -86,6 +87,7 @@ export const InventoryItemDetailView: React.FC<{
   refreshKey: number;
   onBack: () => void;
   onOpenAddStock: (item: InventoryItem) => void;
+  onOpenEditPrice?: (item: InventoryItem) => void;
   onOpenTransfer: (item: InventoryItem) => void;
   onDeleteItem: (item: InventoryItem) => Promise<void>;
 }> = ({
@@ -93,6 +95,7 @@ export const InventoryItemDetailView: React.FC<{
   refreshKey,
   onBack,
   onOpenAddStock,
+  onOpenEditPrice,
   onOpenTransfer,
   onDeleteItem,
 }) => {
@@ -276,10 +279,22 @@ export const InventoryItemDetailView: React.FC<{
       <PageHeader
         eyebrow={`School Store · ${storeName}`}
         title={item.itemName}
-        subtitle={`${item.category} · ${formatINR(item.unitPrice)} each · Low alert at ${item.reorderLevel}`}
+        subtitle={`${item.category} · ${
+          item.unitPrice > 0 ? `${formatINR(item.unitPrice)} each` : 'Cost not set (hidden from parent checkout)'
+        } · Low alert at ${item.reorderLevel}`}
         actions={
           canManage ? (
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenEditPrice && isCommon && (
+                <button
+                  type="button"
+                  onClick={() => onOpenEditPrice(item)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-2xl border border-[#FDE68A] bg-[#FEF9E7] px-3.5 py-2 text-xs font-semibold text-[#92400E] hover:bg-[#FEF0C7] transition-colors"
+                >
+                  <IndianRupee className="w-4 h-4" />
+                  <span>Edit Cost</span>
+                </button>
+              )}
               {isCommon && (
                 <button
                   type="button"
@@ -586,7 +601,17 @@ export const InventoryItemDetailView: React.FC<{
                             {iss.quantity}
                           </td>
                           <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs">
-                            {iss.note || '—'}
+                            {iss.couponCode && (
+                              <div className="mb-1 flex flex-wrap items-center gap-1">
+                                <StatusLabel label={iss.couponCode} tone="sky" />
+                                {iss.receiptNo && (
+                                  <span className="text-[10.5px] text-slate-400">
+                                    Rcpt: {iss.receiptNo}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <span>{iss.note || '—'}</span>
                           </td>
                           <td className="py-3.5 px-5 text-xs text-slate-600 whitespace-nowrap">
                             {iss.issuedBy}
@@ -612,6 +637,16 @@ export const InventoryItemDetailView: React.FC<{
                       </div>
                       <StatusLabel label={`${iss.quantity} pcs`} tone="lavender" />
                     </div>
+                    {iss.couponCode && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusLabel label={iss.couponCode} tone="sky" />
+                        {iss.receiptNo && (
+                          <span className="text-[10.5px] text-slate-500">
+                            Rcpt: {iss.receiptNo}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {iss.note && <p className="text-xs text-slate-600">{iss.note}</p>}
                     <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-[#F4F0F9]">
                       <span>{formatShortDate(iss.issuedDate)}</span>

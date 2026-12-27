@@ -18,12 +18,19 @@ import {
   STUDENT_RETURNING_COLS,
   syncStudentsForStructure,
 } from './feeStructureSync.js';
+import {
+  ensureStoreCouponSchema,
+  evaluateAndIssueStoreCouponsForStudent,
+  revokeUnredeemedCouponsOnReceiptCancel,
+} from './storeCoupons.service.js';
 
 export const createFeeHeadSchema = z.object({
   name: z.string().min(2).max(80),
   frequency: z.enum(['One-Time', 'Annual', 'Term', 'Monthly']).default('Annual'),
   isOptional: z.boolean().default(false),
   isActive: z.boolean().default(true),
+  isStoreCoupon: z.boolean().optional().default(false),
+  qtyPerStudent: z.number().int().min(1, 'Qty per student must be at least 1').max(50).optional().default(1),
   description: z.string().max(240).default(''),
 });
 
@@ -32,6 +39,8 @@ export const updateFeeHeadSchema = z.object({
   frequency: z.enum(['One-Time', 'Annual', 'Term', 'Monthly']),
   isOptional: z.boolean(),
   isActive: z.boolean(),
+  isStoreCoupon: z.boolean().optional().default(false),
+  qtyPerStudent: z.number().int().min(1, 'Qty per student must be at least 1').max(50).optional().default(1),
   description: z.string().max(240).default(''),
 });
 
@@ -55,6 +64,7 @@ export const collectPaymentSchema = z.object({
   paymentMode: z.enum(['Cash', 'Cheque']),
   feeHead: z.string().min(2).max(300),
   feeHeads: z.array(z.string().min(1).max(80)).optional(),
+  headAllocations: z.record(z.string(), z.number().min(0)).optional(),
   remarks: z.string().max(240).default('Fee payment recorded'),
   screenshotUrl: z.string().max(500).nullable().optional(),
 });
@@ -64,11 +74,12 @@ export const parentOnlinePaymentSchema = z.object({
   amount: z.number().min(1, 'Payment amount must be greater than zero'),
   feeHead: z.string().min(2).max(300),
   feeHeads: z.array(z.string().min(1).max(80)).optional(),
+  headAllocations: z.record(z.string(), z.number().min(0)).optional(),
   gatewayChannel: z.enum(['UPI', 'Card', 'Net Banking']).default('UPI'),
   gatewayReference: z.string().max(120).optional(),
 });
 
-const TX_RETURNING_COLS = `id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", COALESCE(academic_year, '') AS "academicYear", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl", COALESCE(forwarded_to_parent, TRUE) AS "forwardedToParent", forwarded_at::text AS "forwardedAt"`;
+const TX_RETURNING_COLS = `id, owner_id AS "ownerId", receipt_no AS "receiptNo", student_id AS "studentId", branch_id AS "branchId", COALESCE(academic_year, '') AS "academicYear", amount, discount, payment_mode AS "paymentMode", fee_head AS "feeHead", date, status, remarks, screenshot_url AS "screenshotUrl", COALESCE(forwarded_to_parent, TRUE) AS "forwardedToParent", forwarded_at::text AS "forwardedAt", COALESCE(head_allocations, '{}'::jsonb) AS "headAllocations", COALESCE(tx_type, 'payment') AS "txType"`;
 
 let txColumnsEnsured = false;
 async function ensureTransactionColumns(): Promise<void> {
@@ -78,6 +89,8 @@ async function ensureTransactionColumns(): Promise<void> {
     ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS screenshot_url TEXT;
     ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS forwarded_at TIMESTAMPTZ;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS head_allocations JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS tx_type VARCHAR(32) NOT NULL DEFAULT 'payment';
     ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
   `);
   txColumnsEnsured = true;
@@ -160,12 +173,14 @@ async function insertFeePaymentRecord(params: {
   paymentMode: string;
   feeHead: string;
   feeHeads?: string[];
+  headAllocations?: Record<string, number>;
   remarks: string;
   screenshotUrl?: string | null;
   auditAction: string;
   actor: ActorContext;
 }) {
   await ensureTransactionColumns();
+  await ensureStoreCouponSchema();
   return withTransaction(async (client) => {
     const stuRes = await client.query<{
       id: string;
@@ -218,9 +233,34 @@ async function insertFeePaymentRecord(params: {
     const cleanAmount = Math.max(0, Math.round(params.amount));
     const cleanDiscount = Math.max(0, Math.round(params.discount));
 
+    const sanitizedAlloc: Record<string, number> = {};
+    if (params.headAllocations && typeof params.headAllocations === 'object') {
+      for (const [k, v] of Object.entries(params.headAllocations)) {
+        const amt = Math.max(0, Math.round(Number(v) || 0));
+        if (amt > 0) sanitizedAlloc[k] = amt;
+      }
+    }
+    if (Object.keys(sanitizedAlloc).length === 0 && cleanAmount > 0) {
+      const singleNames = (params.feeHeads && params.feeHeads.length > 0
+        ? params.feeHeads
+        : params.feeHead.split('+')
+      )
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (singleNames.length === 1) {
+        const hMatch = await client.query<{id: string}>(
+          'SELECT id FROM fee_heads WHERE LOWER(name) = LOWER($1) LIMIT 1',
+          [singleNames[0]],
+        );
+        if (hMatch.rows[0]) {
+          sanitizedAlloc[hMatch.rows[0].id] = cleanAmount;
+        }
+      }
+    }
+
     const txRes = await client.query(
-      `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, academic_year, amount, discount, payment_mode, fee_head, date, status, remarks, screenshot_url, forwarded_to_parent, forwarded_at)
-       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,'Completed',$11,$12,TRUE,NOW())
+      `INSERT INTO fee_transactions (id, owner_id, receipt_no, student_id, branch_id, academic_year, amount, discount, payment_mode, fee_head, date, status, remarks, screenshot_url, forwarded_to_parent, forwarded_at, head_allocations, tx_type)
+       VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,'Completed',$11,$12,TRUE,NOW(),$13::jsonb,'payment')
        RETURNING ${TX_RETURNING_COLS}`,
       [
         id,
@@ -235,6 +275,7 @@ async function insertFeePaymentRecord(params: {
         todayIso,
         clampStr(params.remarks || 'Fee payment recorded', 240),
         resolvedScreenshotUrl,
+        JSON.stringify(sanitizedAlloc),
       ],
     );
 
@@ -246,7 +287,19 @@ async function insertFeePaymentRecord(params: {
       [nextPaid, nextDiscount, student.id],
     );
 
+    const issuedCoupons = await evaluateAndIssueStoreCouponsForStudent(
+      client,
+      student.id,
+      studentAcademicYear,
+      id,
+      receiptNo,
+    );
+
     const parentContact = student.parent_email || student.parent_phone || student.parent_name;
+    const couponSummary =
+      issuedCoupons.length > 0
+        ? ` Issued ${issuedCoupons.length} store coupon(s).`
+        : '';
     const auditLog = await auditRepository.append(
       {
         action: params.auditAction,
@@ -254,7 +307,7 @@ async function insertFeePaymentRecord(params: {
         actorName: params.actor.name,
         actorRole: params.actor.roleLabel,
         branchId: student.branch_id,
-        details: `Collected ₹${cleanAmount.toLocaleString('en-IN')} (${params.paymentMode}) for ${student.name} (${resolvedFeeHead}). Receipt ${receiptNo} auto-generated and forwarded to parent ${student.parent_name} (${parentContact}).`,
+        details: `Collected ₹${cleanAmount.toLocaleString('en-IN')} (${params.paymentMode}) for ${student.name} (${resolvedFeeHead}). Receipt ${receiptNo} auto-generated and forwarded to parent ${student.parent_name} (${parentContact}).${couponSummary}`,
       },
       client,
     );
@@ -262,6 +315,7 @@ async function insertFeePaymentRecord(params: {
     return {
       transaction: txRes.rows[0],
       studentUpdate: {id: student.id, paidAmount: nextPaid, discountAmount: nextDiscount},
+      issuedCoupons,
       auditLog,
     };
   });
@@ -269,8 +323,9 @@ async function insertFeePaymentRecord(params: {
 
 export const feesService = {
   async listHeads() {
+    await ensureStoreCouponSchema();
     const res = await pool.query(
-      `SELECT id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description
+      `SELECT id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", COALESCE(is_store_coupon, FALSE) AS "isStoreCoupon", GREATEST(COALESCE(qty_per_student, 1), 1)::int AS "qtyPerStudent", sort_order AS "sortOrder", description
        FROM fee_heads
        ORDER BY sort_order ASC, created_at ASC, name ASC`,
     );
@@ -278,7 +333,10 @@ export const feesService = {
   },
 
   async createHead(input: z.infer<typeof createFeeHeadSchema>, actor: ActorContext) {
+    await ensureStoreCouponSchema();
     const cleanName = clampStr(input.name, 80);
+    const isStoreCoupon = Boolean(input.isStoreCoupon);
+    const qtyPerStudent = isStoreCoupon ? Math.max(1, Math.round(input.qtyPerStudent || 1)) : 1;
     return withTransaction(async (client) => {
       const dup = await client.query<{id: string}>(
         'SELECT id FROM fee_heads WHERE LOWER(name) = LOWER($1)',
@@ -292,15 +350,17 @@ export const feesService = {
       );
       const id = sanitizeId(`fh-${Date.now()}`);
       const res = await client.query(
-        `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, sort_order, description)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7)
-         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description`,
+        `INSERT INTO fee_heads (id, owner_id, name, frequency, is_optional, is_active, is_store_coupon, qty_per_student, sort_order, description)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
+         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", COALESCE(is_store_coupon, FALSE) AS "isStoreCoupon", GREATEST(COALESCE(qty_per_student, 1), 1)::int AS "qtyPerStudent", sort_order AS "sortOrder", description`,
         [
           id,
           cleanName,
           input.frequency,
           input.isOptional,
           input.isActive,
+          isStoreCoupon,
+          qtyPerStudent,
           orderRes.rows[0]?.next_order ?? 10,
           clampStr(input.description, 240),
         ],
@@ -313,7 +373,7 @@ export const feesService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: 'ALL',
-          details: `Added fee head "${feeHead.name}" (${feeHead.frequency}${feeHead.isOptional ? ', Optional' : ''}).`,
+          details: `Added fee head "${feeHead.name}" (${feeHead.frequency}${feeHead.isOptional ? ', Optional' : ''}${isStoreCoupon ? `, Store Coupon · Qty ${qtyPerStudent}/student` : ''}).`,
         },
         client,
       );
@@ -322,7 +382,10 @@ export const feesService = {
   },
 
   async updateHead(id: string, input: z.infer<typeof updateFeeHeadSchema>, actor: ActorContext) {
+    await ensureStoreCouponSchema();
     const cleanName = clampStr(input.name, 80);
+    const isStoreCoupon = Boolean(input.isStoreCoupon);
+    const qtyPerStudent = isStoreCoupon ? Math.max(1, Math.round(input.qtyPerStudent || 1)) : 1;
     return withTransaction(async (client) => {
       const dup = await client.query<{id: string}>(
         'SELECT id FROM fee_heads WHERE LOWER(name) = LOWER($1) AND id <> $2',
@@ -333,20 +396,26 @@ export const feesService = {
       }
       const res = await client.query(
         `UPDATE fee_heads
-         SET name = $1, frequency = $2, is_optional = $3, is_active = $4, description = $5
-         WHERE id = $6
-         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", sort_order AS "sortOrder", description`,
+         SET name = $1, frequency = $2, is_optional = $3, is_active = $4, is_store_coupon = $5, qty_per_student = $6, description = $7
+         WHERE id = $8
+         RETURNING id, owner_id AS "ownerId", name, frequency, is_optional AS "isOptional", is_active AS "isActive", COALESCE(is_store_coupon, FALSE) AS "isStoreCoupon", GREATEST(COALESCE(qty_per_student, 1), 1)::int AS "qtyPerStudent", sort_order AS "sortOrder", description`,
         [
           cleanName,
           input.frequency,
           input.isOptional,
           input.isActive,
+          isStoreCoupon,
+          qtyPerStudent,
           clampStr(input.description, 240),
           id,
         ],
       );
       if (!res.rows[0]) throw new HttpError(404, 'Fee head not found');
       const feeHead = res.rows[0];
+      await client.query(
+        `UPDATE inventory_items SET item_name = $1 WHERE fee_head_id = $2`,
+        [feeHead.name, feeHead.id],
+      );
       const updatedStudents = await syncAllStructuresTaggedStudents(client);
       const auditLog = await auditRepository.append(
         {
@@ -355,7 +424,7 @@ export const feesService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: 'ALL',
-          details: `Updated fee head "${feeHead.name}" (${feeHead.isActive ? 'Active' : 'Inactive'})${
+          details: `Updated fee head "${feeHead.name}" (${feeHead.isActive ? 'Active' : 'Inactive'}${isStoreCoupon ? `, Store Coupon · Qty ${qtyPerStudent}/student` : ''})${
             updatedStudents.length > 0
               ? ` · synced ${updatedStudents.length} tagged student(s)`
               : ''
@@ -559,6 +628,7 @@ export const feesService = {
       paymentMode: input.paymentMode,
       feeHead: input.feeHead,
       feeHeads: input.feeHeads,
+      headAllocations: input.headAllocations,
       remarks: input.remarks || 'Fee payment recorded',
       screenshotUrl: input.screenshotUrl,
       auditAction: 'Fee Receipt Generated & Forwarded',
@@ -576,6 +646,7 @@ export const feesService = {
       paymentMode: input.gatewayChannel,
       feeHead: input.feeHead,
       feeHeads: input.feeHeads,
+      headAllocations: input.headAllocations,
       remarks: `Online payment via Dummy Gateway (${input.gatewayChannel}) · Ref ${gatewayRef}`,
       screenshotUrl: null,
       auditAction: 'Parent Online Fee Payment (Dummy Gateway)',
@@ -590,12 +661,13 @@ export const feesService = {
         receipt_no: string;
         student_id: string;
         branch_id: string;
+        academic_year: string;
         amount: number;
         discount: number;
         status: string;
         remarks: string;
       }>(
-        `SELECT id, receipt_no, student_id, branch_id, amount, discount, status, COALESCE(remarks, '') AS remarks
+        `SELECT id, receipt_no, student_id, branch_id, COALESCE(NULLIF(TRIM(academic_year), ''), '2026-27') AS academic_year, amount, discount, status, COALESCE(remarks, '') AS remarks
          FROM fee_transactions WHERE id = $1`,
         [txId],
       );
@@ -635,6 +707,12 @@ export const feesService = {
           ]);
           studentUpdate = {id: tx.student_id, paidAmount: nextPaid, discountAmount: nextDiscount};
         }
+        await revokeUnredeemedCouponsOnReceiptCancel(
+          client,
+          tx.student_id,
+          tx.academic_year || '2026-27',
+          actor,
+        );
         const auditLog = await auditRepository.append(
           {
             action: 'Receipt Cancelled',

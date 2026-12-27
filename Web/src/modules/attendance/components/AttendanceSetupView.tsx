@@ -51,6 +51,7 @@ import {
   KpiCard,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -893,7 +894,9 @@ export const AttendanceSetupView: React.FC<{
               </div>
               <div className="text-right text-[11px] text-slate-600 max-w-[210px]">
                 <p>{activeBranch.address}</p>
-                <p className="mt-0.5 font-medium">{activeBranch.phone}</p>
+                <p className="mt-0.5 font-medium">
+                  <PhoneLink phone={activeBranch.phone} />
+                </p>
               </div>
             </div>
 

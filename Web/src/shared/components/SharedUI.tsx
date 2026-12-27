@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Phone,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -43,6 +44,60 @@ export const StatusLabel: React.FC<{ label: string; tone?: BadgeTone }> = ({
     {label}
   </span>
 );
+
+export function toTelHref(phone?: string | null): string | null {
+  const cleaned = (phone || '').trim().replace(/[^\d+]/g, '');
+  const digitsOnly = cleaned.replace(/\D/g, '');
+  if (digitsOnly.length < 3) return null;
+  return `tel:${cleaned}`;
+}
+
+export const PhoneLink: React.FC<{
+  phone?: string | null;
+  fallback?: string;
+  className?: string;
+  children?: React.ReactNode;
+}> = ({ phone, fallback = '—', className = '', children }) => {
+  const text = (phone || '').trim();
+  const href = toTelHref(text);
+  if (!href) {
+    return <span className={className}>{children ?? fallback}</span>;
+  }
+  return (
+    <a
+      href={href}
+      onClick={(e) => e.stopPropagation()}
+      title={`Call ${text}`}
+      className={`hover:underline underline-offset-2 decoration-current/50 transition-colors cursor-pointer ${className}`}
+    >
+      {children ?? text}
+    </a>
+  );
+};
+
+export const CallIconButton: React.FC<{
+  phone?: string | null;
+  label?: string;
+  size?: 'sm' | 'md';
+  className?: string;
+}> = ({ phone, label, size = 'md', className = '' }) => {
+  const href = toTelHref(phone);
+  if (!href) return null;
+  const sizeCls =
+    size === 'sm' ? 'h-7 w-7 rounded-lg' : 'min-h-[36px] w-9 rounded-2xl';
+  const iconCls = size === 'sm' ? 'w-3 h-3' : 'w-3.5 h-3.5';
+  return (
+    <a
+      href={href}
+      onClick={(e) => e.stopPropagation()}
+      title={label ? `Call ${label} (${phone})` : `Call ${phone}`}
+      aria-label={label ? `Call ${label}` : `Call ${phone}`}
+      className={`${sizeCls} inline-flex items-center justify-center border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5] active:scale-95 transition-all shrink-0 no-print ${className}`}
+    >
+      <Phone className={iconCls} />
+    </a>
+  );
+};
 
 export function getToneForStatus(status: string): BadgeTone {
   switch (status) {
@@ -134,10 +189,16 @@ export const PageHeader: React.FC<{
         )}
       </div>
       {subtitle && (
-        <p className="mt-0.5 text-xs text-slate-600 leading-snug truncate max-w-3xl">{subtitle}</p>
+        <p className="mt-0.5 text-xs text-slate-600 leading-snug line-clamp-2 sm:truncate max-w-3xl">
+          {subtitle}
+        </p>
       )}
     </div>
-    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    {actions && (
+      <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 shrink-0">
+        {actions}
+      </div>
+    )}
   </div>
 );
 
@@ -177,7 +238,7 @@ export function TabMenuBar<T extends string>({
   return (
     <nav
       aria-label="Section menu"
-      className={`w-full rounded-2xl bg-white border border-[#EAE6F0] p-2 flex items-center gap-1.5 overflow-x-auto ${className}`}
+      className={`w-full rounded-2xl bg-white border border-[#EAE6F0] p-1.5 sm:p-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x snap-mandatory ${className}`}
     >
       {tabs.map((item) => {
         const active = item.key === activeKey;
@@ -188,7 +249,7 @@ export function TabMenuBar<T extends string>({
             key={item.key}
             type="button"
             onClick={() => onChange(item.key)}
-            className={`group relative px-4 py-2 rounded-xl text-[13px] inline-flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer shrink-0 ${active
+            className={`group relative min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-[13px] inline-flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer shrink-0 snap-start active:scale-[0.98] ${active
               ? 'font-semibold text-white'
               : 'font-medium text-slate-700 hover:text-slate-900 hover:bg-[#F5F3F9]'
               }`}
@@ -231,6 +292,20 @@ export const Modal: React.FC<{
   maxWidth?: string;
   children: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, headerRight, maxWidth = 'max-w-xl', children }) => {
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose]);
+
   if (typeof document === 'undefined') return null;
   return createPortal(
     <AnimatePresence>
@@ -241,34 +316,44 @@ export const Modal: React.FC<{
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-slate-900/35 backdrop-blur-sm"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
           />
           <motion.div
-            initial={{ opacity: 0, y: 20, scale: 0.98 }}
+            role="dialog"
+            aria-modal="true"
+            initial={{ opacity: 0, y: 28, scale: 0.99 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.98 }}
+            exit={{ opacity: 0, y: 24, scale: 0.98 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className={`relative z-10 w-full ${maxWidth} max-h-[92vh] flex flex-col bg-white rounded-t-3xl sm:rounded-3xl border border-[#EAE6F0] shadow-2xl overflow-hidden`}
+            className={`relative z-10 w-full ${maxWidth} max-h-[90dvh] flex flex-col bg-white rounded-t-[28px] sm:rounded-3xl border border-[#EAE6F0] shadow-2xl overflow-hidden`}
           >
             <div className="h-[4px] w-full pastel-ribbon shrink-0" />
-            <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[#EFEBF5] bg-gradient-to-r from-[#FFF7F8] via-[#FAF8FF] to-[#F4FBF7] shrink-0">
+            <div
+              aria-hidden="true"
+              className="sm:hidden w-10 h-1 rounded-full bg-slate-200 mx-auto mt-2 -mb-1 shrink-0"
+            />
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#EFEBF5] bg-gradient-to-r from-[#FFF7F8] via-[#FAF8FF] to-[#F4FBF7] shrink-0">
               <div className="min-w-0 flex-1">
-                <h2 className="text-base font-bold text-slate-900">{title}</h2>
-                {subtitle && <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>}
+                <h2 className="text-[15px] sm:text-base font-bold text-slate-900 leading-snug">
+                  {title}
+                </h2>
+                {subtitle && <p className="mt-0.5 text-xs text-slate-500 leading-snug">{subtitle}</p>}
               </div>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 {headerRight}
                 <button
                   type="button"
                   onClick={onClose}
                   aria-label="Close modal"
-                  className="h-9 w-9 -mr-1.5 -mt-0.5 flex items-center justify-center rounded-2xl text-slate-500 hover:bg-white/80 hover:text-slate-900 transition-colors"
+                  className="h-10 w-10 sm:h-9 sm:w-9 -mr-1.5 -mt-0.5 flex items-center justify-center rounded-2xl text-slate-500 hover:bg-white/80 hover:text-slate-900 active:scale-95 transition-all"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
-            <div className="overflow-y-auto px-5 sm:px-6 py-5 bg-white">{children}</div>
+            <div className="overflow-y-auto overscroll-contain px-4 sm:px-6 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 bg-white">
+              {children}
+            </div>
           </motion.div>
         </div>
       )}
@@ -528,7 +613,7 @@ export const PastelSelect: React.FC<{
                     minWidth: coords.minWidth,
                     maxWidth: 'calc(100vw - 16px)',
                   }}
-                  className="z-[80] max-h-64 overflow-y-auto rounded-2xl bg-white border border-[#EAE6F0] shadow-xl p-1.5 space-y-0.5"
+                  className="z-[80] max-h-64 overflow-y-auto overscroll-contain rounded-2xl bg-white border border-[#EAE6F0] shadow-xl p-1.5 space-y-0.5"
                 >
                   {options.map((opt) => {
                     const isActive = opt.value === value;
@@ -542,7 +627,7 @@ export const PastelSelect: React.FC<{
                           onChange(opt.value);
                           setOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left text-xs transition-colors ${isActive
+                        className={`w-full min-h-[40px] sm:min-h-0 flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left text-xs transition-colors ${isActive
                           ? SELECT_ACTIVE_OPTION_TONES[tone]
                           : 'text-slate-700 font-medium hover:bg-[#FAF8FF] hover:text-slate-900'
                           }`}
@@ -562,7 +647,7 @@ export const PastelSelect: React.FC<{
   };
 
 export const primaryButtonClassName =
-  'min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E11D48] to-[#F43F5E] px-4 py-2 text-[13px] font-semibold text-white shadow-sm shadow-rose-200/70 hover:from-[#BE123C] hover:to-[#E11D48] active:scale-[0.99] transition-all whitespace-nowrap';
+  'min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E11D48] to-[#F43F5E] px-4 py-2 text-[13px] font-semibold text-white shadow-sm shadow-rose-200/70 hover:from-[#BE123C] hover:to-[#E11D48] active:scale-[0.98] transition-all whitespace-nowrap';
 
 const HOURS_12 = ['12', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'];
 const BASE_MINUTES = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
@@ -1036,7 +1121,7 @@ export const MonthPicker: React.FC<{
 };
 
 export const secondaryButtonClassName =
-  'min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl border border-[#E5E0EE] bg-white px-4 py-2 text-[13px] font-semibold text-slate-700 hover:bg-[#FAF8FF] hover:border-[#DDD6FE] transition-all whitespace-nowrap';
+  'min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl border border-[#E5E0EE] bg-white px-4 py-2 text-[13px] font-semibold text-slate-700 hover:bg-[#FAF8FF] hover:border-[#DDD6FE] active:scale-[0.98] transition-all whitespace-nowrap';
 
 export type KpiTone = 'rose' | 'emerald' | 'amber' | 'lavender' | 'sky' | 'peach';
 
@@ -1166,9 +1251,9 @@ export const KpiCard: React.FC<{
             : 'w-4 h-4 sm:w-[18px] sm:h-[18px]';
     const valueCls =
       resolvedSize === 'xxs'
-        ? 'text-sm sm:text-[15px]'
+        ? 'text-[13px] sm:text-[15px]'
         : resolvedSize === 'xs'
-          ? 'text-base sm:text-lg'
+          ? 'text-[15px] sm:text-lg'
           : resolvedSize === 'compact'
             ? 'text-lg sm:text-2xl'
             : 'text-lg sm:text-[26px]';
@@ -1221,7 +1306,7 @@ export const KpiCard: React.FC<{
     const surfaceCls = highlighted
       ? `bg-white ${KPI_CARD_HIGHLIGHT_STYLES[tone]}`
       : theme.surface;
-    const baseCls = `relative rounded-2xl border overflow-hidden transition-all duration-200 ${surfaceCls} ${interactiveCls} ${className}`;
+    const baseCls = `relative min-w-0 rounded-2xl border overflow-hidden transition-all duration-200 ${surfaceCls} ${interactiveCls} ${className}`;
 
     if (onClick) {
       return (

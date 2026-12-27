@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Camera,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -9,10 +10,12 @@ import {
   PackageCheck,
   ReceiptIndianRupee,
   ShieldCheck,
+  Ticket,
   UserCheck,
   XCircle,
 } from 'lucide-react';
 import {
+  CouponFeeTransferRequest,
   FeeTransaction,
   InventoryTransfer,
   isSuperOrAdminRole,
@@ -30,6 +33,7 @@ import {
   KpiCard,
   Modal,
   PageHeader,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -39,7 +43,8 @@ type SelectedRequest =
   | { kind: 'cancellation'; item: FeeTransaction }
   | { kind: 'leave'; item: StaffMember }
   | { kind: 'regularization'; item: StaffAttendanceRegularizationRequest }
-  | { kind: 'transfer'; item: InventoryTransfer };
+  | { kind: 'transfer'; item: InventoryTransfer }
+  | { kind: 'coupon_transfer'; item: CouponFeeTransferRequest };
 
 export const NotificationsView: React.FC<{
   onNavigate: (section: NavSection) => void;
@@ -53,8 +58,10 @@ export const NotificationsView: React.FC<{
     students,
     staff,
     circulars,
+    schoolActivities,
     staffRegularizations,
     inventoryTransfers,
+    couponTransferRequests,
     getBranchName,
     requestOrApproveReceiptCancel,
     rejectReceiptCancel,
@@ -62,6 +69,7 @@ export const NotificationsView: React.FC<{
     decideStaffRegularization,
     verifyInventoryTransfer,
     rejectInventoryTransfer,
+    decideCouponFeeTransfer,
   } = useERP();
 
   const [selectedReq, setSelectedReq] = useState<SelectedRequest | null>(null);
@@ -124,6 +132,20 @@ export const NotificationsView: React.FC<{
     [canSeeRequests, inventoryTransfers, role, branchHeadBranchId, effectiveBranch],
   );
 
+  const pendingCouponTransfers = useMemo(
+    () =>
+      canSeeRequests
+        ? couponTransferRequests.filter(
+            (req) =>
+              req.status === 'Pending' &&
+              (role === 'branch_head'
+                ? req.branchId === branchHeadBranchId
+                : effectiveBranch === 'ALL' || req.branchId === effectiveBranch),
+          )
+        : [],
+    [canSeeRequests, couponTransferRequests, role, branchHeadBranchId, effectiveBranch],
+  );
+
   const parentForwardedReceipts = useMemo(() => {
     if (role !== 'parent') return [];
     const child = students.find((s) => s.id === parentStudentId) || students[0];
@@ -134,14 +156,34 @@ export const NotificationsView: React.FC<{
   const scopedCirculars = useMemo(
     () =>
       circulars
-        .filter(
-          (c) =>
+        .filter((c) => {
+          if (role === 'parent' && (c.audience === 'staff_only' || c.publishedByRole === 'owner')) {
+            return false;
+          }
+          return (
             c.targetBranchId === 'ALL' ||
             effectiveBranch === 'ALL' ||
-            c.targetBranchId === effectiveBranch,
-        )
-        .slice(0, 6),
-    [circulars, effectiveBranch],
+            c.targetBranchId === effectiveBranch ||
+            c.audience === 'staff_only'
+          );
+        })
+        .slice(0, 8),
+    [circulars, effectiveBranch, role],
+  );
+
+  const scopedActivities = useMemo(
+    () =>
+      role === 'owner'
+        ? []
+        : schoolActivities
+            .filter(
+              (a) =>
+                a.branchId === 'ALL' ||
+                effectiveBranch === 'ALL' ||
+                a.branchId === effectiveBranch,
+            )
+            .slice(0, 4),
+    [schoolActivities, effectiveBranch, role],
   );
 
   const approvalsCount = pendingCancellations.length;
@@ -170,7 +212,11 @@ export const NotificationsView: React.FC<{
           ? role === 'branch_head'
             ? selectedReq.item.toBranchId === branchHeadBranchId
             : isAdminTier
-          : role === 'super_admin';
+          : selectedReq?.kind === 'coupon_transfer'
+            ? role === 'branch_head'
+              ? selectedReq.item.branchId === branchHeadBranchId
+              : isAdminTier
+            : role === 'super_admin';
 
   const handleApprove = async () => {
     if (!selectedReq || submitting) return;
@@ -182,6 +228,8 @@ export const NotificationsView: React.FC<{
         await decideStaffRegularization(selectedReq.item.id, 'Approved');
       } else if (selectedReq.kind === 'transfer') {
         await verifyInventoryTransfer(selectedReq.item.id, verifyNote.trim());
+      } else if (selectedReq.kind === 'coupon_transfer') {
+        await decideCouponFeeTransfer(selectedReq.item.id, 'Approved', verifyNote.trim());
       } else {
         await updateStaffLeave(selectedReq.item.id, 'Approved');
       }
@@ -206,6 +254,8 @@ export const NotificationsView: React.FC<{
         await decideStaffRegularization(selectedReq.item.id, 'Rejected', reason);
       } else if (selectedReq.kind === 'transfer') {
         await rejectInventoryTransfer(selectedReq.item.id, reason);
+      } else if (selectedReq.kind === 'coupon_transfer') {
+        await decideCouponFeeTransfer(selectedReq.item.id, 'Rejected', reason);
       } else {
         await updateStaffLeave(selectedReq.item.id, 'Rejected', reason);
       }
@@ -227,7 +277,9 @@ export const NotificationsView: React.FC<{
           ? 'Attendance Regularisation Request'
           : selectedReq?.kind === 'transfer'
             ? 'Verify & Collect Stock Transfer'
-            : 'Request Details';
+            : selectedReq?.kind === 'coupon_transfer'
+              ? 'Coupon → Academic Fee Request'
+              : 'Request Details';
 
   return (
     <div className="space-y-5">
@@ -252,9 +304,9 @@ export const NotificationsView: React.FC<{
           <KpiCard
             tone="emerald"
             icon={PackageCheck}
-            label="Stock Transfers"
-            value={pendingTransfers.length}
-            subtitle="Awaiting verification"
+            label="Store & Coupons"
+            value={pendingTransfers.length + pendingCouponTransfers.length}
+            subtitle="Stock & coupon→fee requests"
             compact
           />
           <KpiCard
@@ -281,6 +333,58 @@ export const NotificationsView: React.FC<{
             subtitle="Recent announcements"
             compact
           />
+        </div>
+      )}
+
+      {/* Coupon to Academic Fee Transfer Requests */}
+      {canSeeRequests && pendingCouponTransfers.length > 0 && (
+        <div className="luxury-card rounded-3xl overflow-hidden">
+          <div className="h-[3px] w-full bg-gradient-to-r from-[#C4B5FD] to-[#7C3AED]" />
+          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#F5F3FF]/60 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                <Ticket className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Coupon → Academic Fee Requests
+                </h2>
+                <p className="text-xs text-slate-500 truncate">
+                  Approve to convert an unredeemed store coupon into Academic Fee credit
+                </p>
+              </div>
+            </div>
+            <StatusLabel label={`${pendingCouponTransfers.length} pending`} tone="amber" />
+          </div>
+
+          <div className="divide-y divide-[#F2EEF7]">
+            {pendingCouponTransfers.map((req) => (
+              <button
+                key={req.id}
+                type="button"
+                onClick={() => openRequestModal({ kind: 'coupon_transfer', item: req })}
+                className="w-full px-5 py-3.5 text-left hover:bg-[#FAF8FF] transition-colors flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <StatusLabel label="Coupon Transfer" tone="lavender" />
+                    <p className="text-sm font-bold text-slate-900 truncate">
+                      {req.studentName} · {req.feeHeadName}
+                    </p>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {req.couponCode} · {req.branchName} · {formatShortDate(req.createdAt.slice(0, 10))}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-bold tabular-nums text-slate-900">
+                    {formatINR(req.amount)}
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -635,6 +739,62 @@ export const NotificationsView: React.FC<{
         </div>
       )}
 
+      {/* Recent Activities with Photos (Parents, Staff & Admins) */}
+      {role !== 'owner' && scopedActivities.length > 0 && (
+        <div className="luxury-card rounded-3xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFF5F7]/70 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="w-8 h-8 rounded-xl bg-[#FFE4E8] text-[#BE123C] flex items-center justify-center shrink-0">
+                <Camera className="w-4 h-4" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Recent School Activities</h2>
+                <p className="text-xs text-slate-500">Latest classroom highlights &amp; photos</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('activities-notices')}
+              className="text-xs font-bold text-[#BE123C] hover:underline shrink-0"
+            >
+              Open Activities →
+            </button>
+          </div>
+          <div className="divide-y divide-[#F2EEF7]">
+            {scopedActivities.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                onClick={() => onNavigate('activities-notices')}
+                className="w-full text-left px-5 py-3.5 hover:bg-[#FAF8FF] flex items-start gap-3 transition-colors"
+              >
+                {act.photos?.[0] ? (
+                  <img
+                    src={act.photos[0]}
+                    alt={act.title}
+                    className="w-14 h-14 rounded-xl object-cover border border-[#EAE6F0] shrink-0"
+                  />
+                ) : (
+                  <span className="w-14 h-14 rounded-xl bg-[#FFE4E8] text-[#BE123C] flex items-center justify-center shrink-0">
+                    <Camera className="w-5 h-5" />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-slate-900 truncate">{act.title}</p>
+                  <p className="text-xs text-slate-600 line-clamp-2 mt-0.5">{act.description}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {formatShortDate(act.activityDate)} · {act.createdBy}
+                    {act.photos && act.photos.length > 0
+                      ? ` · ${act.photos.length} photo${act.photos.length === 1 ? '' : 's'}`
+                      : ''}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Recent School Circulars / Notices */}
       <div className="luxury-card rounded-3xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#F5F3FF]/60 flex items-center justify-between gap-2">
@@ -649,10 +809,10 @@ export const NotificationsView: React.FC<{
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('diary')}
-            className="text-xs font-bold text-[#6D28D9] hover:underline"
+            onClick={() => onNavigate('activities-notices')}
+            className="text-xs font-bold text-[#6D28D9] hover:underline shrink-0"
           >
-            Open Diary &amp; Notices →
+            Open Activities &amp; Notices →
           </button>
         </div>
 
@@ -663,13 +823,24 @@ export const NotificationsView: React.FC<{
             {scopedCirculars.map((cir) => (
               <div key={cir.id} className="px-5 py-3.5 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-900 truncate">{cir.title}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-sm font-bold text-slate-900 truncate">{cir.title}</p>
+                    {cir.publishedByRole === 'owner' && (
+                      <StatusLabel label="From Owner" tone="rose" />
+                    )}
+                    {(cir.audience === 'staff_only' || cir.publishedByRole === 'owner') && (
+                      <StatusLabel label="Staff & Admin" tone="lavender" />
+                    )}
+                  </div>
                   <p className="text-xs text-slate-600 line-clamp-2 mt-0.5">{cir.body}</p>
                   <p className="text-[11px] text-slate-400 mt-1">
                     {cir.targetBranchId === 'ALL'
                       ? 'All Branches'
                       : getBranchName(cir.targetBranchId)}{' '}
                     · {formatShortDate(cir.publishedDate)}
+                    {cir.photos && cir.photos.length > 0
+                      ? ` · ${cir.photos.length} photo${cir.photos.length === 1 ? '' : 's'}`
+                      : ''}
                   </p>
                 </div>
                 {cir.priority === 'Important' && <StatusLabel label="Important" tone="peach" />}
@@ -757,7 +928,9 @@ export const NotificationsView: React.FC<{
                   </div>
                   <div>
                     <span className="text-slate-500 block">Phone</span>
-                    <strong className="text-slate-900">{selectedReq.item.phone}</strong>
+                    <strong className="text-slate-900">
+                      <PhoneLink phone={selectedReq.item.phone} />
+                    </strong>
                   </div>
                 </div>
                 <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5">
@@ -826,6 +999,62 @@ export const NotificationsView: React.FC<{
                 )}
               </div>
             )}
+
+            {selectedReq.kind === 'coupon_transfer' && (() => {
+              const req = selectedReq.item;
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusLabel label="Coupon → Academic Fee" tone="lavender" />
+                    <span className="text-lg font-bold tabular-nums text-slate-900">
+                      {formatINR(req.amount)}
+                    </span>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF8FF] border border-[#EAE6F0] p-3.5 grid grid-cols-2 gap-2.5">
+                    <div>
+                      <span className="text-slate-500 block">Student</span>
+                      <strong className="text-slate-900">{req.studentName}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Branch</span>
+                      <strong className="text-slate-900">{req.branchName}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Store Item</span>
+                      <strong className="text-slate-900">{req.feeHeadName}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Coupon Code</span>
+                      <strong className="text-[#6D28D9]">{req.couponCode}</strong>
+                    </div>
+                  </div>
+                  {req.reason && (
+                    <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] p-3.5">
+                      <span className="text-[11px] font-bold text-[#B45309] block mb-1">
+                        Parent Reason
+                      </span>
+                      <p className="text-sm font-medium text-slate-900">{req.reason}</p>
+                    </div>
+                  )}
+                  {!rejecting && canActOnSelected && (
+                    <div>
+                      <FieldLabel label="Approval Note (Optional)" />
+                      <input
+                        value={verifyNote}
+                        onChange={(e) => setVerifyNote(e.target.value)}
+                        maxLength={300}
+                        placeholder="e.g. Credited against Term 2 Academic Fee"
+                        className={inputClassName}
+                      />
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Approving will permanently invalidate coupon <strong>{req.couponCode}</strong> and credit{' '}
+                    <strong>{formatINR(req.amount)}</strong> toward {req.studentName}&apos;s Academic Fee balance.
+                  </p>
+                </div>
+              );
+            })()}
 
             {selectedReq.kind === 'transfer' && (() => {
               const trf = selectedReq.item;

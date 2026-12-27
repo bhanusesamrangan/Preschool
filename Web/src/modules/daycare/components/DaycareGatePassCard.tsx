@@ -14,6 +14,7 @@ import {Branch, DaycareChild, DaycareWeekday} from '../../../shared/types/erp';
 import {formatShortDate, formatTime12, getInitials} from '../../../shared/utils/formatters';
 import {
   getPastelAvatarClass,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
 } from '../../../shared/components/SharedUI';
@@ -365,7 +366,7 @@ export const DaycareGatePassCard: React.FC<DaycareGatePassCardProps> = ({
                         <span className="truncate">{child.parentName}</span>
                       </span>
                       <span className="font-bold text-[#047857] tabular-nums shrink-0">
-                        {child.parentPhone}
+                        <PhoneLink phone={child.parentPhone} />
                       </span>
                     </div>
                     {hasEmergencyDiff && (
@@ -375,7 +376,7 @@ export const DaycareGatePassCard: React.FC<DaycareGatePassCardProps> = ({
                           <span>Emergency</span>
                         </span>
                         <span className="font-bold text-[#BE123C] tabular-nums shrink-0">
-                          {child.emergencyContact}
+                          <PhoneLink phone={child.emergencyContact} />
                         </span>
                       </div>
                     )}
@@ -521,12 +522,16 @@ export const DaycareGatePassCard: React.FC<DaycareGatePassCardProps> = ({
                           Parent / Guardian
                         </span>
                         <p className="font-bold text-slate-900 truncate">{child.parentName}</p>
-                        <p className="font-bold text-[#047857] tabular-nums">{child.parentPhone}</p>
+                        <p className="font-bold text-[#047857] tabular-nums">
+                          <PhoneLink phone={child.parentPhone} />
+                        </p>
                       </div>
                       {hasEmergencyDiff && (
                         <p className="text-[9.5px] text-slate-600 tabular-nums">
                           Emergency:{' '}
-                          <strong className="text-[#BE123C]">{child.emergencyContact}</strong>
+                          <strong className="text-[#BE123C]">
+                            <PhoneLink phone={child.emergencyContact} />
+                          </strong>
                         </p>
                       )}
                       {hasCustomCareNote && (

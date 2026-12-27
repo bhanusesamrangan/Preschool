@@ -1,4 +1,4 @@
-import React, {useMemo} from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   Bar,
   BarChart,
@@ -17,6 +17,7 @@ import {
   CalendarCheck2,
   CheckCircle2,
   ReceiptIndianRupee,
+  ShoppingBag,
   Sparkles,
   UserPlus,
   UsersRound,
@@ -44,17 +45,22 @@ import {
   getToneForStatus,
   KpiCard,
   PageHeader,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
 } from '../../../shared/components/SharedUI';
 import {BranchHeadDashboard} from './BranchHeadDashboard';
+import {StoreCouponsPanel} from '../../students/components/StoreCouponsPanel';
+import {StorePurchaseModal} from '../../students/components/StorePurchaseModal';
+import {MyPaidLeaveWidget} from '../../operations/components/StaffLeaveAllotmentCard';
 
 const CLASS_PASTELS = ['#FDA4AF', '#FDBA74', '#FDE047', '#86EFAC', '#93C5FD'];
 
 export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}> = ({
   onNavigate,
 }) => {
+  const [storePurchaseOpen, setStorePurchaseOpen] = useState(false);
   const {
     role,
     profile,
@@ -202,15 +208,17 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
     const childAtt = attendance
       .filter((a) => a.studentId === child.id)
       .sort((a, b) => b.date.localeCompare(a.date));
-    const latestDiary = diaryEntries.find(
+    const childStudyNotes = diaryEntries.filter(
       (d) =>
         d.studentId === child.id ||
         (d.branchId === child.branchId &&
           d.className === child.className &&
-          d.divisionName === child.divisionName),
+          (!d.divisionName || d.divisionName === child.divisionName)),
     );
     const childCirculars = circulars.filter(
       (c) =>
+        c.audience !== 'staff_only' &&
+        c.publishedByRole !== 'owner' &&
         (c.targetBranchId === 'ALL' || c.targetBranchId === child.branchId) &&
         (c.targetClass === 'ALL' || c.targetClass === child.className) &&
         (c.targetDivision === 'ALL' || c.targetDivision === child.divisionName),
@@ -243,20 +251,31 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           )}
           subtitle={`${child.name} · ${child.className} · ${child.divisionName} · ${getBranchName(child.branchId)}`}
           actions={
-            <button
-              type="button"
-              onClick={() => onNavigate('fees')}
-              className={primaryButtonClassName}
-            >
-              <ReceiptIndianRupee className="w-4 h-4" />
-              <span>Fee Receipts</span>
-            </button>
+            <div className="flex flex-wrap sm:flex-nowrap w-full sm:w-auto items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStorePurchaseOpen(true)}
+                className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#9333EA] px-3 sm:px-4 py-2 text-[12.5px] sm:text-[13px] font-semibold text-white shadow-sm hover:opacity-95 active:scale-[0.98] transition-all whitespace-nowrap"
+              >
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                <span>Purchase Store Items</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('fees')}
+                className={`${secondaryButtonClassName} flex-1 sm:flex-none px-3 sm:px-4 text-[12.5px] sm:text-[13px]`}
+              >
+                <ReceiptIndianRupee className="w-4 h-4 shrink-0" />
+                <span>Fee Receipts</span>
+              </button>
+            </div>
           }
         />
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4 mb-5 sm:mb-6">
           <KpiCard
             tone="emerald"
+            compact
             icon={CalendarCheck2}
             label="Attendance"
             value={`${attRate}%`}
@@ -271,25 +290,28 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 
           <KpiCard
             tone="amber"
+            compact
             icon={ReceiptIndianRupee}
             label="Fee Balance"
             value={formatINR(pendingDue)}
             badge={<StatusLabel label={feeStatus} tone={getToneForStatus(feeStatus)} />}
-            subtitle={`Paid ${formatINR(child.paidAmount)} out of ${formatINR(netFee)}`}
+            subtitle={`Paid ${formatINR(child.paidAmount)} / ${formatINR(netFee)}`}
           />
 
           <KpiCard
             tone="lavender"
+            compact
             icon={Bell}
             label="School Notices"
             value={childCirculars.length}
+            className="col-span-2 sm:col-span-1"
             badge={
               <span className="text-xs font-bold text-[#6D28D9] whitespace-nowrap">
                 See all →
               </span>
             }
             subtitle={childCirculars[0]?.title || 'No recent notices'}
-            onClick={() => onNavigate('diary')}
+            onClick={() => onNavigate('activities-notices')}
           />
         </div>
 
@@ -347,67 +369,106 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           </div>
         )}
 
+        <StoreCouponsPanel
+          student={child}
+          isParentView
+          filter="active"
+          hideWhenEmpty
+          className="mb-6"
+        />
+
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 luxury-card rounded-3xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFF9FA] flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-[#EFEBF5] bg-[#FFF9FA] flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">Today&apos;s Child Update</h2>
+                <h2 className="text-sm font-bold text-slate-900">Study Notes</h2>
                 <p className="text-xs text-slate-500">
-                  {latestDiary
-                    ? `${formatShortDate(latestDiary.date)} · ${latestDiary.teacherName}`
-                    : 'No updates yet'}
+                  {childStudyNotes[0]
+                    ? `Latest: ${formatShortDate(childStudyNotes[0].date)} · ${childStudyNotes[0].teacherName}`
+                    : 'No study notes posted yet'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('diary')}
-                className="h-9 inline-flex items-center gap-1 text-xs font-bold text-[#BE123C] hover:underline px-2"
+                className="h-9 inline-flex items-center gap-1 text-xs font-bold text-[#BE123C] hover:underline px-2 shrink-0"
               >
-                <span>Open Diary</span>
+                <span>Open Study Note</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
-            {latestDiary ? (
-              <div className="p-5 space-y-4">
-                {latestDiary.photoUrl && (
-                  <div className="aspect-[16/10] w-full overflow-hidden rounded-2xl bg-[#F5F3FF] border border-[#EAE6F0]">
-                    <img
-                      src={latestDiary.photoUrl}
-                      alt={`${child.className} classroom activity`}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                )}
-                <p className="text-[13px] text-slate-700 leading-relaxed">{latestDiary.activityNote}</p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#F2EEF7] text-xs">
-                  <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-3">
-                    <span className="text-[#047857] font-semibold block">Meals</span>
-                    <span className="font-semibold text-slate-800 mt-0.5 block">
-                      {latestDiary.meals}
-                    </span>
-                  </div>
-                  <div className="rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] p-3">
-                    <span className="text-[#1D4ED8] font-semibold block">Nap Time</span>
-                    <span className="font-semibold text-slate-800 mt-0.5 block">
-                      {latestDiary.napTime}
-                    </span>
-                  </div>
-                  <div className="rounded-2xl bg-[#FFF1F3] border border-[#FECDD6] p-3">
-                    <span className="text-[#BE123C] font-semibold block">Mood</span>
-                    <span className="font-bold text-slate-900 mt-0.5 block">
-                      {latestDiary.mood}
-                    </span>
-                  </div>
-                </div>
+            {childStudyNotes.length > 0 ? (
+              <div className="p-3.5 sm:p-4 space-y-2.5 bg-[#FCFBFE]">
+                {childStudyNotes.slice(0, 3).map((note, idx) => {
+                  const accentBars = [
+                    'border-l-[#FB7185] from-[#FFF7F9] border-[#FECDD6]',
+                    'border-l-[#A78BFA] from-[#FAF8FF] border-[#DDD6FE]',
+                    'border-l-[#34D399] from-[#F3FDF8] border-[#A7F3D0]',
+                  ];
+                  const accent = accentBars[idx % accentBars.length];
+                  const attCount = note.attachments?.length || 0;
+                  const hasLink = Boolean(note.externalLink?.trim());
+                  const linkHref = hasLink
+                    ? /^https?:\/\//i.test(note.externalLink!.trim())
+                      ? note.externalLink!.trim()
+                      : `https://${note.externalLink!.trim()}`
+                    : null;
+                  return (
+                    <button
+                      key={note.id}
+                      type="button"
+                      onClick={() => onNavigate('diary')}
+                      className={`w-full text-left rounded-2xl border border-l-4 ${accent} bg-gradient-to-r to-white p-3.5 space-y-1.5 shadow-[0_4px_14px_-10px_rgba(30,41,59,0.16)] hover:-translate-y-0.5 transition-all`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#EAE6F0] px-2.5 py-0.5 text-[10.5px] font-bold text-slate-800">
+                          <span>{formatShortDate(note.date)}</span>
+                          {note.date === TODAY_ISO && (
+                            <span className="text-[#BE123C]">· Today</span>
+                          )}
+                        </span>
+                        <span className="text-[11px] text-slate-500 font-semibold">
+                          {note.teacherName}
+                        </span>
+                      </div>
+                      <p className="text-[13px] text-slate-800 leading-relaxed line-clamp-2">
+                        {note.activityNote}
+                      </p>
+                      {(attCount > 0 || linkHref) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] font-semibold">
+                          {attCount > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] px-2 py-0.5 text-[#5B21B6]">
+                              {attCount} file{attCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {linkHref && /^https?:\/\//i.test(linkHref) && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[#1D4ED8]">
+                              Link
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             ) : (
-              <div className="p-6 text-xs text-slate-500">No diary entries posted yet.</div>
+              <div className="p-6 text-xs text-slate-500">No study notes posted yet.</div>
             )}
           </div>
 
           <div className="lg:col-span-2 luxury-card rounded-3xl p-5 flex flex-col justify-between">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Recent Notices</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900">Recent Notices</h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('activities-notices')}
+                  className="text-xs font-bold text-[#6D28D9] hover:underline"
+                >
+                  View all →
+                </button>
+              </div>
               <div className="mt-4 divide-y divide-[#F2EEF7]">
                 {childCirculars.slice(0, 3).map((cir) => (
                   <div key={cir.id} className="py-3 first:pt-0 last:pb-0">
@@ -432,6 +493,12 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
             </button>
           </div>
         </div>
+
+        <StorePurchaseModal
+          open={storePurchaseOpen}
+          student={child}
+          onClose={() => setStorePurchaseOpen(false)}
+        />
       </div>
     );
   }
@@ -475,9 +542,10 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           }
         />
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4 mb-5 sm:mb-6">
           <KpiCard
             tone="lavender"
+            compact
             icon={UsersRound}
             label="My Students"
             value={classStudents.length}
@@ -486,6 +554,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           />
           <KpiCard
             tone="emerald"
+            compact
             icon={CalendarCheck2}
             label="Present Today"
             value={`${presentToday} / ${classStudents.length}`}
@@ -498,12 +567,18 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
           />
           <KpiCard
             tone="rose"
+            compact
             icon={BookOpenCheck}
-            label="Daily Updates"
+            label="Study Notes"
+            className="col-span-2 sm:col-span-1"
             value={diaryEntries.filter((d) => d.className === teacherScope.className).length}
-            subtitle="Write daily update or topic →"
+            subtitle="Add daily study note →"
             onClick={() => onNavigate('diary')}
           />
+        </div>
+
+        <div className="mb-5 sm:mb-6">
+          <MyPaidLeaveWidget onOpenLeaves={() => onNavigate('leaves')} />
         </div>
 
         <div className="luxury-card rounded-3xl overflow-hidden">
@@ -528,7 +603,8 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
                   <div>
                     <p className="text-sm font-bold text-slate-900">{stu.name}</p>
                     <p className="text-xs text-slate-500">
-                      {stu.admissionNo} · Parent: {stu.parentName} ({stu.parentPhone})
+                      {stu.admissionNo} · Parent: {stu.parentName} (
+                      <PhoneLink phone={stu.parentPhone} />)
                     </p>
                     {stu.medicalNotes &&
                       stu.medicalNotes !== 'No allergies.' &&

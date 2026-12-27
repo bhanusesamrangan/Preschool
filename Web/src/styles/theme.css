@@ -81,12 +81,40 @@
     font-family: "Poppins", system-ui, -apple-system, sans-serif !important;
   }
 
+  html {
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    overscroll-behavior-y: contain;
+  }
+
   body {
+    min-height: 100dvh;
     background-color: #FAF9FC;
     color: #1E293B;
-    overflow-x: hidden;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing inputs on phones */
+  @media (max-width: 639px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
   }
 
   strong, b {
@@ -191,9 +219,24 @@
   background-size: 160px 160px, 100% 100%;
 }
 
-/* Safe area padding for standalone PWA bottom navigation */
-.pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+@layer utilities {
+  /* Safe area padding for standalone Android/iOS PWA chrome */
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* Hide scrollbars cleanly on touch-swipe horizontal chip/tab strips */
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* Print & Save-as-PDF styling for Fee Receipts, Salary Slips, and Student Profiles */

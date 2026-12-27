@@ -13,11 +13,13 @@ import {
   ShieldCheck,
   User,
   UserCog,
+  Users,
 } from 'lucide-react';
 import { useERP } from '../context/ERPContext';
 import { isSuperOrAdminRole, ROLE_LABELS } from '../types/erp';
 import { getInitials } from '../utils/formatters';
 import { ProfilePhotoPicker } from '../components/ProfilePhotoPicker';
+import { ParentProfileEditorModal } from '../../modules/students/components/ParentProfileEditorModal';
 import {
   FieldLabel,
   getPastelAvatarClass,
@@ -28,10 +30,16 @@ import {
 } from '../components/SharedUI';
 
 export const ProfileMenu: React.FC = () => {
-  const { role, profile, updateProfile, logout } = useERP();
+  const { role, profile, students, parentStudentId, updateProfile, logout } = useERP();
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [parentProfileModalOpen, setParentProfileModalOpen] = useState(false);
+
+  const linkedStudent =
+    role === 'parent'
+      ? students.find((s) => s.id === parentStudentId) || students[0] || null
+      : null;
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -228,6 +236,21 @@ export const ProfileMenu: React.FC = () => {
             </div>
 
             <div className="p-1.5 space-y-0.5">
+              {role === 'parent' && linkedStudent && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    setParentProfileModalOpen(true);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#FFFBEB] hover:text-[#B45309] flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Users className="w-4 h-4 text-[#D97706]" />
+                  <span>Parent Profile</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 role="menuitem"
@@ -575,6 +598,14 @@ export const ProfileMenu: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {role === 'parent' && linkedStudent && (
+        <ParentProfileEditorModal
+          open={parentProfileModalOpen}
+          onClose={() => setParentProfileModalOpen(false)}
+          student={linkedStudent}
+        />
+      )}
     </>
   );
 };

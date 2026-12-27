@@ -31,7 +31,11 @@ import {
 } from 'lucide-react';
 import { useERP } from '../context/ERPContext';
 import { NavSection, UserRole } from '../types/erp';
-import { OfflineIndicator, PWAInstallButton } from '../components/PWAInstallButton';
+import {
+  MobileInstallBanner,
+  OfflineIndicator,
+  PWAInstallButton,
+} from '../components/PWAInstallButton';
 import { LoadingSkeleton, primaryButtonClassName } from '../components/SharedUI';
 import { StaffLocationGateModal } from '../components/StaffLocationGateModal';
 import {
@@ -235,7 +239,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'student-profile',
     group: 'daily',
     parentMenu: 'students',
-    label: 'Student Profile',
+    label: 'Profile',
     shortLabel: 'Profile',
     icon: User,
     roles: ['parent'],
@@ -276,9 +280,8 @@ const NAV_ITEMS: NavItem[] = [
   {
     id: 'diary',
     group: 'daily',
-    parentMenu: 'students',
-    label: 'Diary & Syllabus',
-    shortLabel: 'Diary',
+    label: 'Study Note',
+    shortLabel: 'Study Note',
     icon: BookOpenCheck,
     roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
     pastelActive: 'bg-[#FFF1F3] text-[#9F1239] border-[#FECDD6]',
@@ -286,6 +289,19 @@ const NAV_ITEMS: NavItem[] = [
     pastelIconText: 'text-[#BE123C]',
     androidGradient: 'from-[#FB7185] to-[#E11D48]',
     androidShadow: 'shadow-rose-200/80',
+  },
+  {
+    id: 'activities-notices',
+    group: 'daily',
+    label: 'Activities & Notices',
+    shortLabel: 'Activities',
+    icon: CalendarDays,
+    roles: ['super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher', 'parent'],
+    pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
+    pastelIconBg: 'bg-[#FFE8D9]',
+    pastelIconText: 'text-[#C2410C]',
+    androidGradient: 'from-[#FB923C] to-[#EA580C]',
+    androidShadow: 'shadow-orange-200/80',
   },
   {
     id: 'timetable',
@@ -358,12 +374,25 @@ const NAV_ITEMS: NavItem[] = [
     label: 'School Store',
     shortLabel: 'Store',
     icon: Wallet,
-    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head'],
+    roles: ['super_admin', 'owner', 'admin', 'principal', 'vice_principal', 'branch_head'],
     pastelActive: 'bg-[#FFF5EE] text-[#9A3412] border-[#FED3B8]',
     pastelIconBg: 'bg-[#FFE8D9]',
     pastelIconText: 'text-[#C2410C]',
     androidGradient: 'from-[#FB923C] to-[#EA580C]',
     androidShadow: 'shadow-orange-200/80',
+  },
+  {
+    id: 'store-scanner',
+    group: 'operations',
+    label: 'Store QR Scanner',
+    shortLabel: 'Store QR',
+    icon: ScanLine,
+    roles: ['super_admin', 'admin', 'principal', 'vice_principal', 'branch_head', 'teacher'],
+    pastelActive: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
+    pastelIconBg: 'bg-[#D1FAE5]',
+    pastelIconText: 'text-[#047857]',
+    androidGradient: 'from-[#34D399] to-[#059669]',
+    androidShadow: 'shadow-emerald-200/80',
   },
   {
     id: 'audit',
@@ -397,6 +426,7 @@ export const AppShell: React.FC<{
     logout,
     role,
     branchHeadBranchId,
+    canScanStoreQr,
     branches,
     parentStudentId,
     students,
@@ -524,7 +554,7 @@ export const AppShell: React.FC<{
     ),
   );
   const [studentsOpen, setStudentsOpen] = useState(() =>
-    ['students', 'attendance', 'fees', 'diary'].includes(activeSection),
+    ['students', 'attendance', 'fees'].includes(activeSection),
   );
 
   useEffect(() => {
@@ -535,7 +565,7 @@ export const AppShell: React.FC<{
     ) {
       setSetupOpen(true);
     }
-    if (['students', 'attendance', 'fees', 'diary'].includes(activeSection)) {
+    if (['students', 'attendance', 'fees'].includes(activeSection)) {
       setStudentsOpen(true);
     }
   }, [activeSection]);
@@ -561,12 +591,13 @@ export const AppShell: React.FC<{
       NAV_ITEMS.filter((item) => {
         if (!item.roles.includes(role)) return false;
         if (item.id === 'daycare' && !branchHeadDaycareAllowed) return false;
+        if (item.id === 'store-scanner' && !canScanStoreQr) return false;
         if (isDaycareOnlyParent) {
           return ['dashboard', 'daycare', 'fees', 'notifications'].includes(item.id);
         }
         return true;
       }),
-    [role, branchHeadDaycareAllowed, isDaycareOnlyParent],
+    [role, branchHeadDaycareAllowed, canScanStoreQr, isDaycareOnlyParent],
   );
 
   useEffect(() => {
@@ -589,7 +620,7 @@ export const AppShell: React.FC<{
     if (role === 'parent') {
       const priority: NavSection[] = isDaycareOnlyParent
         ? ['dashboard', 'daycare', 'fees', 'notifications']
-        : ['dashboard', 'student-profile', 'fees', 'attendance'];
+        : ['dashboard', 'student-profile', 'fees', 'diary'];
       return priority
         .map((id) => allowedNav.find((n) => n.id === id))
         .filter((x): x is NavItem => Boolean(x));
@@ -604,7 +635,7 @@ export const AppShell: React.FC<{
     return priority
       .map((id) => allowedNav.find((n) => n.id === id))
       .filter((x): x is NavItem => Boolean(x));
-  }, [role, allowedNav]);
+  }, [role, allowedNav, isDaycareOnlyParent]);
 
   const handleSelectNav = (id: NavSection) => {
     onSelectSection(id);
@@ -613,7 +644,7 @@ export const AppShell: React.FC<{
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white">
+    <div className="flex flex-col h-full bg-white pt-safe lg:pt-0">
       <div className="h-[4px] w-full pastel-ribbon shrink-0" />
       <div className="h-[52px] px-4 border-b border-[#EFEBF5] flex items-center justify-between gap-2 bg-white shrink-0">
         <div className="flex-1 flex items-center justify-center min-w-0">
@@ -638,15 +669,20 @@ export const AppShell: React.FC<{
         <BranchScopeControl compact />
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
+      <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5">
         {role === 'owner'
-          ? (['dashboard', 'daycare', 'staff', 'expenses', 'salary'] as NavSection[])
+          ? (['dashboard', 'daycare', 'staff', 'expenses', 'salary', 'operations', 'activities-notices'] as NavSection[])
               .map((id) => allowedNav.find((item) => item.id === id))
               .filter((x): x is NavItem => Boolean(x))
               .map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
-                const displayLabel = item.id === 'staff' ? 'Staff' : item.label;
+                const displayLabel =
+                  item.id === 'staff'
+                    ? 'Staff'
+                    : item.id === 'activities-notices'
+                      ? 'Notices'
+                      : item.label;
                 return (
                   <button
                     key={item.id}
@@ -935,7 +971,7 @@ export const AppShell: React.FC<{
       </nav>
 
       {/* Bottom Temporary Role Switcher & Install App */}
-      <div className="px-3 py-3 border-t border-[#EFEBF5] bg-[#FAF9FC]/70 space-y-2 shrink-0">
+      <div className="px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] lg:pb-3 border-t border-[#EFEBF5] bg-[#FAF9FC]/70 space-y-2 shrink-0">
         <div className="lg:hidden">
           <SessionScopeControl compact />
         </div>
@@ -963,7 +999,7 @@ export const AppShell: React.FC<{
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF9FC] text-slate-800 flex">
+    <div className="min-h-dvh bg-[#FAF9FC] text-slate-800 flex">
       {/* Desktop Persistent Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#EAE6F0] z-30">
         {sidebarContent}
@@ -996,13 +1032,14 @@ export const AppShell: React.FC<{
       {/* Main Workspace */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Frosted Pastel Glass Top Bar */}
-        <header className="sticky top-0 z-30 h-14 luxury-glass border-b border-[#EAE6F0] px-3 sm:px-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 pt-safe luxury-glass border-b border-[#EAE6F0]">
+          <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden h-9 w-9 -ml-1 flex items-center justify-center rounded-xl text-slate-700 hover:bg-[#FFF1F3]"
+              className="lg:hidden h-10 w-10 -ml-1 flex items-center justify-center rounded-xl text-slate-700 hover:bg-[#FFF1F3] active:scale-95 transition-all"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -1026,7 +1063,7 @@ export const AppShell: React.FC<{
             />
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <NotificationMenu
               activeSection={activeSection}
               onNavigate={(sec, tab) => {
@@ -1043,10 +1080,13 @@ export const AppShell: React.FC<{
             <BranchScopeControl />
             <ProfileMenu />
           </div>
+          </div>
         </header>
 
+        <MobileInstallBanner />
+
         {/* Main Content Viewport */}
-        <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-10">
+        <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-[calc(88px+env(safe-area-inset-bottom,0px))] lg:pb-10">
           {error ? (
             <div className="luxury-card rounded-3xl p-6 max-w-lg mx-auto my-8 text-center space-y-3">
               <div className="w-11 h-11 rounded-2xl bg-[#FFF1F3] text-[#BE123C] flex items-center justify-center mx-auto">
@@ -1122,12 +1162,12 @@ export const AppShell: React.FC<{
         </main>
       </div>
 
-      {/* Mobile Android Material 3 Bottom Navigation Bar */}
+      {/* Mobile Android / iOS Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick actions"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-[#EAE6F0] rounded-t-2xl shadow-[0_-8px_28px_-10px_rgba(109,40,217,0.16)] pb-safe"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-[#EAE6F0] rounded-t-[20px] shadow-[0_-8px_28px_-10px_rgba(109,40,217,0.16)] pb-safe"
       >
-        <div className="flex items-stretch justify-around h-[66px] px-1.5">
+        <div className="flex items-stretch justify-around h-[64px] px-2">
           {mobileQuickTabs.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && !drawerOpen;
@@ -1135,10 +1175,11 @@ export const AppShell: React.FC<{
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleSelectNav(item.id)}
-                className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
+                className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
               >
-                <span className="relative w-14 h-8 rounded-full flex items-center justify-center">
+                <span className="relative w-12 sm:w-14 h-8 rounded-full flex items-center justify-center">
                   {active && (
                     <motion.span
                       layoutId="android-bottom-nav-pill"
@@ -1154,7 +1195,7 @@ export const AppShell: React.FC<{
                   />
                 </span>
                 <span
-                  className={`text-[10.5px] leading-none tracking-tight transition-colors ${
+                  className={`max-w-full truncate px-0.5 text-[10px] sm:text-[10.5px] leading-none tracking-tight transition-colors ${
                     active ? `${item.pastelIconText} font-bold` : 'text-slate-500 font-medium'
                   }`}
                 >
@@ -1172,9 +1213,9 @@ export const AppShell: React.FC<{
                 type="button"
                 onClick={() => setDrawerOpen(true)}
                 aria-label="More app sections"
-                className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
+                className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 min-h-[48px] active:scale-95 transition-transform"
               >
-                <span className="relative w-14 h-8 rounded-full flex items-center justify-center">
+                <span className="relative w-12 sm:w-14 h-8 rounded-full flex items-center justify-center">
                   {moreActive && (
                     <motion.span
                       layoutId="android-bottom-nav-pill"
@@ -1190,7 +1231,7 @@ export const AppShell: React.FC<{
                   />
                 </span>
                 <span
-                  className={`text-[10.5px] leading-none tracking-tight transition-colors ${
+                  className={`max-w-full truncate px-0.5 text-[10px] sm:text-[10.5px] leading-none tracking-tight transition-colors ${
                     moreActive ? 'text-[#6D28D9] font-bold' : 'text-slate-500 font-medium'
                   }`}
                 >
@@ -1210,7 +1251,7 @@ export const AppShell: React.FC<{
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
             role="status"
-            className="fixed bottom-20 lg:bottom-6 right-4 z-50 rounded-2xl bg-white text-slate-800 px-4 py-2.5 text-xs font-semibold shadow-xl border border-[#EAE6F0] flex items-center gap-2.5"
+            className="fixed bottom-[calc(78px+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-4 right-4 sm:left-auto sm:right-4 z-50 rounded-2xl bg-white text-slate-800 px-4 py-2.5 text-xs font-semibold shadow-xl border border-[#EAE6F0] flex items-center justify-center sm:justify-start gap-2.5"
           >
             <span className="w-2.5 h-2.5 rounded-full pastel-ribbon shrink-0" />
             <span>{toastMessage}</span>

@@ -173,11 +173,13 @@ export interface Student {
   parentPhone: string;
   parentEmail: string;
   parentOccupation?: string;
+  parentPhotoUrl?: string | null;
   secondaryParentName?: string;
   secondaryParentRelation?: 'Father' | 'Mother' | 'Guardian' | '';
   secondaryParentPhone?: string;
   secondaryParentEmail?: string;
   secondaryParentOccupation?: string;
+  secondaryParentPhotoUrl?: string | null;
   address: string;
   bloodGroup: string;
   medicalNotes: string;
@@ -223,6 +225,8 @@ export interface FeeHead {
   frequency: FeeHeadFrequency;
   isOptional: boolean;
   isActive: boolean;
+  isStoreCoupon?: boolean;
+  qtyPerStudent?: number;
   sortOrder: number;
   description: string;
 }
@@ -246,7 +250,7 @@ export interface FeeStructure {
   headAmounts?: Record<string, number>;
 }
 
-export type PaymentMode = 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque' | 'Card' | 'Net Banking';
+export type PaymentMode = 'Cash' | 'UPI' | 'Bank Transfer' | 'Cheque' | 'Card' | 'Net Banking' | 'Coupon Transfer';
 export type TransactionStatus = 'Completed' | 'Pending Cancellation' | 'Cancelled';
 
 export interface FeeTransaction {
@@ -266,9 +270,16 @@ export interface FeeTransaction {
   screenshotUrl?: string | null;
   forwardedToParent?: boolean;
   forwardedAt?: string | null;
+  headAllocations?: Record<string, number>;
+  txType?: 'payment' | 'coupon_transfer' | string;
 }
 
-export type MoodOption = 'Cheerful' | 'Calm' | 'Curious' | 'Sleepy' | 'Needs Comfort';
+export interface StudyNoteAttachment {
+  url: string;
+  name: string;
+  kind: 'image' | 'document';
+  mimeType?: string;
+}
 
 export interface DiaryEntry {
   id: string;
@@ -277,23 +288,12 @@ export interface DiaryEntry {
   className: ClassName;
   divisionName: DivisionName;
   studentId?: string | null;
+  subject?: string;
   date: string;
-  meals: string;
-  napTime: string;
-  mood: MoodOption;
   activityNote: string;
-  photoUrl?: string | null;
+  attachments?: StudyNoteAttachment[];
+  externalLink?: string;
   teacherName: string;
-}
-
-export interface SyllabusItem {
-  id: string;
-  ownerId: string;
-  className: ClassName;
-  month: string;
-  domain: string;
-  topic: string;
-  completed: boolean;
 }
 
 export const TIMETABLE_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -329,8 +329,26 @@ export interface Circular {
   targetClass: string;
   targetDivision: string;
   publishedBy: string;
+  publishedByRole?: string;
+  audience?: 'all' | 'staff_only';
+  photos?: string[];
   publishedDate: string;
   priority: 'Standard' | 'Important';
+}
+
+export interface SchoolActivity {
+  id: string;
+  ownerId: string;
+  branchId: string;
+  className: string;
+  divisionName: string;
+  title: string;
+  description: string;
+  activityDate: string;
+  photos: string[];
+  createdBy: string;
+  createdByRole?: string;
+  createdAt?: string;
 }
 
 export type StaffAttendanceStatus = 'Present' | 'Absent' | 'Half-Day' | 'On Leave' | 'Not Marked';
@@ -395,6 +413,7 @@ export interface StaffMember {
   photoUrl?: string | null;
   staffType?: StaffType;
   hasAppAccess?: boolean;
+  canScanStoreQr?: boolean;
   bankDetails?: BankDetails;
   monthlySalary?: number;
   salaryUpdatedAt?: string | null;
@@ -541,6 +560,7 @@ export interface InventoryItem {
   ownerId: string;
   branchId: string;
   isCommon?: boolean;
+  feeHeadId?: string | null;
   itemName: string;
   category: InventoryCategory;
   stockQty: number;
@@ -615,6 +635,117 @@ export interface InventoryStudentIssue {
   issuedDate: string;
   note: string;
   issuedBy: string;
+  couponId?: string | null;
+  couponCode?: string;
+  receiptNo?: string;
+  createdAt: string;
+}
+
+export type StoreCouponStatus = 'Active' | 'Collected' | 'Transferred to Fee' | 'Cancelled';
+
+export interface StoreCoupon {
+  id: string;
+  ownerId: string;
+  couponCode: string;
+  qrToken: string;
+  studentId: string;
+  studentName: string;
+  studentAdmissionNo: string;
+  className: string;
+  divisionName: string;
+  branchId: string;
+  branchName?: string;
+  academicYear: string;
+  feeHeadId: string;
+  feeHeadName: string;
+  quantity: number;
+  paidAmount: number;
+  source?: 'fee_head' | 'store_purchase';
+  transactionId: string | null;
+  receiptNo: string;
+  status: StoreCouponStatus;
+  deliveredBranchId: string | null;
+  deliveredBranchName?: string | null;
+  deliveredItemId: string | null;
+  deliveredBy: string;
+  deliveredByRole: string;
+  deliveredNote: string;
+  collectedAt: string | null;
+  createdAt: string;
+  pendingTransferRequestId?: string | null;
+  latestTransferStatus?: 'Pending' | 'Approved' | 'Rejected' | null;
+  latestTransferNote?: string | null;
+  hasPendingTransfer?: boolean;
+}
+
+export interface StoreCouponStockLocation {
+  itemId: string;
+  branchId: string;
+  branchName: string;
+  isCommon: boolean;
+  itemName: string;
+  stockQty: number;
+}
+
+export interface StoreCatalogItem {
+  feeHeadId: string;
+  itemName: string;
+  category: InventoryCategory;
+  unitPrice: number;
+  qtyPerStudent: number;
+  totalStockQty: number;
+  mainStoreStockQty: number;
+  branchStockQty: number;
+  inStock: boolean;
+  hasPrice: boolean;
+}
+
+export interface StorePurchaseReceipt {
+  id: string;
+  ownerId: string;
+  receiptNo: string;
+  studentId: string;
+  studentName: string;
+  branchId: string;
+  academicYear: string;
+  paymentMode: 'UPI' | 'Card' | 'Net Banking';
+  totalAmount: number;
+  items: {
+    feeHeadId: string;
+    itemName: string;
+    category: string;
+    unitPrice: number;
+    quantity: number;
+    lineTotal: number;
+  }[];
+  status: string;
+  purchasedBy: string;
+  createdAt: string;
+}
+
+export interface CouponFeeTransferRequest {
+  id: string;
+  ownerId: string;
+  couponId: string;
+  couponCode: string;
+  studentId: string;
+  studentName: string;
+  studentAdmissionNo: string;
+  className: string;
+  divisionName: string;
+  branchId: string;
+  branchName: string;
+  academicYear: string;
+  feeHeadId: string;
+  feeHeadName: string;
+  amount: number;
+  reason: string;
+  requestedBy: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  reviewedBy: string;
+  reviewedByRole: string;
+  reviewNote: string;
+  reviewedAt: string | null;
   createdAt: string;
 }
 
@@ -765,6 +896,71 @@ export interface StaffSelfAttendanceRecord {
 
 export type LeaveDurationType = 'Full Day' | 'First Half' | 'Second Half';
 
+export const STANDARD_LEAVE_TYPES = [
+  'Paid Leave',
+  'Casual Leave',
+  'Sick Leave',
+  'Earned Leave',
+  'Emergency Leave',
+  'Half-Day Leave',
+  'Short Leave',
+] as const;
+
+export type LeaveAllotmentPeriod = 'monthly' | 'yearly';
+
+export interface StaffLeaveAllotmentItem {
+  id: string;
+  staffId: string;
+  academicYear: string;
+  leaveType: 'Paid Leave';
+  period: LeaveAllotmentPeriod;
+  allottedDays: number;
+  usedDays: number;
+  pendingDays: number;
+  remainingDays: number;
+  periodLabel: string;
+  note: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface StaffLeaveMonthlyTrackItem {
+  monthKey: string;
+  label: string;
+  allottedDays: number | null;
+  usedDays: number;
+  pendingDays: number;
+  remainingDays: number | null;
+}
+
+export interface StaffLeaveHistoryTrackItem {
+  id: string;
+  leaveType: string;
+  durationType: 'Full Day' | 'First Half' | 'Second Half';
+  startDate: string;
+  endDate: string;
+  daysCount: number;
+  countedDaysInCycle: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedByName: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface StaffLeaveAllotmentResponse {
+  staffId: string | null;
+  staffName: string;
+  employeeCode: string;
+  hasAppAccess: boolean;
+  academicYear: string;
+  currentMonth: string;
+  allotment: StaffLeaveAllotmentItem | null;
+  monthlyBreakdown?: StaffLeaveMonthlyTrackItem[];
+  history?: StaffLeaveHistoryTrackItem[];
+}
+
 export interface StaffLeaveRequestItem {
   id: string;
   userId: string | null;
@@ -775,7 +971,15 @@ export interface StaffLeaveRequestItem {
   designation: string;
   branchId: string;
   branchName: string;
-  leaveType: 'Casual Leave' | 'Sick Leave' | 'Earned Leave' | 'Emergency Leave' | 'Half-Day Leave' | 'Short Leave';
+  leaveType:
+    | 'Paid Leave'
+    | 'Casual Leave'
+    | 'Sick Leave'
+    | 'Earned Leave'
+    | 'Emergency Leave'
+    | 'Half-Day Leave'
+    | 'Short Leave'
+    | (string & {});
   durationType: LeaveDurationType;
   startDate: string;
   endDate: string;
@@ -832,15 +1036,17 @@ export type NavSection =
   | 'my-attendance'
   | 'fees'
   | 'diary'
+  | 'activities-notices'
   | 'timetable'
   | 'operations'
+  | 'store-scanner'
   | 'expenses'
   | 'salary'
   | 'leaves'
   | 'audit'
   | 'notifications';
 
-export type StudentProfileTab = 'profile' | 'id-card' | 'fees';
+export type StudentProfileTab = 'profile' | 'parent-profile' | 'id-card' | 'fees';
 export type DaycareDetailTab = 'profile' | 'gate-pass' | 'edit';
 
 export const ROLE_LABELS: Record<

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { apiDownloadBlob } from '../../../shared/api/client';
 import { ProfilePhotoPicker } from '../../../shared/components/ProfilePhotoPicker';
+import { StaffLeaveAllotmentCard } from './StaffLeaveAllotmentCard';
 import { useERP } from '../../../shared/context/ERPContext';
 import {
   BankDetails,
@@ -63,6 +64,7 @@ import {
   Modal,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -387,6 +389,7 @@ export const StaffView: React.FC<{
   // App Access Edit Modal (Admin & Super Admin only)
   const [accessModalTarget, setAccessModalTarget] = useState<StaffMember | null>(null);
   const [accessEnabled, setAccessEnabled] = useState(false);
+  const [accessCanScanStoreQr, setAccessCanScanStoreQr] = useState(false);
   const [accessEmail, setAccessEmail] = useState('');
   const [accessError, setAccessError] = useState<string | null>(null);
   const [savingAccess, setSavingAccess] = useState(false);
@@ -810,6 +813,7 @@ export const StaffView: React.FC<{
   const openAccessModal = (stf: StaffMember) => {
     setAccessModalTarget(stf);
     setAccessEnabled(stf.hasAppAccess !== false);
+    setAccessCanScanStoreQr(Boolean(stf.canScanStoreQr));
     setAccessEmail(stf.email || '');
     setAccessError(null);
   };
@@ -826,6 +830,7 @@ export const StaffView: React.FC<{
     try {
       const res = await updateStaffAccess(accessModalTarget.id, {
         hasAppAccess: accessEnabled,
+        canScanStoreQr: accessEnabled ? accessCanScanStoreQr : false,
         email: accessEmail.trim(),
       });
       setAccessModalTarget(null);
@@ -1391,21 +1396,38 @@ export const StaffView: React.FC<{
         </div>
 
         {accessEnabled && (
-          <div>
-            <FieldLabel label="Login Email ID" required />
-            <input
-              type="email"
-              data-no-autocase="true"
-              required
-              value={accessEmail}
-              onChange={(e) => setAccessEmail(e.target.value)}
-              placeholder="staff@sanskarpreschool.in"
-              className={inputClassName}
-            />
-            <p className="text-[11px] text-slate-500 mt-1">
-              Login credentials will be created/kept ready for this email address.
-            </p>
-          </div>
+          <>
+            <div>
+              <FieldLabel label="Login Email ID" required />
+              <input
+                type="email"
+                data-no-autocase="true"
+                required
+                value={accessEmail}
+                onChange={(e) => setAccessEmail(e.target.value)}
+                placeholder="staff@sanskarpreschool.in"
+                className={inputClassName}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Login credentials will be created/kept ready for this email address.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2.5 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF]/60 p-3 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={accessCanScanStoreQr}
+                onChange={(e) => setAccessCanScanStoreQr(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9]"
+              />
+              <span className="leading-snug">
+                <strong className="text-slate-900 block">Allow Store Coupon QR Scanner</strong>
+                <span className="text-[11px] text-slate-600">
+                  Grants this staff member access to scan parent store coupons and deliver items from store stock.
+                </span>
+              </span>
+            </label>
+          </>
         )}
 
         <div className="flex justify-end gap-2 pt-2">
@@ -1572,7 +1594,7 @@ export const StaffView: React.FC<{
                     </span>
                     <span className="mt-1 font-medium text-slate-800 inline-flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{activeStaff.phone || 'Not set'}</span>
+                      <PhoneLink phone={activeStaff.phone} fallback="Not set" />
                     </span>
                   </div>
                   <div className="rounded-2xl bg-white/95 border border-[#EFEBF5] p-3">
@@ -1861,6 +1883,21 @@ export const StaffView: React.FC<{
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-400">Store QR Scanner</span>
+                    <StatusLabel
+                      label={
+                        activeStaff.hasAppAccess !== false && activeStaff.canScanStoreQr
+                          ? 'Allowed'
+                          : 'Not Allowed'
+                      }
+                      tone={
+                        activeStaff.hasAppAccess !== false && activeStaff.canScanStoreQr
+                          ? 'sky'
+                          : 'slate'
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-slate-400">Staff Category</span>
                     <StatusLabel
                       label={activeStaff.staffType === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}
@@ -1976,6 +2013,9 @@ export const StaffView: React.FC<{
             </div>
           </div>
         </div>
+
+        {/* Leave Allotment (read-only for non-owner; managed by Owner) */}
+        <StaffLeaveAllotmentCard staff={activeStaff} canManage={isOwner} />
 
         {emailModal}
         {editProfileModal}
@@ -2189,7 +2229,9 @@ export const StaffView: React.FC<{
                       </td>
 
                       <td className="py-4 px-5">
-                        <p className="text-slate-800 font-medium">{stf.phone}</p>
+                        <p className="text-slate-800 font-medium">
+                          <PhoneLink phone={stf.phone} />
+                        </p>
                         <p className="text-xs text-slate-500 truncate max-w-[220px]">
                           {stf.email || '—'}
                         </p>
@@ -2307,7 +2349,7 @@ export const StaffView: React.FC<{
                       {stf.assignedDivision ? ` (${stf.assignedDivision})` : ''}
                     </p>
                     <p>
-                      {stf.phone}
+                      <PhoneLink phone={stf.phone} />
                       {stf.email ? ` · ${stf.email}` : ''}
                     </p>
                     {(stf.assignedSubjects || []).length > 0 && (
@@ -2391,7 +2433,7 @@ export const StaffView: React.FC<{
                       )}
                     </p>
                     <p className="text-xs text-slate-500 truncate">
-                      {stf.email || stf.phone}
+                      {stf.email ? stf.email : <PhoneLink phone={stf.phone} />}
                     </p>
                     {(stf.assignedSubjects || []).length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
@@ -2417,7 +2459,7 @@ export const StaffView: React.FC<{
                   {stf.leaveStatus === 'Pending' ? (
                     <StatusLabel label="Leave Pending" tone="amber" />
                   ) : (
-                    <span className="text-slate-400">{stf.phone}</span>
+                    <PhoneLink phone={stf.phone} className="text-slate-400" />
                   )}
                   <span className="inline-flex items-center gap-2">
                     {canManageStaff && (

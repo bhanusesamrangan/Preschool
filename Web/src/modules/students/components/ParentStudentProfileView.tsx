@@ -25,7 +25,11 @@ export const ParentStudentProfileView: React.FC<{
   return (
     <StudentsView
       selectedDetailId={child.id}
-      selectedProfileTab={profileTab === 'id-card' ? 'id-card' : 'profile'}
+      selectedProfileTab={
+        profileTab === 'id-card' || profileTab === 'parent-profile'
+          ? profileTab
+          : 'profile'
+      }
       onSelectProfileTab={onSelectTab}
     />
   );

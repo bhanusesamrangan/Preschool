@@ -1,4 +1,5 @@
 import React from 'react';
+import { PhoneLink } from '../../../shared/components/SharedUI';
 import {
   Clock,
   Edit3,
@@ -915,7 +916,7 @@ export const PrintableTimetablePoster: React.FC<PrintableTimetablePosterProps> =
               {branch?.phone && (
                 <span className="inline-flex items-center gap-1 font-bold text-slate-800 tabular-nums shrink-0">
                   <Phone className="w-2.5 h-2.5 text-[#1677C8] shrink-0" />
-                  <span>{branch.phone}</span>
+                  <PhoneLink phone={branch.phone} />
                 </span>
               )}
             </div>

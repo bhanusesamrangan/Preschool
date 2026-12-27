@@ -75,6 +75,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
   const [hFrequency, setHFrequency] = useState<FeeHeadFrequency>('Annual');
   const [hOptional, setHOptional] = useState(false);
   const [hActive, setHActive] = useState(true);
+  const [hStoreCoupon, setHStoreCoupon] = useState(false);
+  const [hQtyPerStudent, setHQtyPerStudent] = useState('1');
   const [hDescription, setHDescription] = useState('');
   const [savingHead, setSavingHead] = useState(false);
 
@@ -123,6 +125,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
     setHFrequency('Annual');
     setHOptional(false);
     setHActive(true);
+    setHStoreCoupon(false);
+    setHQtyPerStudent('1');
     setHDescription('');
     setHeadModalOpen(true);
   };
@@ -133,6 +137,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
     setHFrequency(head.frequency);
     setHOptional(head.isOptional);
     setHActive(head.isActive);
+    setHStoreCoupon(Boolean(head.isStoreCoupon));
+    setHQtyPerStudent(String(head.qtyPerStudent || 1));
     setHDescription(head.description || '');
     setHeadModalOpen(true);
   };
@@ -140,6 +146,7 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
   const handleSaveHead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hName.trim() || savingHead) return;
+    const qty = hStoreCoupon ? Math.max(1, Math.round(Number(hQtyPerStudent) || 1)) : 1;
     setSavingHead(true);
     try {
       if (editingHead) {
@@ -148,6 +155,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
           frequency: hFrequency,
           isOptional: hOptional,
           isActive: hActive,
+          isStoreCoupon: hStoreCoupon,
+          qtyPerStudent: qty,
           description: hDescription.trim(),
         });
       } else {
@@ -156,6 +165,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
           frequency: hFrequency,
           isOptional: hOptional,
           isActive: hActive,
+          isStoreCoupon: hStoreCoupon,
+          qtyPerStudent: qty,
           description: hDescription.trim(),
         });
       }
@@ -171,6 +182,8 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
       frequency: head.frequency,
       isOptional: head.isOptional,
       isActive: !head.isActive,
+      isStoreCoupon: Boolean(head.isStoreCoupon),
+      qtyPerStudent: head.qtyPerStudent || 1,
       description: head.description || '',
     });
   };
@@ -374,7 +387,15 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                     {feeHeads.map((head) => (
                       <tr key={head.id} className="hover:bg-[#FAF8FF]/70 transition-colors">
                         <td className="py-3.5 px-5">
-                          <p className="font-bold text-slate-900">{head.name}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold text-slate-900">{head.name}</p>
+                            {head.isStoreCoupon && (
+                              <StatusLabel
+                                label={`Store Coupon · Qty ${head.qtyPerStudent || 1}`}
+                                tone="sky"
+                              />
+                            )}
+                          </div>
                           {head.description && (
                             <p className="text-xs text-slate-500 mt-0.5">{head.description}</p>
                           )}
@@ -468,6 +489,12 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                         label={head.isOptional ? 'Optional' : 'Mandatory'}
                         tone={head.isOptional ? 'peach' : 'emerald'}
                       />
+                      {head.isStoreCoupon && (
+                        <StatusLabel
+                          label={`Coupon · Qty ${head.qtyPerStudent || 1}`}
+                          tone="sky"
+                        />
+                      )}
                     </div>
                     <div className="flex items-center gap-2 pt-2 border-t border-[#F4F0F9]">
                       <button
@@ -825,6 +852,43 @@ export const FeeSetupView: React.FC<{onNavigate?: (section: NavSection) => void}
                 ))}
               </div>
             </div>
+          </div>
+
+          {/* Store Item / Coupon Option */}
+          <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF]/60 p-3.5 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={hStoreCoupon}
+                onChange={(e) => setHStoreCoupon(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#6D28D9] focus:ring-[#6D28D9]"
+              />
+              <span className="leading-snug">
+                <strong className="text-slate-900 block">Store Item (Issue QR Coupon on Full Payment)</strong>
+                <span className="text-[11px] text-slate-600">
+                  When checked, this fee head appears in the Main Store item dropdown and generates 1 unique QR coupon per student when paid in full.
+                </span>
+              </span>
+            </label>
+
+            {hStoreCoupon && (
+              <div className="max-w-xs pl-6">
+                <FieldLabel label="Quantity per Student" required />
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  required
+                  value={hQtyPerStudent}
+                  onChange={(e) => setHQtyPerStudent(e.target.value)}
+                  className={inputClassName}
+                />
+                <p className="text-[10.5px] text-slate-500 mt-1">
+                  Deducted from store stock when the parent&apos;s QR coupon is scanned.
+                </p>
+              </div>
+            )}
           </div>
 
           <div>

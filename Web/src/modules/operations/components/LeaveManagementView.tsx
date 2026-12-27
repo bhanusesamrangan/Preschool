@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
+  AlertTriangle,
   Building2,
+  CalendarCheck2,
   CalendarDays,
   CalendarOff,
   CheckCircle2,
@@ -18,9 +20,12 @@ import {
   isSuperOrAdminRole,
   LeaveDurationType,
   ROLE_LABELS,
+  StaffLeaveAllotmentResponse,
   StaffLeaveRequestItem,
+  STANDARD_LEAVE_TYPES,
   UserRole,
 } from '../../../shared/types/erp';
+import {formatLeaveDays, LeaveTrackingDetails} from './StaffLeaveAllotmentCard';
 import {formatShortDate, TODAY_ISO} from '../../../shared/utils/formatters';
 import {
   EmptyState,
@@ -36,13 +41,7 @@ import {
   StatusLabel,
 } from '../../../shared/components/SharedUI';
 
-const LEAVE_TYPES: StaffLeaveRequestItem['leaveType'][] = [
-  'Casual Leave',
-  'Sick Leave',
-  'Earned Leave',
-  'Emergency Leave',
-  'Half-Day Leave',
-];
+const LEAVE_TYPES: string[] = [...STANDARD_LEAVE_TYPES];
 
 const DURATION_OPTIONS: {value: LeaveDurationType; label: string; hint: string}[] = [
   {value: 'Full Day', label: 'Full Day', hint: '1+ day'},
@@ -124,6 +123,8 @@ export const LeaveManagementView: React.FC = () => {
   const [requests, setRequests] = useState<StaffLeaveRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [myAllotmentData, setMyAllotmentData] = useState<StaffLeaveAllotmentResponse | null>(null);
+  const [allotmentLoading, setAllotmentLoading] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'mine'>(
     canApprove ? 'all' : 'mine',
@@ -162,9 +163,31 @@ export const LeaveManagementView: React.FC = () => {
     }
   }, []);
 
+  const fetchMyAllotments = useCallback(async () => {
+    if (!canApplyLeave) {
+      setMyAllotmentData(null);
+      return;
+    }
+    setAllotmentLoading(true);
+    try {
+      const res = await apiRequest<StaffLeaveAllotmentResponse>(
+        '/operations/leaves/allotments/me',
+      );
+      setMyAllotmentData(res);
+    } catch {
+      // Keep UI functional even if allotment fetch fails silently
+    } finally {
+      setAllotmentLoading(false);
+    }
+  }, [canApplyLeave]);
+
   useEffect(() => {
     void fetchLeaves();
   }, [fetchLeaves, role, viewingSession]);
+
+  useEffect(() => {
+    void fetchMyAllotments();
+  }, [fetchMyAllotments, role, viewingSession]);
 
   useEffect(() => {
     if (!canApprove) {
@@ -247,8 +270,10 @@ export const LeaveManagementView: React.FC = () => {
     return Math.max(1, diff);
   }, [isHalfDaySelected, startDate, endDate]);
 
+  const paidLeaveAllotment = myAllotmentData?.allotment || null;
+
   const openApplyModal = () => {
-    setLeaveType('Casual Leave');
+    setLeaveType('Paid Leave');
     setDurationType('Full Day');
     setStartDate(TODAY_ISO);
     setEndDate(TODAY_ISO);
@@ -293,7 +318,7 @@ export const LeaveManagementView: React.FC = () => {
       );
       setApplyOpen(false);
       showToast('Leave request submitted');
-      await fetchLeaves();
+      await Promise.all([fetchLeaves(), fetchMyAllotments()]);
       void refreshData();
     } catch (err) {
       setApplyError(
@@ -322,7 +347,7 @@ export const LeaveManagementView: React.FC = () => {
       setRejectMode(false);
       setReviewNote('');
       showToast(`Leave request ${decision.toLowerCase()}`);
-      await fetchLeaves();
+      await Promise.all([fetchLeaves(), fetchMyAllotments()]);
       void refreshData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to update leave request');
@@ -339,7 +364,7 @@ export const LeaveManagementView: React.FC = () => {
         {method: 'PATCH'},
       );
       showToast('Leave request cancelled');
-      await fetchLeaves();
+      await Promise.all([fetchLeaves(), fetchMyAllotments()]);
       void refreshData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to cancel leave request');
@@ -360,11 +385,18 @@ export const LeaveManagementView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              disabled={loading}
-              onClick={() => void fetchLeaves()}
+              disabled={loading || allotmentLoading}
+              onClick={() => {
+                void fetchLeaves();
+                void fetchMyAllotments();
+              }}
               className={secondaryButtonClassName}
             >
-              <RefreshCw className={`w-4 h-4 text-[#6D28D9] ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 text-[#6D28D9] ${
+                  loading || allotmentLoading ? 'animate-spin' : ''
+                }`}
+              />
               <span>Refresh</span>
             </button>
             {canApplyLeave && (
@@ -419,6 +451,136 @@ export const LeaveManagementView: React.FC = () => {
           />
         )}
       </div>
+
+      {/* My Paid Leave Balance (visible to staff with app access) */}
+      {canApplyLeave && myAllotmentData && myAllotmentData.hasAppAccess && (
+        paidLeaveAllotment ? (
+          <div className="luxury-card rounded-3xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#EFEBF5] bg-[#FAF8FF] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0">
+                  <CalendarCheck2 className="w-4 h-4" />
+                </span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900">My Paid Leave Balance</h2>
+                    <StatusLabel
+                      label={paidLeaveAllotment.period === 'monthly' ? 'Monthly' : 'Yearly'}
+                      tone={paidLeaveAllotment.period === 'monthly' ? 'sky' : 'lavender'}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {paidLeaveAllotment.periodLabel} · Allotted by Owner
+                  </p>
+                </div>
+              </div>
+              <StatusLabel
+                label={`${formatLeaveDays(paidLeaveAllotment.remainingDays)} remaining`}
+                tone={paidLeaveAllotment.remainingDays < 0 ? 'rose' : 'emerald'}
+              />
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                <div className="rounded-2xl bg-[#FAF9FC] border border-[#EFEBF5] px-3.5 py-2.5">
+                  <span className="text-[11px] text-slate-500 block">
+                    Allotted ({paidLeaveAllotment.period === 'monthly' ? 'Monthly' : 'Yearly'})
+                  </span>
+                  <strong className="text-base font-bold text-slate-900">
+                    {formatLeaveDays(paidLeaveAllotment.allottedDays)}
+                  </strong>
+                  <span className="text-[11px] text-slate-400 ml-1">
+                    {paidLeaveAllotment.period === 'monthly' ? 'days/mo' : 'days/yr'}
+                  </span>
+                </div>
+                <div className="rounded-2xl bg-[#EFF6FF]/70 border border-[#BFDBFE] px-3.5 py-2.5">
+                  <span className="text-[11px] text-[#1D4ED8] block">Used</span>
+                  <strong className="text-base font-bold text-[#1D4ED8]">
+                    {formatLeaveDays(paidLeaveAllotment.usedDays)}
+                  </strong>
+                  <span className="text-[11px] text-slate-500 ml-1">days</span>
+                </div>
+                <div className="rounded-2xl bg-[#FEF9E7] border border-[#FDE68A] px-3.5 py-2.5">
+                  <span className="text-[11px] text-[#B45309] block">Pending</span>
+                  <strong className="text-base font-bold text-[#B45309]">
+                    {formatLeaveDays(paidLeaveAllotment.pendingDays)}
+                  </strong>
+                  <span className="text-[11px] text-slate-500 ml-1">days</span>
+                </div>
+                <div
+                  className={`rounded-2xl border px-3.5 py-2.5 ${
+                    paidLeaveAllotment.remainingDays < 0
+                      ? 'bg-[#FFF1F3] border-[#FECDD6]'
+                      : 'bg-[#ECFDF5] border-[#A7F3D0]'
+                  }`}
+                >
+                  <span
+                    className={`text-[11px] block ${
+                      paidLeaveAllotment.remainingDays < 0
+                        ? 'text-[#BE123C]'
+                        : 'text-[#047857]'
+                    }`}
+                  >
+                    Remaining
+                  </span>
+                  <strong
+                    className={`text-base font-bold ${
+                      paidLeaveAllotment.remainingDays < 0
+                        ? 'text-[#BE123C]'
+                        : 'text-[#047857]'
+                    }`}
+                  >
+                    {formatLeaveDays(paidLeaveAllotment.remainingDays)}
+                  </strong>
+                  <span className="text-[11px] text-slate-500 ml-1">days</span>
+                </div>
+              </div>
+
+              {(() => {
+                const pct =
+                  paidLeaveAllotment.allottedDays > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (paidLeaveAllotment.usedDays / paidLeaveAllotment.allottedDays) * 100,
+                        ),
+                      )
+                    : paidLeaveAllotment.usedDays > 0
+                      ? 100
+                      : 0;
+                return (
+                  <div className="h-2 rounded-full bg-[#EFEBF5] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        paidLeaveAllotment.remainingDays < 0
+                          ? 'bg-[#E11D48]'
+                          : pct >= 80
+                            ? 'bg-[#F59E0B]'
+                            : 'bg-[#10B981]'
+                      }`}
+                      style={{width: `${pct}%`}}
+                    />
+                  </div>
+                );
+              })()}
+
+              {paidLeaveAllotment.note && (
+                <p className="text-[11px] text-slate-500 italic">{paidLeaveAllotment.note}</p>
+              )}
+
+              <LeaveTrackingDetails data={myAllotmentData} defaultOpen />
+            </div>
+          </div>
+        ) : myAllotmentData.staffId ? (
+          <div className="rounded-2xl border border-[#EFEBF5] bg-[#FAF8FF] px-4 py-3 text-xs text-slate-600 flex items-center gap-2">
+            <CalendarCheck2 className="w-4 h-4 text-[#6D28D9] shrink-0" />
+            <span>
+              No paid leave allotment has been assigned by the Owner for session{' '}
+              <strong>{myAllotmentData.academicYear}</strong> yet. Your paid leave balance will appear here once updated.
+            </span>
+          </div>
+        ) : null
+      )}
 
       {/* Tabs & Filters */}
       <div className="luxury-card rounded-3xl border border-[#EAE6F0] bg-white p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -781,6 +943,27 @@ export const LeaveManagementView: React.FC = () => {
               tone="peach"
               options={LEAVE_TYPES.map((t) => ({value: t, label: t}))}
             />
+            {paidLeaveAllotment && (
+              <div className="mt-2 rounded-xl border border-[#EFEBF5] bg-[#FAF9FC] px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                <span className="text-slate-600">
+                  Paid Leave ({paidLeaveAllotment.period === 'monthly' ? 'Monthly' : 'Yearly'}):{' '}
+                  <strong>{formatLeaveDays(paidLeaveAllotment.allottedDays)}</strong> allotted ·{' '}
+                  <strong>{formatLeaveDays(paidLeaveAllotment.usedDays)}</strong> used
+                  {paidLeaveAllotment.pendingDays > 0
+                    ? ` · ${formatLeaveDays(paidLeaveAllotment.pendingDays)} pending`
+                    : ''}
+                </span>
+                <span
+                  className={`font-bold ${
+                    paidLeaveAllotment.remainingDays < 0
+                      ? 'text-[#BE123C]'
+                      : 'text-[#047857]'
+                  }`}
+                >
+                  Remaining: {formatLeaveDays(paidLeaveAllotment.remainingDays)} day(s)
+                </span>
+              </div>
+            )}
           </div>
 
           <div>
@@ -848,9 +1031,23 @@ export const LeaveManagementView: React.FC = () => {
           </div>
 
           {computedDays > 0 && (
-            <div className="rounded-xl border border-[#DDD6FE] bg-[#F5F3FF]/70 px-3.5 py-2 text-xs font-medium text-[#5B21B6]">
-              Total Leave Duration: <strong>{computedDays}</strong>{' '}
-              {computedDays === 1 || computedDays === 0.5 ? 'day' : 'days'} ({durationType})
+            <div className="space-y-2">
+              <div className="rounded-xl border border-[#DDD6FE] bg-[#F5F3FF]/70 px-3.5 py-2 text-xs font-medium text-[#5B21B6]">
+                Total Leave Duration: <strong>{computedDays}</strong>{' '}
+                {computedDays === 1 || computedDays === 0.5 ? 'day' : 'days'} ({durationType})
+              </div>
+              {paidLeaveAllotment && computedDays > paidLeaveAllotment.remainingDays && (
+                <div className="rounded-xl border border-[#FDE68A] bg-[#FEF9E7] px-3.5 py-2 text-xs font-medium text-[#92400E] flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Exceeds your remaining {paidLeaveAllotment.period === 'monthly' ? 'monthly' : 'yearly'} paid leave balance by{' '}
+                    <strong>
+                      {formatLeaveDays(computedDays - Math.max(0, paidLeaveAllotment.remainingDays))}
+                    </strong>{' '}
+                    day(s).
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

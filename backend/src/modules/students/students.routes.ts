@@ -4,9 +4,11 @@ import {
   bulkStudentsSchema,
   createStudentSchema,
   promoteStudentSchema,
+  shiftStudentsBranchSchema,
   studentsRepository,
   studentsService,
   updateStudentFeeSchema,
+  updateParentProfileSchema,
   updateStudentPhotoSchema,
   updateStudentSchema,
 } from './students.service.js';
@@ -212,6 +214,19 @@ studentsRouter.post(
 );
 
 studentsRouter.post(
+  '/shift-branch',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = shiftStudentsBranchSchema.parse(req.body);
+      res.json(await studentsService.shiftBranch(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.post(
   '/:id/promote',
   requireRoles('super_admin', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
@@ -231,6 +246,18 @@ studentsRouter.patch(
     try {
       const parsed = updateStudentPhotoSchema.parse(req.body);
       res.json(await studentsService.updatePhoto(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentsRouter.patch(
+  '/:id/parent-profile',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateParentProfileSchema.parse(req.body);
+      res.json(await studentsService.updateParentProfile(String(req.params.id), parsed, req.actor));
     } catch (err) {
       next(err);
     }

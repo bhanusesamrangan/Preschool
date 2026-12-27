@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bell, CalendarOff, ChevronRight, Clock, Megaphone, PackageCheck, ReceiptIndianRupee, UserCheck } from 'lucide-react';
+import { Bell, CalendarOff, Camera, ChevronRight, Clock, Megaphone, PackageCheck, ReceiptIndianRupee, Ticket, UserCheck } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useERP } from '../context/ERPContext';
 import { isSuperOrAdminRole, NavSection, StaffLeaveRequestItem } from '../types/erp';
@@ -27,8 +27,10 @@ export const NotificationMenu: React.FC<{
     students,
     staff,
     circulars,
+    schoolActivities,
     staffRegularizations,
     inventoryTransfers,
+    couponTransferRequests,
     getBranchName,
   } = useERP();
 
@@ -178,32 +180,79 @@ export const NotificationMenu: React.FC<{
           });
         }
       }
+      for (const req of couponTransferRequests) {
+        const isVisible =
+          req.status === 'Pending' &&
+          (role === 'branch_head'
+            ? req.branchId === branchHeadBranchId
+            : effectiveBranch === 'ALL' || req.branchId === effectiveBranch);
+        if (isVisible) {
+          list.push({
+            id: `cpntrf-${req.id}`,
+            label: 'Coupon→Fee',
+            title: `${req.studentName} · ${req.feeHeadName}`,
+            meta: `${req.couponCode} · ${formatINR(req.amount)} · ${req.branchName}`,
+            badgeClass: 'bg-[#EDE9FE] text-[#6D28D9]',
+            icon: Ticket,
+          });
+        }
+      }
     }
     return list;
-  }, [isOwner, ownerLeaveItems, canSeeRequests, isAdminTier, role, branchHeadBranchId, transactions, students, staff, staffRegularizations, inventoryTransfers, effectiveBranch, getBranchName]);
+  }, [isOwner, ownerLeaveItems, canSeeRequests, isAdminTier, role, branchHeadBranchId, transactions, students, staff, staffRegularizations, inventoryTransfers, couponTransferRequests, effectiveBranch, getBranchName]);
 
   const fallbackNotices = useMemo<ShortNoticeItem[]>(() => {
     if (isOwner || items.length > 0) return [];
-    return circulars
-      .filter(
-        (c) =>
-          c.targetBranchId === 'ALL' ||
-          effectiveBranch === 'ALL' ||
-          c.targetBranchId === effectiveBranch,
-      )
-      .slice(0, 3)
-      .map((c) => ({
-        id: `cir-${c.id}`,
-        label: c.priority === 'Important' ? 'Important' : 'Notice',
-        title: c.title,
-        meta: c.body,
-        badgeClass: 'bg-[#EFF6FF] text-[#1D4ED8]',
-        icon: Megaphone,
-      }));
-  }, [items.length, circulars, effectiveBranch]);
+    const feed: ShortNoticeItem[] = [];
+    for (const act of schoolActivities.slice(0, 2)) {
+      if (
+        act.branchId === 'ALL' ||
+        effectiveBranch === 'ALL' ||
+        act.branchId === effectiveBranch
+      ) {
+        feed.push({
+          id: `act-${act.id}`,
+          label: 'Activity',
+          title: act.title,
+          meta: act.description,
+          badgeClass: 'bg-[#FFE4E8] text-[#BE123C]',
+          icon: Camera,
+        });
+      }
+    }
+    for (const c of circulars) {
+      if (role === 'parent' && (c.audience === 'staff_only' || c.publishedByRole === 'owner')) {
+        continue;
+      }
+      if (
+        c.targetBranchId === 'ALL' ||
+        effectiveBranch === 'ALL' ||
+        c.targetBranchId === effectiveBranch ||
+        c.audience === 'staff_only'
+      ) {
+        feed.push({
+          id: `cir-${c.id}`,
+          label:
+            c.publishedByRole === 'owner'
+              ? 'Owner Notice'
+              : c.priority === 'Important'
+                ? 'Important'
+                : 'Notice',
+          title: c.title,
+          meta: c.body,
+          badgeClass:
+            c.publishedByRole === 'owner' || c.audience === 'staff_only'
+              ? 'bg-[#EDE9FE] text-[#6D28D9]'
+              : 'bg-[#EFF6FF] text-[#1D4ED8]',
+          icon: Megaphone,
+        });
+      }
+    }
+    return feed.slice(0, 4);
+  }, [isOwner, items.length, schoolActivities, circulars, effectiveBranch, role]);
 
   const previewItems = (items.length > 0 ? items : fallbackNotices).slice(0, 4);
-  const pendingCount = items.length;
+  const pendingCount = role === 'parent' ? fallbackNotices.length : items.length;
   const isActive = activeSection === 'notifications';
 
   const handleMouseEnter = () => {

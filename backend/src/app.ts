@@ -20,6 +20,7 @@ import {attendanceService} from './modules/attendance/attendance.service.js';
 import {attendanceRouter} from './modules/attendance/attendance.routes.js';
 import {feesService} from './modules/fees/fees.service.js';
 import {feesRouter} from './modules/fees/fees.routes.js';
+import {canActorScanStoreQr, storeCouponsService} from './modules/fees/storeCoupons.service.js';
 import {diaryService} from './modules/diary/diary.service.js';
 import {diaryRouter} from './modules/diary/diary.routes.js';
 import {timetableService} from './modules/timetable/timetable.service.js';
@@ -61,12 +62,15 @@ export function createApp() {
       ((method === 'PATCH' || method === 'DELETE') &&
         /^\/api\/operations\/expenses\/[^/]+$/.test(p)) ||
       (method === 'PATCH' && /^\/api\/operations\/staff\/[^/]+\/salary$/.test(p)) ||
+      (method === 'PUT' && /^\/api\/operations\/staff\/[^/]+\/leave-allotments$/.test(p)) ||
       (method === 'POST' && p === '/api/operations/salary-sheets') ||
       ((method === 'PATCH' || method === 'DELETE') &&
         /^\/api\/operations\/salary-sheets\/[^/]+$/.test(p)) ||
       (method === 'POST' && /^\/api\/operations\/salary-sheets\/[^/]+\/mark-done$/.test(p)) ||
       (method === 'PATCH' && /^\/api\/operations\/leaves\/[^/]+\/decision$/.test(p)) ||
       (method === 'PATCH' && /^\/api\/operations\/staff\/[^/]+\/leave$/.test(p)) ||
+      (method === 'POST' && p === '/api/diary/circulars') ||
+      (method === 'DELETE' && /^\/api\/diary\/circulars\/[^/]+$/.test(p)) ||
       (method === 'POST' && p === '/api/storage/upload') ||
       (method === 'PATCH' && p === '/api/auth/profile') ||
       (method === 'POST' && p === '/api/auth/verify-login');
@@ -223,13 +227,16 @@ export function createApp() {
         feeStructures,
         transactions,
         diaryEntries,
-        syllabusItems,
         circulars,
+        schoolActivities,
         timetableEntries,
         staff,
         expenses,
         inventory,
         inventoryTransfers,
+        storeCoupons,
+        couponTransferRequests,
+        canScanStoreQr,
         auditLogs,
         daycareChildren,
         daycarePayments,
@@ -253,13 +260,18 @@ export function createApp() {
         feesService.listStructures(req.actor),
         feesService.listTransactions(req.actor),
         diaryService.listEntries(req.actor),
-        diaryService.listSyllabus(req.actor),
         diaryService.listCirculars(req.actor),
+        role === 'owner' ? Promise.resolve([]) : diaryService.listActivities(req.actor),
         timetableService.list(req.actor),
         canSeeOps ? operationsService.listStaff(req.actor) : Promise.resolve([]),
         role === 'owner' ? operationsService.listExpenses(req.actor) : Promise.resolve([]),
         canSeeOps ? operationsService.listInventory(req.actor) : Promise.resolve([]),
         canSeeOps ? operationsService.listInventoryTransfers(req.actor) : Promise.resolve([]),
+        storeCouponsService.listCoupons(req.actor),
+        role === 'parent' || canSeeOps
+          ? storeCouponsService.listTransferRequests(req.actor)
+          : Promise.resolve([]),
+        canActorScanStoreQr(pool, req.actor).then((r) => r.allowed),
         canSeeAudit ? auditRepository.list(branchScope) : Promise.resolve([]),
         canSeeDaycare ? daycareService.listChildren(req.actor) : Promise.resolve([]),
         canSeeDaycare ? daycareService.listPayments(req.actor) : Promise.resolve([]),
@@ -277,6 +289,7 @@ export function createApp() {
         actor: {
           ...req.actor,
           name: profile.displayName || req.actor.name,
+          canScanStoreQr,
         },
         profile,
         globalActiveSession,
@@ -293,13 +306,15 @@ export function createApp() {
         feeStructures,
         transactions,
         diaryEntries,
-        syllabusItems,
         circulars,
+        schoolActivities,
         timetableEntries,
         staff,
         expenses,
         inventory,
         inventoryTransfers,
+        storeCoupons,
+        couponTransferRequests,
         auditLogs,
         daycareChildren,
         daycarePayments,

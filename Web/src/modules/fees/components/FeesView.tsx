@@ -53,6 +53,7 @@ import {
   StudentHeadLedgerRow,
 } from '../../../shared/utils/formatters';
 import {StudentFeeModifyModal} from '../../../shared/components/StudentFeeModifyModal';
+import {StoreCouponsPanel} from '../../students/components/StoreCouponsPanel';
 import {
   EmptyState,
   FieldLabel,
@@ -63,6 +64,7 @@ import {
   Modal,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -744,6 +746,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
           amount: resolvedParentPayAmount,
           feeHead: effectiveParentHeads.join(' + '),
           feeHeads: effectiveParentHeads,
+          headAllocations: parentAllocation.allocatedByHead,
           gatewayChannel: parentGatewayChannel,
         });
         setParentGatewayOpen(false);
@@ -777,7 +780,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
           {/* LEFT: Compact KPI Cards Above + Progress & Fee Breakdown Below */}
           <div className="lg:col-span-5 flex flex-col gap-2.5">
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               <KpiCard
                 size="xxs"
                 tone="lavender"
@@ -1007,6 +1010,14 @@ export const FeesView: React.FC<FeesViewProps> = ({
             </div>
           )}
         </div>
+
+        <StoreCouponsPanel
+          student={child}
+          isParentView
+          filter="history"
+          hideWhenEmpty
+          className=""
+        />
 
         {daycareChildren.some((dc) => dc.billingType === 'hourly') && (
           <div className="space-y-2">
@@ -1311,6 +1322,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
         paymentMode: payMode,
         feeHead: joinedFeeHeads,
         feeHeads: effectiveFeeHeads,
+        headAllocations: allocation?.allocatedByHead,
         remarks: payRemarks,
         screenshotUrl: payMode === 'Cheque' ? confirmedScreenshotUrl : null,
       });
@@ -3209,7 +3221,9 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
               <p className="text-sm font-bold text-slate-900">Sanskar Pre-school and Daycare</p>
               <p className="text-xs font-semibold text-slate-700">{branch?.name || 'Main Branch'}</p>
               <p className="text-xs text-slate-500 mt-0.5">{branch?.address}</p>
-              <p className="text-xs text-slate-500">{branch?.phone}</p>
+              <p className="text-xs text-slate-500">
+                <PhoneLink phone={branch?.phone} fallback="" />
+              </p>
             </div>
             <div className="text-right">
               <span
@@ -3318,7 +3332,7 @@ const ReceiptModal: React.FC<{tx: FeeTransaction | null; onClose: () => void}> =
               <Send className="w-3.5 h-3.5 shrink-0" />
               <span>
                 Auto-forwarded to parent <strong>{stu.parentName}</strong> (
-                {stu.parentEmail || stu.parentPhone})
+                {stu.parentEmail ? stu.parentEmail : <PhoneLink phone={stu.parentPhone} />})
               </span>
             </div>
           )}

@@ -27,6 +27,7 @@ import {
   Modal,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -645,7 +646,9 @@ export const BranchesView: React.FC<{
                 <p className="text-[11px] font-bold text-slate-400">
                   Phone Number
                 </p>
-                <p className="font-semibold text-slate-900 mt-1">{activeBranch.phone}</p>
+                <p className="font-semibold text-slate-900 mt-1">
+                  <PhoneLink phone={activeBranch.phone} />
+                </p>
                 <p className="text-xs text-slate-500 mt-0.5">Front desk contact</p>
               </div>
             </div>
@@ -899,7 +902,9 @@ export const BranchesView: React.FC<{
                       </td>
 
                       <td className="py-4 px-5 max-w-[260px]">
-                        <p className="font-medium text-slate-800">{br.phone}</p>
+                        <p className="font-medium text-slate-800">
+                          <PhoneLink phone={br.phone} />
+                        </p>
                         <p className="text-xs text-slate-500 truncate">{br.address}</p>
                       </td>
 
@@ -1020,7 +1025,7 @@ export const BranchesView: React.FC<{
                     <p className="text-xs font-medium text-slate-700">{br.address}</p>
                     <p className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                      <span>{br.phone}</span>
+                      <PhoneLink phone={br.phone} />
                     </p>
 
                     <div
@@ -1122,7 +1127,7 @@ export const BranchesView: React.FC<{
                       <p className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 truncate">
                           <Phone className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                          <span>{br.phone}</span>
+                          <PhoneLink phone={br.phone} />
                         </span>
                         <span className="text-[11px] font-semibold text-slate-700 shrink-0">
                           {br.receiptPrefix}

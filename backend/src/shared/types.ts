@@ -48,6 +48,7 @@ export interface ActorContext {
     teacherName: string;
   };
   parentStudentId: string;
+  canScanStoreQr?: boolean;
   requestedAcademicYear?: string;
 }
 

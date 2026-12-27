@@ -26,10 +26,12 @@ import {
 import {
   getDivisionTone,
   KpiCard,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
 } from '../../../shared/components/SharedUI';
+import {MyPaidLeaveWidget} from '../../operations/components/StaffLeaveAllotmentCard';
 
 export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) => void}> = ({
   onNavigate,
@@ -239,6 +241,8 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
         />
       </section>
 
+      <MyPaidLeaveWidget onOpenLeaves={() => onNavigate('leaves')} />
+
       {/* Multi-Role Class Teacher Section when Branch Head is also a Class Teacher */}
       {isAlsoClassTeacher && (
         <section className="luxury-card rounded-3xl overflow-hidden border-t-[3px] border-t-[#86EFAC]">
@@ -267,7 +271,7 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                 className={primaryButtonClassName}
               >
                 <BookOpenCheck className="w-4 h-4" />
-                <span>Write Daily Diary</span>
+                <span>Add Study Note</span>
               </button>
             </div>
           </div>
@@ -289,7 +293,8 @@ export const BranchHeadDashboard: React.FC<{onNavigate: (section: NavSection) =>
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 truncate">{stu.name}</p>
                       <p className="text-xs text-slate-500 truncate">
-                        {stu.admissionNo} · Parent: {stu.parentName} ({stu.parentPhone})
+                        {stu.admissionNo} · Parent: {stu.parentName} (
+                        <PhoneLink phone={stu.parentPhone} />)
                       </p>
                     </div>
                     <StatusLabel

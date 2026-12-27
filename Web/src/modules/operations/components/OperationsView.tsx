@@ -5,9 +5,12 @@ import {
   CheckCircle2,
   ChevronRight,
   History,
+  IndianRupee,
   Package,
   PackageCheck,
+  Pencil,
   Plus,
+  QrCode,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -32,6 +35,7 @@ import {
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
 import {InventoryItemDetailView} from './InventoryItemDetailView';
+import {StoreCouponScannerPanel} from './StoreCouponScannerModal';
 
 const INV_CATEGORIES: InventoryCategory[] = [
   'Uniforms',
@@ -62,10 +66,13 @@ export const OperationsView: React.FC<{
     selectedBranchId,
     branchHeadBranchId,
     branches,
+    feeHeads,
     inventory,
     inventoryTransfers,
+    canScanStoreQr,
     getBranchName,
     addInventoryItem,
+    updateInventoryPrice,
     addInventoryStock,
     transferInventoryStock,
     verifyInventoryTransfer,
@@ -103,7 +110,8 @@ export const OperationsView: React.FC<{
 
   // Create New Item modal state
   const [invModalOpen, setInvModalOpen] = useState(false);
-  const [iName, setIName] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [iFeeHeadId, setIFeeHeadId] = useState('');
   const [iCategory, setICategory] = useState<InventoryCategory>('Uniforms');
   const [iQty, setIQty] = useState('20');
   const [iReorder, setIReorder] = useState('10');
@@ -115,6 +123,12 @@ export const OperationsView: React.FC<{
   const [addNote, setAddNote] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
   const [addingStock, setAddingStock] = useState(false);
+
+  // Edit Item Cost modal state
+  const [editPriceItem, setEditPriceItem] = useState<InventoryItem | null>(null);
+  const [editPriceVal, setEditPriceVal] = useState('');
+  const [editPriceError, setEditPriceError] = useState<string | null>(null);
+  const [savingPrice, setSavingPrice] = useState(false);
 
   // Transfer Stock modal state
   const [transferItem, setTransferItem] = useState<InventoryItem | null>(null);
@@ -141,6 +155,26 @@ export const OperationsView: React.FC<{
   const commonInventory = useMemo(
     () => inventory.filter((i) => isCommonItem(i)),
     [inventory],
+  );
+
+  const couponFeeHeads = useMemo(
+    () => feeHeads.filter((h) => h.isActive && Boolean(h.isStoreCoupon)),
+    [feeHeads],
+  );
+
+  const mainStoreFeeHeadIds = useMemo(
+    () =>
+      new Set(
+        commonInventory
+          .map((i) => i.feeHeadId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [commonInventory],
+  );
+
+  const availableCouponFeeHeads = useMemo(
+    () => couponFeeHeads.filter((h) => !mainStoreFeeHeadIds.has(h.id)),
+    [couponFeeHeads, mainStoreFeeHeadIds],
   );
 
   const branchInventory = useMemo(
@@ -222,6 +256,7 @@ export const OperationsView: React.FC<{
   };
 
   const openAddItemModal = () => {
+    setIFeeHeadId(availableCouponFeeHeads[0]?.id || '');
     setInvModalOpen(true);
   };
 
@@ -230,6 +265,35 @@ export const OperationsView: React.FC<{
     setAddQty('1');
     setAddNote('');
     setAddError(null);
+  };
+
+  const openEditPriceModal = (item: InventoryItem) => {
+    setEditPriceItem(item);
+    setEditPriceVal(String(item.unitPrice ?? 0));
+    setEditPriceError(null);
+  };
+
+  const handleSavePriceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPriceItem || savingPrice) return;
+    const parsed = Number(editPriceVal);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setEditPriceError('Enter a valid non-negative item cost.');
+      return;
+    }
+    setSavingPrice(true);
+    setEditPriceError(null);
+    try {
+      await updateInventoryPrice(editPriceItem.id, Math.round(parsed));
+      setEditPriceItem(null);
+      setDetailRefreshKey((k) => k + 1);
+    } catch (err) {
+      setEditPriceError(
+        err instanceof Error ? err.message : 'Unable to update item cost.',
+      );
+    } finally {
+      setSavingPrice(false);
+    }
   };
 
   const openTransferModal = (item: InventoryItem) => {
@@ -255,17 +319,17 @@ export const OperationsView: React.FC<{
 
   const handleCreateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!iName.trim() || !canManageCommon) return;
+    if (!iFeeHeadId || !canManageCommon) return;
     await addInventoryItem({
       branchId: 'COMMON',
       isCommon: true,
-      itemName: iName.trim(),
+      feeHeadId: iFeeHeadId,
       category: iCategory,
       stockQty: Number(iQty) || 0,
       reorderLevel: Number(iReorder) || 10,
       unitPrice: Number(iPrice) || 500,
     });
-    setIName('');
+    setIFeeHeadId('');
     setInvModalOpen(false);
     setTab('common');
   };
@@ -439,8 +503,29 @@ export const OperationsView: React.FC<{
                       <td className="py-3.5 px-4 text-right text-xs tabular-nums text-slate-500">
                         {item.reorderLevel}
                       </td>
-                      <td className="py-3.5 px-4 text-right text-xs font-semibold tabular-nums text-slate-700">
-                        {formatINR(item.unitPrice)}
+                      <td
+                        className="py-3.5 px-4 text-right text-xs font-semibold tabular-nums text-slate-700"
+                        onClick={(e) => {
+                          if (canManageCommon && isCommonMode) {
+                            e.stopPropagation();
+                            openEditPriceModal(item);
+                          }
+                        }}
+                      >
+                        {canManageCommon && isCommonMode ? (
+                          <button
+                            type="button"
+                            title="Edit item cost"
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#EDE9FE] transition-colors ${
+                              item.unitPrice > 0 ? 'text-slate-800' : 'text-[#B45309] bg-[#FEF9E7]'
+                            }`}
+                          >
+                            <span>{item.unitPrice > 0 ? formatINR(item.unitPrice) : 'Set Cost'}</span>
+                            <Pencil className="w-3 h-3 text-[#6D28D9]" />
+                          </button>
+                        ) : (
+                          formatINR(item.unitPrice)
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <StatusLabel
@@ -536,6 +621,16 @@ export const OperationsView: React.FC<{
                     className="pt-2.5 border-t border-[#F2EEF7] flex items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    {isCommonMode && canManageCommon && (
+                      <button
+                        type="button"
+                        onClick={() => openEditPriceModal(item)}
+                        className="min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl border border-[#FDE68A] bg-[#FEF9E7] px-2.5 py-1.5 text-xs font-semibold text-[#92400E]"
+                      >
+                        <IndianRupee className="w-3.5 h-3.5" />
+                        <span>Cost</span>
+                      </button>
+                    )}
                     {isCommonMode && (
                       <button
                         type="button"
@@ -585,12 +680,12 @@ export const OperationsView: React.FC<{
 
   const sharedModals = (
     <>
-      {/* Add New Item Modal (Main Store only) */}
+      {/* Add New Item Modal (Main Store only — mapped strictly to Store Item / Coupon fee heads) */}
       <Modal
         open={invModalOpen}
         onClose={() => setInvModalOpen(false)}
         title="Add Main Store Item"
-        subtitle="New stock items are added in the Main Store and transferred to branches"
+        subtitle="Select a fee head marked as Store Item / Coupon in Fee Setup"
       >
         <form onSubmit={handleCreateInventory} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -612,14 +707,24 @@ export const OperationsView: React.FC<{
           </div>
 
           <div>
-            <FieldLabel label="Item Name" required />
-            <input
-              value={iName}
-              onChange={(e) => setIName(e.target.value)}
-              placeholder="e.g. Playgroup Apron & Art Smock"
-              required
-              className={inputClassName}
-            />
+            <FieldLabel label="Store Item (Coupon Fee Head)" required />
+            {availableCouponFeeHeads.length === 0 ? (
+              <div className="rounded-2xl border border-[#FDE68A] bg-[#FEF9E7] px-3.5 py-3 text-xs text-[#92400E]">
+                {couponFeeHeads.length === 0
+                  ? 'No active fee heads are marked as Store Item / Coupon yet. Enable the Coupon checkbox on a fee head in Fee Setup first.'
+                  : 'All Store Item / Coupon fee heads are already added in Main Store. Use the Add button on the item row to restock.'}
+              </div>
+            ) : (
+              <PastelSelect
+                ariaLabel="Store Item Fee Head"
+                value={iFeeHeadId}
+                onChange={setIFeeHeadId}
+                options={availableCouponFeeHeads.map((h) => ({
+                  value: h.id,
+                  label: `${h.name} (Qty ${h.qtyPerStudent || 1}/student)`,
+                }))}
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-3">
@@ -663,7 +768,11 @@ export const OperationsView: React.FC<{
             >
               Cancel
             </button>
-            <button type="submit" className={primaryButtonClassName}>
+            <button
+              type="submit"
+              disabled={!iFeeHeadId || availableCouponFeeHeads.length === 0}
+              className={primaryButtonClassName}
+            >
               Save Item
             </button>
           </div>
@@ -1024,6 +1133,64 @@ export const OperationsView: React.FC<{
           </div>
         )}
       </Modal>
+
+      {/* Edit Item Cost Modal */}
+      <Modal
+        open={editPriceItem !== null}
+        onClose={() => {
+          if (!savingPrice) {
+            setEditPriceItem(null);
+            setEditPriceError(null);
+          }
+        }}
+        title="Update Item Cost"
+        subtitle={
+          editPriceItem
+            ? `${editPriceItem.itemName} · Synced across Main Store, branches & Parent Store Purchase`
+            : undefined
+        }
+        maxWidth="max-w-sm"
+      >
+        {editPriceItem && (
+          <form onSubmit={handleSavePriceSubmit} className="space-y-4">
+            <div>
+              <FieldLabel label="Item Cost per Unit (₹)" required />
+              <input
+                type="number"
+                min={0}
+                step={1}
+                required
+                value={editPriceVal}
+                onChange={(e) => setEditPriceVal(e.target.value)}
+                className={`${inputClassName} font-bold tabular-nums`}
+              />
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Parents see this price when purchasing this item directly from the Home screen. Set
+                a price above ₹0 to enable parent purchase.
+              </p>
+            </div>
+            {editPriceError && (
+              <p className="text-xs font-semibold text-[#BE123C] bg-[#FFF1F3] border border-[#FECDD6] rounded-xl px-3 py-2">
+                {editPriceError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingPrice}
+                onClick={() => setEditPriceItem(null)}
+                className={secondaryButtonClassName}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={savingPrice} className={primaryButtonClassName}>
+                <IndianRupee className="w-4 h-4" />
+                <span>{savingPrice ? 'Saving...' : 'Save Item Cost'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </>
   );
 
@@ -1036,6 +1203,7 @@ export const OperationsView: React.FC<{
           refreshKey={detailRefreshKey}
           onBack={closeDetail}
           onOpenAddStock={openAddStockModal}
+          onOpenEditPrice={canManageCommon ? openEditPriceModal : undefined}
           onOpenTransfer={openTransferModal}
           onDeleteItem={handleDeleteItem}
         />
@@ -1050,16 +1218,34 @@ export const OperationsView: React.FC<{
         eyebrow="Operations"
         title={isSingleBranchSelected ? `${getBranchName(effectiveBranch)} Store` : 'School Store'}
         subtitle={
-          isSingleBranchSelected
-            ? 'Branch store stock · Click any item row to view full stock history and students provided'
-            : 'Manage Main Store and branch stores · Click any item row for full stock history and student distribution'
+          role === 'owner'
+            ? isSingleBranchSelected
+              ? 'View-only branch store stock · Click any item row to view full stock history and students provided'
+              : 'View-only Main Store and branch stores · Click any item row for full stock history and student distribution'
+            : isSingleBranchSelected
+              ? 'Branch store stock · Click any item row to view full stock history and students provided'
+              : 'Manage Main Store and branch stores · Click any item row for full stock history and student distribution'
         }
         actions={
-          showAddButton ? (
-            <button type="button" onClick={openAddItemModal} className={primaryButtonClassName}>
-              <Plus className="w-4 h-4" />
-              <span>Add Item</span>
-            </button>
+          showAddButton || canScanStoreQr ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {canScanStoreQr && (
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className={secondaryButtonClassName}
+                >
+                  <QrCode className="w-4 h-4 text-[#6D28D9]" />
+                  <span>Scan Coupon QR</span>
+                </button>
+              )}
+              {showAddButton && (
+                <button type="button" onClick={openAddItemModal} className={primaryButtonClassName}>
+                  <Plus className="w-4 h-4" />
+                  <span>Add Item</span>
+                </button>
+              )}
+            </div>
           ) : undefined
         }
       />
@@ -1327,6 +1513,11 @@ export const OperationsView: React.FC<{
       )}
 
       {sharedModals}
+      <StoreCouponScannerPanel
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onRedeemed={() => setDetailRefreshKey((k) => k + 1)}
+      />
     </div>
   );
 };

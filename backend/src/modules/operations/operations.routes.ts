@@ -12,10 +12,12 @@ import {
   leaveDecisionSchema,
   operationsService,
   rejectInventoryTransferSchema,
+  saveStaffLeaveAllotmentsSchema,
   staffAttendanceSchema,
   staffLeaveSchema,
   transferInventorySchema,
   updateExpenseSchema,
+  updateInventoryPriceSchema,
   updateStaffAccessSchema,
   updateStaffProfileSchema,
   updateStaffRolesSchema,
@@ -28,6 +30,13 @@ import {
   updateSalarySheetSchema,
 } from './salarySheets.service.js';
 import {enforceBranchAccess, HttpError, requireRoles} from '../../middleware/requireRole.js';
+import {
+  decideCouponFeeTransferSchema,
+  purchaseStoreItemsSchema,
+  redeemStoreCouponSchema,
+  requestCouponFeeTransferSchema,
+  storeCouponsService,
+} from '../fees/storeCoupons.service.js';
 
 export const operationsRouter = Router();
 
@@ -143,6 +152,45 @@ operationsRouter.patch(
       const parsed = updateStaffSalarySchema.parse(req.body);
       res.json(
         await operationsService.updateStaffSalary(String(req.params.id), parsed, req.actor),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/staff/:id/leave-allotments',
+  requireRoles('owner', 'super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const session =
+        typeof req.query.academicYear === 'string' ? req.query.academicYear.trim() : undefined;
+      res.json(
+        await operationsService.getStaffLeaveAllotments(
+          String(req.params.id),
+          req.actor,
+          session,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.put(
+  '/staff/:id/leave-allotments',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = saveStaffLeaveAllotmentsSchema.parse(req.body);
+      res.json(
+        await operationsService.saveStaffLeaveAllotments(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
       );
     } catch (err) {
       next(err);
@@ -446,6 +494,25 @@ operationsRouter.patch(
   },
 );
 
+operationsRouter.patch(
+  '/inventory/:id/price',
+  requireRoles('super_admin', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateInventoryPriceSchema.parse(req.body);
+      res.json(
+        await operationsService.updateInventoryPrice(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 operationsRouter.post(
   '/inventory/:id/add',
   requireRoles('super_admin', 'branch_head', 'admin'),
@@ -586,6 +653,18 @@ operationsRouter.get(
   },
 );
 
+operationsRouter.get(
+  '/leaves/allotments/me',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await operationsService.getMyLeaveAllotments(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 operationsRouter.post(
   '/leaves',
   requireRoles('admin', 'branch_head', 'teacher'),
@@ -624,6 +703,123 @@ operationsRouter.patch(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await operationsService.cancelLeaveRequest(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// Store Coupons & Fee-Transfer Request Routes
+operationsRouter.get(
+  '/store-coupons',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const studentId =
+        typeof req.query.studentId === 'string' && req.query.studentId.trim()
+          ? req.query.studentId.trim()
+          : undefined;
+      res.json(await storeCouponsService.listCoupons(req.actor, studentId));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/store-coupons/catalog',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await storeCouponsService.getStoreCatalog(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/store-coupons/purchase',
+  requireRoles('parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = purchaseStoreItemsSchema.parse(req.body);
+      res.status(201).json(await storeCouponsService.purchaseStoreItems(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/store-coupons/lookup',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const code = typeof req.query.code === 'string' ? req.query.code : '';
+      res.json(await storeCouponsService.lookupCoupon(code, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/store-coupons/redeem',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = redeemStoreCouponSchema.parse(req.body);
+      res.json(await storeCouponsService.redeemCoupon(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/store-coupons/transfer-requests',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await storeCouponsService.listTransferRequests(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/store-coupons/:id/transfer-to-fee',
+  requireRoles('parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = requestCouponFeeTransferSchema.parse(req.body || {});
+      res.status(201).json(
+        await storeCouponsService.requestTransferToAcademicFee(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/store-coupons/transfer-requests/:id/decision',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = decideCouponFeeTransferSchema.parse(req.body);
+      res.json(
+        await storeCouponsService.decideTransferRequest(
+          String(req.params.id),
+          parsed,
+          req.actor,
+        ),
+      );
     } catch (err) {
       next(err);
     }

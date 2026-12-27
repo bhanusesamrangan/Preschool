@@ -12,26 +12,110 @@ import {
   getActiveAcademicSessionName,
   getGlobalActiveSessionName,
 } from '../../db/sessionPartitions.js';
+import {ensureStoreCouponSchema} from '../fees/storeCoupons.service.js';
 
 export const staffAttendanceSchema = z.object({
   todayStatus: z.enum(['Present', 'Absent', 'Half-Day', 'On Leave']),
 });
 
+export const STANDARD_LEAVE_TYPES = [
+  'Paid Leave',
+  'Casual Leave',
+  'Sick Leave',
+  'Earned Leave',
+  'Emergency Leave',
+  'Half-Day Leave',
+  'Short Leave',
+] as const;
+
+export const leaveAllotmentPeriodSchema = z.enum(['monthly', 'yearly']);
+
 export const createLeaveRequestSchema = z.object({
   branchId: z.string().optional(),
-  leaveType: z.enum([
-    'Casual Leave',
-    'Sick Leave',
-    'Earned Leave',
-    'Emergency Leave',
-    'Half-Day Leave',
-    'Short Leave',
-  ]),
+  leaveType: z.string().trim().min(2, 'Select a leave type').max(64),
   durationType: z.enum(['Full Day', 'First Half', 'Second Half']).default('Full Day'),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid start date is required'),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid end date is required'),
   reason: z.string().trim().min(3, 'Enter a reason for leave').max(400),
 });
+
+export const saveStaffLeaveAllotmentsSchema = z
+  .object({
+    academicYear: z.string().trim().min(4).max(32).optional(),
+    enabled: z.boolean().optional().default(true),
+    period: leaveAllotmentPeriodSchema.default('monthly'),
+    allottedDays: z
+      .number()
+      .min(0, 'Paid leave days cannot be negative')
+      .max(366, 'Paid leave days cannot exceed 366')
+      .refine(
+        (n) => Math.round(n * 2) === n * 2,
+        'Use whole or half days (e.g. 0.5, 1, 2.5).',
+      ),
+    note: z.string().trim().max(240).optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    if (val.enabled && val.period === 'monthly' && val.allottedDays > 31) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allottedDays'],
+        message: 'Monthly paid leave cannot exceed 31 days.',
+      });
+    }
+  });
+
+export interface StaffLeaveAllotmentRow {
+  id: string;
+  staffId: string;
+  academicYear: string;
+  leaveType: 'Paid Leave';
+  period: 'monthly' | 'yearly';
+  allottedDays: number;
+  usedDays: number;
+  pendingDays: number;
+  remainingDays: number;
+  periodLabel: string;
+  note: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface StaffLeaveMonthlyTrackItem {
+  monthKey: string;
+  label: string;
+  allottedDays: number | null;
+  usedDays: number;
+  pendingDays: number;
+  remainingDays: number | null;
+}
+
+export interface StaffLeaveHistoryTrackItem {
+  id: string;
+  leaveType: string;
+  durationType: 'Full Day' | 'First Half' | 'Second Half';
+  startDate: string;
+  endDate: string;
+  daysCount: number;
+  countedDaysInCycle: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedByName: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface StaffLeaveAllotmentResponse {
+  staffId: string | null;
+  staffName: string;
+  employeeCode: string;
+  hasAppAccess: boolean;
+  academicYear: string;
+  currentMonth: string;
+  allotment: StaffLeaveAllotmentRow | null;
+  monthlyBreakdown?: StaffLeaveMonthlyTrackItem[];
+  history?: StaffLeaveHistoryTrackItem[];
+}
 
 export const leaveDecisionSchema = z.object({
   decision: z.enum(['Approved', 'Rejected']),
@@ -67,8 +151,307 @@ async function ensureLeaveRequestsTable() {
   if (leaveTableEnsured) return;
   await pool.query(`
     ALTER TABLE demo_users ADD COLUMN IF NOT EXISTS email VARCHAR(160) NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS staff_leave_allotments (
+      id VARCHAR(64) PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+      staff_id VARCHAR(64) NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+      academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+      leave_type VARCHAR(64) NOT NULL DEFAULT 'Paid Leave',
+      period VARCHAR(16) NOT NULL DEFAULT 'yearly' CHECK (period IN ('monthly', 'yearly')),
+      allotted_days NUMERIC(5,1) NOT NULL DEFAULT 0 CHECK (allotted_days >= 0),
+      note VARCHAR(240) NOT NULL DEFAULT '',
+      updated_by VARCHAR(120) NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (staff_id, academic_year, leave_type)
+    );
+    ALTER TABLE staff_leave_allotments
+      ADD COLUMN IF NOT EXISTS period VARCHAR(16) NOT NULL DEFAULT 'yearly';
+    CREATE INDEX IF NOT EXISTS idx_staff_leave_allotments_staff_year
+      ON staff_leave_allotments(staff_id, academic_year);
   `);
   leaveTableEnsured = true;
+}
+
+function roundHalf(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function getMonthBounds(monthKey: string): {start: string; end: string; label: string} {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const startDate = new Date(Date.UTC(y, m - 1, 1));
+  const endDate = new Date(Date.UTC(y, m, 0));
+  const endDay = String(endDate.getUTCDate()).padStart(2, '0');
+  const label = startDate.toLocaleDateString('en-IN', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return {
+    start: `${yStr}-${mStr}-01`,
+    end: `${yStr}-${mStr}-${endDay}`,
+    label,
+  };
+}
+
+function countLeaveDaysInMonth(
+  req: {start_date: string; end_date: string; days_count: number},
+  monthStart: string,
+  monthEnd: string,
+): number {
+  if (req.end_date < monthStart || req.start_date > monthEnd) return 0;
+  if (req.start_date >= monthStart && req.end_date <= monthEnd) {
+    return roundHalf(Number(req.days_count || 0));
+  }
+  const overlapStart = req.start_date > monthStart ? req.start_date : monthStart;
+  const overlapEnd = req.end_date < monthEnd ? req.end_date : monthEnd;
+  const diff =
+    Math.round((Date.parse(overlapEnd) - Date.parse(overlapStart)) / 86_400_000) + 1;
+  return roundHalf(Math.max(0, diff));
+}
+
+async function findStaffForActor(
+  runner: Pick<PoolClient, 'query'>,
+  actor: ActorContext,
+): Promise<{
+  id: string;
+  name: string;
+  employee_code: string;
+  designation: string;
+  branch_id: string;
+  has_app_access: boolean;
+} | null> {
+  const userRes = await runner.query<{email: string; display_name: string}>(
+    `SELECT COALESCE(email, '') AS email, display_name FROM demo_users WHERE id = $1 LIMIT 1`,
+    [actor.userId],
+  );
+  const userEmail = userRes.rows[0]?.email || '';
+  const displayName = userRes.rows[0]?.display_name || actor.name;
+  const stRes = await runner.query<{
+    id: string;
+    name: string;
+    employee_code: string;
+    designation: string;
+    branch_id: string;
+    has_app_access: boolean;
+  }>(
+    `SELECT id, name, employee_code, designation, branch_id, COALESCE(has_app_access, TRUE) AS has_app_access
+     FROM staff_members
+     WHERE (NULLIF($1, '') IS NOT NULL AND (LOWER(email) = LOWER($1) OR LOWER(login_username) = LOWER($1)))
+        OR LOWER(name) = LOWER($2)
+     ORDER BY CASE
+       WHEN NULLIF($1, '') IS NOT NULL AND (LOWER(email) = LOWER($1) OR LOWER(login_username) = LOWER($1)) THEN 0
+       ELSE 1
+     END
+     LIMIT 1`,
+    [userEmail, displayName],
+  );
+  return stRes.rows[0] || null;
+}
+
+async function buildStaffLeaveAllotmentResponse(
+  runner: Pick<PoolClient, 'query'>,
+  staffRow: {
+    id: string;
+    name: string;
+    employee_code: string;
+    has_app_access: boolean;
+  },
+  academicYear: string,
+): Promise<StaffLeaveAllotmentResponse> {
+  const monthKey = currentMonthKey();
+  const monthBounds = getMonthBounds(monthKey);
+
+  const [allotmentRes, usageRes] = await Promise.all([
+    runner.query<{
+      id: string;
+      staffId: string;
+      academicYear: string;
+      period: string;
+      allottedDays: number;
+      note: string;
+      updatedBy: string;
+      updatedAt: string;
+    }>(
+      `SELECT
+         id,
+         staff_id AS "staffId",
+         academic_year AS "academicYear",
+         COALESCE(NULLIF(period, ''), 'yearly') AS period,
+         allotted_days::float AS "allottedDays",
+         COALESCE(note, '') AS note,
+         COALESCE(updated_by, '') AS "updatedBy",
+         updated_at::text AS "updatedAt"
+       FROM staff_leave_allotments
+       WHERE staff_id = $1
+         AND academic_year = $2
+         AND LOWER(leave_type) = 'paid leave'
+       LIMIT 1`,
+      [staffRow.id, academicYear],
+    ),
+    runner.query<{
+      id: string;
+      leave_type: string;
+      duration_type: string;
+      status: string;
+      start_date: string;
+      end_date: string;
+      days_count: number;
+      reason: string;
+      reviewed_by_name: string | null;
+      review_note: string;
+      reviewed_at: string | null;
+      created_at: string;
+    }>(
+      `SELECT
+         id,
+         leave_type,
+         COALESCE(NULLIF(duration_type, ''), 'Full Day') AS duration_type,
+         status,
+         start_date,
+         end_date,
+         days_count::float AS days_count,
+         COALESCE(reason, '') AS reason,
+         reviewed_by_name,
+         COALESCE(review_note, '') AS review_note,
+         reviewed_at::text AS reviewed_at,
+         created_at::text AS created_at
+       FROM staff_leave_requests
+       WHERE academic_year = $3
+         AND (staff_id = $1 OR (staff_id IS NULL AND LOWER(applicant_name) = LOWER($2)))
+       ORDER BY created_at DESC`,
+      [staffRow.id, staffRow.name, academicYear],
+    ),
+  ]);
+
+  const rawAllotment = allotmentRes.rows[0] || null;
+  const period: 'monthly' | 'yearly' =
+    rawAllotment?.period === 'monthly' ? 'monthly' : 'yearly';
+  const allottedDays = rawAllotment ? roundHalf(Number(rawAllotment.allottedDays || 0)) : 0;
+
+  // Build month-by-month tracking covering currentMonth + any month with leave activity
+  const activeMonths = new Set<string>([monthKey]);
+  for (const row of usageRes.rows) {
+    if (row.status !== 'Approved' && row.status !== 'Pending') continue;
+    const sYm = (row.start_date || '').slice(0, 7);
+    const eYm = (row.end_date || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(sYm)) activeMonths.add(sYm);
+    if (/^\d{4}-\d{2}$/.test(eYm)) activeMonths.add(eYm);
+  }
+  const sortedMonths = Array.from(activeMonths).sort((a, b) => b.localeCompare(a));
+
+  const monthlyBreakdown: StaffLeaveMonthlyTrackItem[] = sortedMonths.map((mk) => {
+    const b = getMonthBounds(mk);
+    let mUsed = 0;
+    let mPending = 0;
+    for (const row of usageRes.rows) {
+      if (row.status !== 'Approved' && row.status !== 'Pending') continue;
+      const d = countLeaveDaysInMonth(row, b.start, b.end);
+      if (d <= 0) continue;
+      if (row.status === 'Approved') mUsed = roundHalf(mUsed + d);
+      else mPending = roundHalf(mPending + d);
+    }
+    return {
+      monthKey: mk,
+      label: b.label,
+      allottedDays: rawAllotment && period === 'monthly' ? allottedDays : null,
+      usedDays: mUsed,
+      pendingDays: mPending,
+      remainingDays:
+        rawAllotment && period === 'monthly' ? roundHalf(allottedDays - mUsed) : null,
+    };
+  });
+
+  const history: StaffLeaveHistoryTrackItem[] = usageRes.rows.map((row) => {
+    const countedDaysInCycle =
+      row.status !== 'Approved' && row.status !== 'Pending'
+        ? 0
+        : rawAllotment && period === 'monthly'
+          ? countLeaveDaysInMonth(row, monthBounds.start, monthBounds.end)
+          : roundHalf(Number(row.days_count || 0));
+    return {
+      id: row.id,
+      leaveType: row.leave_type,
+      durationType:
+        row.duration_type === 'First Half' || row.duration_type === 'Second Half'
+          ? row.duration_type
+          : 'Full Day',
+      startDate: row.start_date,
+      endDate: row.end_date,
+      daysCount: roundHalf(Number(row.days_count || 0)),
+      countedDaysInCycle,
+      reason: row.reason,
+      status:
+        row.status === 'Approved' ||
+        row.status === 'Rejected' ||
+        row.status === 'Cancelled'
+          ? row.status
+          : 'Pending',
+      reviewedByName: row.reviewed_by_name,
+      reviewNote: row.review_note,
+      reviewedAt: row.reviewed_at,
+      createdAt: row.created_at,
+    };
+  });
+
+  if (!rawAllotment) {
+    return {
+      staffId: staffRow.id,
+      staffName: staffRow.name,
+      employeeCode: staffRow.employee_code || '',
+      hasAppAccess: staffRow.has_app_access !== false,
+      academicYear,
+      currentMonth: monthKey,
+      allotment: null,
+      monthlyBreakdown,
+      history,
+    };
+  }
+
+  let usedDays = 0;
+  let pendingDays = 0;
+  for (const row of usageRes.rows) {
+    if (row.status !== 'Approved' && row.status !== 'Pending') continue;
+    const days =
+      period === 'monthly'
+        ? countLeaveDaysInMonth(row, monthBounds.start, monthBounds.end)
+        : roundHalf(Number(row.days_count || 0));
+    if (days <= 0) continue;
+    if (row.status === 'Approved') {
+      usedDays = roundHalf(usedDays + days);
+    } else if (row.status === 'Pending') {
+      pendingDays = roundHalf(pendingDays + days);
+    }
+  }
+
+  const allotment: StaffLeaveAllotmentRow = {
+    id: rawAllotment.id,
+    staffId: rawAllotment.staffId,
+    academicYear: rawAllotment.academicYear,
+    leaveType: 'Paid Leave',
+    period,
+    allottedDays,
+    usedDays,
+    pendingDays,
+    remainingDays: roundHalf(allottedDays - usedDays),
+    periodLabel: period === 'monthly' ? monthBounds.label : `Session ${academicYear}`,
+    note: rawAllotment.note,
+    updatedBy: rawAllotment.updatedBy,
+    updatedAt: rawAllotment.updatedAt,
+  };
+
+  return {
+    staffId: staffRow.id,
+    staffName: staffRow.name,
+    employeeCode: staffRow.employee_code || '',
+    hasAppAccess: staffRow.has_app_access !== false,
+    academicYear,
+    currentMonth: monthKey,
+    allotment,
+    monthlyBreakdown,
+    history,
+  };
 }
 
 function normalizeLeaveApplicantRole(rawRole: string, rolesJson?: unknown): string {
@@ -328,6 +711,7 @@ export const updateStaffProfileSchema = z
 
 export const updateStaffAccessSchema = z.object({
   hasAppAccess: z.boolean(),
+  canScanStoreQr: z.boolean().optional(),
   email: z.string().trim().max(160).optional(),
   appBaseUrl: z.string().optional(),
 });
@@ -366,7 +750,7 @@ export const bulkStaffSchema = z.object({
   appBaseUrl: z.string().optional(),
 });
 
-const STAFF_RETURNING_COLS = `sm.id, sm.owner_id AS "ownerId", sm.employee_code AS "employeeCode", sm.name, sm.email, sm.designation, sm.branch_id AS "branchId", sm.phone, sm.roles, sm.assigned_class AS "assignedClass", sm.assigned_division AS "assignedDivision", COALESCE(sm.assigned_subjects, '[]'::jsonb) AS "assignedSubjects", sm.login_username AS "loginUsername", sm.temp_password AS "tempPassword", sm.credentials_sent_at AS "credentialsSentAt", sm.photo_url AS "photoUrl", COALESCE(NULLIF(sm.staff_type, ''), 'teaching') AS "staffType", COALESCE(sm.has_app_access, TRUE) AS "hasAppAccess", COALESCE(sm.bank_account_holder, '') AS "bankAccountHolder", COALESCE(sm.bank_name, '') AS "bankName", COALESCE(sm.bank_account_number, '') AS "bankAccountNumber", COALESCE(sm.bank_ifsc, '') AS "bankIfsc", COALESCE(sm.bank_branch_name, '') AS "bankBranchName", COALESCE(sm.upi_id, '') AS "upiId", COALESCE(sm.monthly_salary, 0)::int AS "monthlySalary", sm.salary_updated_at AS "salaryUpdatedAt", COALESCE(sm.salary_updated_by, '') AS "salaryUpdatedBy", COALESCE(sss.today_status, 'Not Marked') AS "todayStatus", COALESCE(sss.leave_status, 'None') AS "leaveStatus", COALESCE(sss.leave_reason, '') AS "leaveReason", COALESCE(NULLIF(TRIM(sm.joined_session), ''), '2026-27') AS "joinedSession"`;
+const STAFF_RETURNING_COLS = `sm.id, sm.owner_id AS "ownerId", sm.employee_code AS "employeeCode", sm.name, sm.email, sm.designation, sm.branch_id AS "branchId", sm.phone, sm.roles, sm.assigned_class AS "assignedClass", sm.assigned_division AS "assignedDivision", COALESCE(sm.assigned_subjects, '[]'::jsonb) AS "assignedSubjects", sm.login_username AS "loginUsername", sm.temp_password AS "tempPassword", sm.credentials_sent_at AS "credentialsSentAt", sm.photo_url AS "photoUrl", COALESCE(NULLIF(sm.staff_type, ''), 'teaching') AS "staffType", COALESCE(sm.has_app_access, TRUE) AS "hasAppAccess", COALESCE(sm.can_scan_store_qr, FALSE) AS "canScanStoreQr", COALESCE(sm.bank_account_holder, '') AS "bankAccountHolder", COALESCE(sm.bank_name, '') AS "bankName", COALESCE(sm.bank_account_number, '') AS "bankAccountNumber", COALESCE(sm.bank_ifsc, '') AS "bankIfsc", COALESCE(sm.bank_branch_name, '') AS "bankBranchName", COALESCE(sm.upi_id, '') AS "upiId", COALESCE(sm.monthly_salary, 0)::int AS "monthlySalary", sm.salary_updated_at AS "salaryUpdatedAt", COALESCE(sm.salary_updated_by, '') AS "salaryUpdatedBy", COALESCE(sss.today_status, 'Not Marked') AS "todayStatus", COALESCE(sss.leave_status, 'None') AS "leaveStatus", COALESCE(sss.leave_reason, '') AS "leaveReason", COALESCE(NULLIF(TRIM(sm.joined_session), ''), '2026-27') AS "joinedSession"`;
 
 function mapStaffRowForActor(row: Record<string, unknown>, actor: ActorContext) {
   const isOwner = actor.role === 'owner';
@@ -473,6 +857,7 @@ async function ensureStaffColumns() {
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS joined_session VARCHAR(32) NOT NULL DEFAULT '2026-27';
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'teaching';
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS has_app_access BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS can_scan_store_qr BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NOT NULL DEFAULT '';
     ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(48) NOT NULL DEFAULT '';
@@ -621,6 +1006,10 @@ export const addInventoryStockSchema = z.object({
   note: z.string().max(300).optional().default(''),
 });
 
+export const updateInventoryPriceSchema = z.object({
+  unitPrice: z.number().min(0, 'Item cost cannot be negative'),
+});
+
 export const issueInventorySchema = z.object({
   studentId: z.string().min(1, 'Please select a student'),
   quantity: z.number().int().min(1, 'Quantity must be at least 1'),
@@ -631,8 +1020,8 @@ export const issueInventorySchema = z.object({
 export const createInventorySchema = z.object({
   branchId: z.string().optional().nullable(),
   isCommon: z.boolean().optional().default(false),
-  itemName: z.string().min(2).max(100),
-  category: z.enum(['Uniforms', 'Books', 'Bags', 'Stationery Kits']),
+  feeHeadId: z.string().min(1, 'Please select a Store Item fee head'),
+  category: z.enum(['Uniforms', 'Books', 'Bags', 'Stationery Kits']).optional().default('Uniforms'),
   stockQty: z.number().int().min(0),
   reorderLevel: z.number().int().min(0),
   unitPrice: z.number().min(0),
@@ -660,6 +1049,7 @@ async function ensureInventoryColumns() {
     ALTER TABLE inventory_items ALTER COLUMN branch_id DROP NOT NULL;
     ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_branch_id_fkey;
     ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS fee_head_id VARCHAR(64);
 
     CREATE TABLE IF NOT EXISTS inventory_transfers (
       id VARCHAR(64) PRIMARY KEY,
@@ -723,8 +1113,14 @@ async function ensureInventoryColumns() {
       issued_date VARCHAR(24) NOT NULL,
       note TEXT NOT NULL DEFAULT '',
       issued_by VARCHAR(100) NOT NULL,
+      coupon_id VARCHAR(64),
+      coupon_code VARCHAR(40) NOT NULL DEFAULT '',
+      receipt_no VARCHAR(64) NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS coupon_id VARCHAR(64);
+    ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(40) NOT NULL DEFAULT '';
+    ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS receipt_no VARCHAR(64) NOT NULL DEFAULT '';
 
     CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_item_created
       ON inventory_student_issues(item_id, created_at DESC);
@@ -734,7 +1130,7 @@ async function ensureInventoryColumns() {
   inventoryColumnsEnsured = true;
 }
 
-const INVENTORY_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`;
+const INVENTORY_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", fee_head_id AS "feeHeadId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`;
 const INVENTORY_TRANSFER_SELECT_COLS = `t.id, t.owner_id AS "ownerId", t.source_item_id AS "sourceItemId", t.target_item_id AS "targetItemId", t.item_name AS "itemName", t.category, CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'COMMON' ELSE t.from_branch_id END AS "fromBranchId", CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, t.from_branch_id) END AS "fromBranchName", t.to_branch_id AS "toBranchId", CASE WHEN t.to_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(tb.name, t.to_branch_id) END AS "toBranchName", t.quantity, COALESCE(t.status, 'Collected') AS status, t.note, t.transferred_by AS "transferredBy", COALESCE(t.verified_by, '') AS "verifiedBy", t.verified_at AS "verifiedAt", COALESCE(t.rejection_reason, '') AS "rejectionReason", t.created_at AS "createdAt"`;
 
 async function appendInventoryMovement(
@@ -1169,15 +1565,17 @@ export const operationsService = {
       const sentAt = input.hasAppAccess ? new Date().toISOString() : null;
 
       const activeSession = await getActiveAcademicSessionName(client, actor);
+      const nextCanScan = input.hasAppAccess ? Boolean(input.canScanStoreQr ?? false) : false;
       await client.query(
         `UPDATE staff_members
          SET has_app_access = $1,
-             email = $2,
-             login_username = CASE WHEN $1 THEN $2 ELSE login_username END,
-             temp_password = $3,
-             credentials_sent_at = CASE WHEN $1 THEN COALESCE(credentials_sent_at, $4) ELSE credentials_sent_at END
-         WHERE id = $5`,
-        [input.hasAppAccess, nextEmail, nextTempPass, sentAt, id],
+             can_scan_store_qr = $2,
+             email = $3,
+             login_username = CASE WHEN $1 THEN $3 ELSE login_username END,
+             temp_password = $4,
+             credentials_sent_at = CASE WHEN $1 THEN COALESCE(credentials_sent_at, $5) ELSE credentials_sent_at END
+         WHERE id = $6`,
+        [input.hasAppAccess, nextCanScan, nextEmail, nextTempPass, sentAt, id],
       );
 
       const branchRes = await client.query<{name: string}>('SELECT name FROM branches WHERE id = $1', [
@@ -1193,7 +1591,7 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: stf.branch_id,
-          details: `${actor.roleLabel} turned app access ${input.hasAppAccess ? 'ON' : 'OFF'} for ${stf.name} (${stf.staff_type === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}).`,
+          details: `${actor.roleLabel} turned app access ${input.hasAppAccess ? 'ON' : 'OFF'}${input.hasAppAccess ? ` (Store QR Scanner: ${nextCanScan ? 'ON' : 'OFF'})` : ''} for ${stf.name} (${stf.staff_type === 'non_teaching' ? 'Non-Teaching' : 'Teaching'}).`,
         },
         client,
       );
@@ -2185,6 +2583,7 @@ export const operationsService = {
   },
 
   async listInventory(actor: ActorContext) {
+    await ensureStoreCouponSchema();
     await ensureInventoryColumns();
     const isBranchScoped = actor.role === 'branch_head';
     const res = await pool.query(
@@ -2323,7 +2722,58 @@ export const operationsService = {
     });
   },
 
+  async updateInventoryPrice(
+    id: string,
+    input: z.infer<typeof updateInventoryPriceSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureStoreCouponSchema();
+    await ensureInventoryColumns();
+    return withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        item_name: string;
+        fee_head_id: string | null;
+        unit_price: number;
+      }>(
+        'SELECT id, item_name, fee_head_id, unit_price FROM inventory_items WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      const target = existing.rows[0];
+      if (!target) throw new HttpError(404, 'Inventory item not found.');
+
+      const nextPrice = Math.max(0, Math.round(input.unitPrice));
+      const updatedRes = target.fee_head_id
+        ? await client.query(
+            `UPDATE inventory_items SET unit_price = $1 WHERE fee_head_id = $2
+             RETURNING ${INVENTORY_SELECT_COLS}`,
+            [nextPrice, target.fee_head_id],
+          )
+        : await client.query(
+            `UPDATE inventory_items SET unit_price = $1 WHERE id = $2
+             RETURNING ${INVENTORY_SELECT_COLS}`,
+            [nextPrice, target.id],
+          );
+
+      const primaryItem =
+        updatedRes.rows.find((r) => r.id === target.id) || updatedRes.rows[0];
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Store Item Cost Updated',
+          module: 'School Store',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: 'ALL',
+          details: `Updated cost for ${target.item_name} from ₹${target.unit_price.toLocaleString('en-IN')} to ₹${nextPrice.toLocaleString('en-IN')} (${updatedRes.rows.length} store record(s) synced).`,
+        },
+        client,
+      );
+      return {item: primaryItem, updatedItems: updatedRes.rows, auditLog};
+    });
+  },
+
   async createInventory(input: z.infer<typeof createInventorySchema>, actor: ActorContext) {
+    await ensureStoreCouponSchema();
     await ensureInventoryColumns();
     return withTransaction(async (client) => {
       const id = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
@@ -2337,17 +2787,57 @@ export const operationsService = {
           'New items can only be added in the Main Store. Transfer stock from Main Store to branches.',
         );
       }
+
+      const fhRes = await client.query<{
+        id: string;
+        name: string;
+        is_active: boolean;
+        is_store_coupon: boolean;
+      }>(
+        `SELECT id, name, is_active, COALESCE(is_store_coupon, FALSE) AS is_store_coupon
+         FROM fee_heads WHERE id = $1 LIMIT 1`,
+        [input.feeHeadId.trim()],
+      );
+      const feeHead = fhRes.rows[0];
+      if (!feeHead) {
+        throw new HttpError(404, 'Selected fee head not found.');
+      }
+      if (!feeHead.is_store_coupon) {
+        throw new HttpError(
+          400,
+          `"${feeHead.name}" is not marked as a Store Item / Coupon fee head in Fee Setup.`,
+        );
+      }
+      if (!feeHead.is_active) {
+        throw new HttpError(400, `"${feeHead.name}" is inactive.`);
+      }
+
+      const dupRes = await client.query<{id: string}>(
+        `SELECT id FROM inventory_items
+         WHERE (COALESCE(is_common, FALSE) = TRUE OR branch_id IS NULL)
+           AND fee_head_id = $1
+         LIMIT 1`,
+        [feeHead.id],
+      );
+      if (dupRes.rows[0]) {
+        throw new HttpError(
+          409,
+          `"${feeHead.name}" already exists in Main Store. Use Add Stock to increase its quantity.`,
+        );
+      }
+
       const branchIdVal = null;
       const openingQty = Math.max(0, input.stockQty);
       const res = await client.query(
-        `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8)
+        `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
          RETURNING ${INVENTORY_SELECT_COLS}`,
         [
           id,
           branchIdVal,
           true,
-          clampStr(input.itemName, 100),
+          feeHead.id,
+          clampStr(feeHead.name, 100),
           input.category,
           openingQty,
           Math.max(0, input.reorderLevel),
@@ -2361,7 +2851,7 @@ export const operationsService = {
         quantityDelta: openingQty,
         stockAfter: openingQty,
         toBranchId: 'COMMON',
-        note: 'Opening stock recorded',
+        note: `Opening stock recorded (Fee Head: ${feeHead.name})`,
         performedBy: actor.name,
       });
       return item;
@@ -2606,54 +3096,58 @@ export const operationsService = {
         throw new HttpError(403, 'You are not permitted to collect store stock.');
       }
 
-      const srcMetaRes = await client.query<{reorder_level: number; unit_price: number}>(
-        'SELECT reorder_level, unit_price FROM inventory_items WHERE id = $1',
+      const srcMetaRes = await client.query<{
+        reorder_level: number;
+        unit_price: number;
+        fee_head_id: string | null;
+      }>(
+        'SELECT reorder_level, unit_price, fee_head_id FROM inventory_items WHERE id = $1',
         [trf.source_item_id],
       );
       const defaultReorder = srcMetaRes.rows[0]?.reorder_level ?? 10;
       const defaultPrice = srcMetaRes.rows[0]?.unit_price ?? 0;
+      const sourceFeeHeadId = srcMetaRes.rows[0]?.fee_head_id || null;
 
       const destRes = destIsCommon
         ? await client.query<{id: string}>(
             `SELECT id FROM inventory_items
              WHERE (COALESCE(is_common, FALSE) = TRUE OR branch_id IS NULL)
-               AND LOWER(TRIM(item_name)) = LOWER(TRIM($1))
-               AND LOWER(TRIM(category)) = LOWER(TRIM($2))
+               AND ((NULLIF($3, '') IS NOT NULL AND fee_head_id = $3) OR (LOWER(TRIM(item_name)) = LOWER(TRIM($1)) AND LOWER(TRIM(category)) = LOWER(TRIM($2))))
              ORDER BY created_at ASC
              LIMIT 1
              FOR UPDATE`,
-            [trf.item_name, trf.category],
+            [trf.item_name, trf.category, sourceFeeHeadId || ''],
           )
         : await client.query<{id: string}>(
             `SELECT id FROM inventory_items
              WHERE branch_id = $1
                AND COALESCE(is_common, FALSE) = FALSE
-               AND LOWER(TRIM(item_name)) = LOWER(TRIM($2))
-               AND LOWER(TRIM(category)) = LOWER(TRIM($3))
+               AND ((NULLIF($4, '') IS NOT NULL AND fee_head_id = $4) OR (LOWER(TRIM(item_name)) = LOWER(TRIM($2)) AND LOWER(TRIM(category)) = LOWER(TRIM($3))))
              ORDER BY created_at ASC
              LIMIT 1
              FOR UPDATE`,
-            [trf.to_branch_id, trf.item_name, trf.category],
+            [trf.to_branch_id, trf.item_name, trf.category, sourceFeeHeadId || ''],
           );
 
       let targetItem;
       if (destRes.rows[0]) {
         const updDest = await client.query(
-          `UPDATE inventory_items SET stock_qty = stock_qty + $1 WHERE id = $2
+          `UPDATE inventory_items SET stock_qty = stock_qty + $1, fee_head_id = COALESCE(NULLIF(fee_head_id, ''), $3) WHERE id = $2
            RETURNING ${INVENTORY_SELECT_COLS}`,
-          [trf.quantity, destRes.rows[0].id],
+          [trf.quantity, destRes.rows[0].id, sourceFeeHeadId],
         );
         targetItem = updDest.rows[0];
       } else {
         const newDestId = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
         const insDest = await client.query(
-          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
-           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8)
+          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
            RETURNING ${INVENTORY_SELECT_COLS}`,
           [
             newDestId,
             destIsCommon ? null : trf.to_branch_id,
             destIsCommon,
+            sourceFeeHeadId,
             trf.item_name,
             trf.category,
             trf.quantity,
@@ -3025,7 +3519,11 @@ export const operationsService = {
            i.student_branch_id AS "studentBranchId",
            COALESCE(b.name, i.student_branch_id) AS "studentBranchName",
            i.quantity, i.issued_date AS "issuedDate", i.note,
-           i.issued_by AS "issuedBy", i.created_at AS "createdAt"
+           i.issued_by AS "issuedBy",
+           i.coupon_id AS "couponId",
+           COALESCE(i.coupon_code, '') AS "couponCode",
+           COALESCE(i.receipt_no, '') AS "receiptNo",
+           i.created_at AS "createdAt"
          FROM inventory_student_issues i
          LEFT JOIN branches b ON b.id = i.student_branch_id
          WHERE i.item_id = $1
@@ -3147,27 +3645,15 @@ export const operationsService = {
       const applicantRole: string = actor.role;
       const applicantUserId: string = actor.userId;
 
-      const userRes = await client.query<{email: string; display_name: string}>(
-        `SELECT COALESCE(email, '') AS email, display_name FROM demo_users WHERE id = $1 LIMIT 1`,
-        [actor.userId],
+      const targetStaff = await findStaffForActor(client, actor);
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+
+      const isStandardType = (STANDARD_LEAVE_TYPES as readonly string[]).some(
+        (t) => t.toLowerCase() === input.leaveType.trim().toLowerCase(),
       );
-      const userEmail = userRes.rows[0]?.email || '';
-      const displayName = userRes.rows[0]?.display_name || actor.name;
-      const stRes = await client.query<{
-        id: string;
-        name: string;
-        employee_code: string;
-        designation: string;
-        branch_id: string;
-      }>(
-        `SELECT id, name, employee_code, designation, branch_id
-         FROM staff_members
-         WHERE (NULLIF($1, '') IS NOT NULL AND (LOWER(email) = LOWER($1) OR LOWER(login_username) = LOWER($1)))
-            OR LOWER(name) = LOWER($2)
-         LIMIT 1`,
-        [userEmail, displayName],
-      );
-      const targetStaff = stRes.rows[0] || null;
+      if (!isStandardType) {
+        throw new HttpError(400, `Leave type "${input.leaveType}" is not valid.`);
+      }
 
       let branchId =
         targetStaff?.branch_id ||
@@ -3194,7 +3680,6 @@ export const operationsService = {
       const designation = targetStaff?.designation || '';
       const leaveId = sanitizeId(`lv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
 
-      const activeSession = await getActiveAcademicSessionName(client, actor);
       const inserted = await client.query<StaffLeaveRequestRow>(
         `INSERT INTO staff_leave_requests (
            id, owner_id, user_id, staff_id, applicant_name, applicant_role, employee_code, designation,
@@ -3428,6 +3913,166 @@ export const operationsService = {
       }
 
       return {leaveRequest: updated.rows[0]};
+    });
+  },
+
+  async getStaffLeaveAllotments(
+    staffId: string,
+    actor: ActorContext,
+    requestedSession?: string,
+  ): Promise<StaffLeaveAllotmentResponse> {
+    await ensureLeaveRequestsTable();
+    const stRes = await pool.query<{
+      id: string;
+      name: string;
+      employee_code: string;
+      branch_id: string;
+      has_app_access: boolean;
+    }>(
+      `SELECT id, name, employee_code, branch_id, COALESCE(has_app_access, TRUE) AS has_app_access
+       FROM staff_members WHERE id = $1 LIMIT 1`,
+      [staffId],
+    );
+    const staffRow = stRes.rows[0];
+    if (!staffRow) throw new HttpError(404, 'Staff member not found.');
+    if (actor.role === 'branch_head' && staffRow.branch_id !== actor.assignedBranchId) {
+      throw new HttpError(403, 'Branch Head can only view leave allotments of their assigned branch.');
+    }
+    const academicYear =
+      requestedSession?.trim() || (await getActiveAcademicSessionName(pool, actor));
+    return buildStaffLeaveAllotmentResponse(pool, staffRow, academicYear);
+  },
+
+  async getMyLeaveAllotments(actor: ActorContext): Promise<StaffLeaveAllotmentResponse> {
+    await ensureLeaveRequestsTable();
+    const academicYear = await getActiveAcademicSessionName(pool, actor);
+    const currentMonth = currentMonthKey();
+    const staffRow = await findStaffForActor(pool, actor);
+    if (!staffRow) {
+      return {
+        staffId: null,
+        staffName: actor.name,
+        employeeCode: '',
+        hasAppAccess: true,
+        academicYear,
+        currentMonth,
+        allotment: null,
+      };
+    }
+    if (staffRow.has_app_access === false) {
+      return {
+        staffId: staffRow.id,
+        staffName: staffRow.name,
+        employeeCode: staffRow.employee_code || '',
+        hasAppAccess: false,
+        academicYear,
+        currentMonth,
+        allotment: null,
+        monthlyBreakdown: [],
+        history: [],
+      };
+    }
+    return buildStaffLeaveAllotmentResponse(pool, staffRow, academicYear);
+  },
+
+  async saveStaffLeaveAllotments(
+    staffId: string,
+    input: z.infer<typeof saveStaffLeaveAllotmentsSchema>,
+    actor: ActorContext,
+  ) {
+    if (actor.role !== 'owner') {
+      throw new HttpError(403, 'Only Owner can manage staff paid leave allotment.');
+    }
+    await ensureLeaveRequestsTable();
+
+    return withTransaction(async (client) => {
+      const stRes = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string;
+        branch_id: string;
+        has_app_access: boolean;
+      }>(
+        `SELECT id, name, employee_code, branch_id, COALESCE(has_app_access, TRUE) AS has_app_access
+         FROM staff_members WHERE id = $1 LIMIT 1`,
+        [staffId],
+      );
+      const staffRow = stRes.rows[0];
+      if (!staffRow) throw new HttpError(404, 'Staff member not found.');
+
+      const academicYear =
+        input.academicYear?.trim() || (await getActiveAcademicSessionName(client, actor));
+
+      // Keep only the single Paid Leave allotment row per staff + academic year
+      await client.query(
+        `DELETE FROM staff_leave_allotments
+         WHERE staff_id = $1 AND academic_year = $2 AND LOWER(leave_type) <> 'paid leave'`,
+        [staffRow.id, academicYear],
+      );
+
+      let summaryText = 'Cleared paid leave allotment';
+      if (!input.enabled) {
+        await client.query(
+          `DELETE FROM staff_leave_allotments
+           WHERE staff_id = $1 AND academic_year = $2 AND LOWER(leave_type) = 'paid leave'`,
+          [staffRow.id, academicYear],
+        );
+      } else {
+        const allottedDays = roundHalf(Math.max(0, input.allottedDays));
+        const cleanNote = clampStr((input.note || '').trim(), 240);
+        const existingRow = await client.query<{id: string}>(
+          `SELECT id FROM staff_leave_allotments
+           WHERE staff_id = $1 AND academic_year = $2 AND LOWER(leave_type) = 'paid leave'
+           LIMIT 1`,
+          [staffRow.id, academicYear],
+        );
+        if (existingRow.rows[0]) {
+          await client.query(
+            `UPDATE staff_leave_allotments
+             SET leave_type = 'Paid Leave',
+                 period = $1,
+                 allotted_days = $2,
+                 note = $3,
+                 updated_by = $4,
+                 updated_at = NOW()
+             WHERE id = $5`,
+            [input.period, allottedDays, cleanNote, clampStr(actor.name, 120), existingRow.rows[0].id],
+          );
+        } else {
+          const id = sanitizeId(`la-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
+          await client.query(
+            `INSERT INTO staff_leave_allotments (
+               id, owner_id, staff_id, academic_year, leave_type, period, allotted_days, note, updated_by, updated_at
+             )
+             VALUES ($1,'demo-owner',$2,$3,'Paid Leave',$4,$5,$6,$7,NOW())`,
+            [
+              id,
+              staffRow.id,
+              academicYear,
+              input.period,
+              allottedDays,
+              cleanNote,
+              clampStr(actor.name, 120),
+            ],
+          );
+        }
+        summaryText = `Paid Leave: ${allottedDays} day(s) / ${input.period === 'monthly' ? 'month' : 'year'}`;
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Paid Leave Allotment Updated',
+          module: 'Leave Management',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: staffRow.branch_id,
+          details: `Owner updated paid leave allotment for ${staffRow.name} (${staffRow.employee_code}, ${academicYear}): ${summaryText}.`,
+        },
+        client,
+      );
+
+      const response = await buildStaffLeaveAllotmentResponse(client, staffRow, academicYear);
+      return {...response, auditLog};
     });
   },
 };

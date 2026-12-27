@@ -22,6 +22,7 @@ import {
   inputClassName,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -480,7 +481,7 @@ export const EnquiryQrPageView: React.FC<{
                     </p>
                     <p className="flex items-center gap-1.5 font-bold text-slate-900 shrink-0 tabular-nums">
                       <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                      <span>{selectedBranch.phone}</span>
+                      <PhoneLink phone={selectedBranch.phone} />
                     </p>
                   </div>
                 ) : (
@@ -492,7 +493,7 @@ export const EnquiryQrPageView: React.FC<{
                       >
                         <span className="font-semibold text-slate-900 truncate">{b.name}</span>
                         <span className="text-slate-600 font-medium tabular-nums shrink-0">
-                          {b.phone}
+                          <PhoneLink phone={b.phone} />
                         </span>
                       </div>
                     ))}

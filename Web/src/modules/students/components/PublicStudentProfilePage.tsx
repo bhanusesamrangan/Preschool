@@ -12,7 +12,13 @@ import {
 import { apiPublicGet, resolveStorageUrl } from '../../../shared/api/client';
 import { Student } from '../../../shared/types/erp';
 import { formatShortDate, getInitials } from '../../../shared/utils/formatters';
-import { getDivisionTone, getToneForStatus, StatusLabel } from '../../../shared/components/SharedUI';
+import {
+  CallIconButton,
+  getDivisionTone,
+  getToneForStatus,
+  PhoneLink,
+  StatusLabel,
+} from '../../../shared/components/SharedUI';
 
 interface PublicStudentProfileResponse {
   student: Omit<
@@ -134,12 +140,11 @@ export const PublicStudentProfilePage: React.FC<{ studentId: string }> = ({ stud
               <span>{branch?.address || 'Campus'}</span>
             </p>
             {branch?.phone && (
-              <p className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
+              <div className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
                 <Phone className="w-3 h-3 text-[#1D4ED8] shrink-0" />
-                <a href={`tel:${branch.phone}`} className="hover:underline">
-                  {branch.phone}
-                </a>
-              </p>
+                <PhoneLink phone={branch.phone} />
+                <CallIconButton phone={branch.phone} label={branch.name} size="sm" />
+              </div>
             )}
           </div>
         </div>
@@ -247,12 +252,16 @@ export const PublicStudentProfilePage: React.FC<{ studentId: string }> = ({ stud
                   <span className="text-[9.5px] font-bold text-slate-500 block">
                     Primary Contact Phone
                   </span>
-                  <a
-                    href={`tel:${student.parentPhone}`}
-                    className="text-[12.5px] font-bold text-slate-900 mt-0.5 block tabular-nums break-all hover:text-[#6D28D9]"
-                  >
-                    {student.parentPhone || '—'}
-                  </a>
+                  <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                    <span className="text-[12.5px] font-bold text-slate-900 tabular-nums break-all">
+                      <PhoneLink phone={student.parentPhone} className="hover:text-[#6D28D9]" />
+                    </span>
+                    <CallIconButton
+                      phone={student.parentPhone}
+                      label={student.parentName}
+                      size="sm"
+                    />
+                  </div>
                 </div>
                 <div className="rounded-xl border border-[#EAE6F0] bg-[#FCFBFE] px-3 py-2 min-w-0">
                   <span className="text-[9.5px] font-bold text-slate-500 block">Family Email</span>
@@ -299,12 +308,15 @@ export const PublicStudentProfilePage: React.FC<{ studentId: string }> = ({ stud
                   <StatusLabel label="Primary Contact" tone="emerald" />
                 </div>
                 <div className="space-y-1 text-[11px]">
-                  <p className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
+                  <div className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
                     <Phone className="w-3 h-3 text-[#1D4ED8] shrink-0" />
-                    <a href={`tel:${student.parentPhone}`} className="hover:underline">
-                      {student.parentPhone}
-                    </a>
-                  </p>
+                    <PhoneLink phone={student.parentPhone} />
+                    <CallIconButton
+                      phone={student.parentPhone}
+                      label={student.parentName}
+                      size="sm"
+                    />
+                  </div>
                   {student.parentEmail && (
                     <p className="font-semibold text-slate-800 flex items-center gap-1.5 break-all">
                       <Mail className="w-3 h-3 text-[#6D28D9] shrink-0" />
@@ -339,10 +351,15 @@ export const PublicStudentProfilePage: React.FC<{ studentId: string }> = ({ stud
                     <StatusLabel label="Emergency Contact" tone="lavender" />
                   </div>
                   <div className="space-y-1 text-[11px]">
-                    <p className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
+                    <div className="font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
                       <Phone className="w-3 h-3 text-[#1D4ED8] shrink-0" />
-                      <span>{student.secondaryParentPhone || '—'}</span>
-                    </p>
+                      <PhoneLink phone={student.secondaryParentPhone} />
+                      <CallIconButton
+                        phone={student.secondaryParentPhone}
+                        label={student.secondaryParentName}
+                        size="sm"
+                      />
+                    </div>
                     {student.secondaryParentEmail && (
                       <p className="font-semibold text-slate-800 flex items-center gap-1.5 break-all">
                         <Mail className="w-3 h-3 text-[#6D28D9] shrink-0" />

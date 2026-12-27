@@ -1,8 +1,8 @@
 import {NextFunction, Request, Response, Router} from 'express';
 import {
+  createActivitySchema,
   createCircularSchema,
   createDiarySchema,
-  createSyllabusSchema,
   diaryService,
 } from './diary.service.js';
 import {enforceBranchAccess, requireRoles} from '../../middleware/requireRole.js';
@@ -43,51 +43,6 @@ diaryRouter.delete(
   },
 );
 
-diaryRouter.get('/syllabus', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    res.json(await diaryService.listSyllabus(req.actor));
-  } catch (err) {
-    next(err);
-  }
-});
-
-diaryRouter.post(
-  '/syllabus',
-  requireRoles('super_admin', 'branch_head', 'admin', 'teacher'),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = createSyllabusSchema.parse(req.body);
-      res.status(201).json(await diaryService.createSyllabus(parsed, req.actor));
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
-diaryRouter.patch(
-  '/syllabus/:id/toggle',
-  requireRoles('super_admin', 'branch_head', 'admin', 'teacher'),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      res.json(await diaryService.toggleSyllabus(String(req.params.id)));
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
-diaryRouter.delete(
-  '/syllabus/:id',
-  requireRoles('super_admin', 'branch_head', 'admin', 'teacher'),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      res.json(await diaryService.deleteSyllabus(String(req.params.id)));
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
 diaryRouter.get('/circulars', async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await diaryService.listCirculars(req.actor));
@@ -96,13 +51,53 @@ diaryRouter.get('/circulars', async (req: Request, res: Response, next: NextFunc
   }
 });
 
+diaryRouter.get(
+  '/activities',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher', 'parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await diaryService.listActivities(req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+diaryRouter.post(
+  '/activities',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createActivitySchema.parse(req.body);
+      if (parsed.branchId !== 'ALL') {
+        enforceBranchAccess(req, parsed.branchId);
+      }
+      res.status(201).json(await diaryService.createActivity(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+diaryRouter.delete(
+  '/activities/:id',
+  requireRoles('super_admin', 'admin', 'branch_head', 'teacher'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await diaryService.deleteActivity(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 diaryRouter.post(
   '/circulars',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = createCircularSchema.parse(req.body);
-      if (parsed.targetBranchId !== 'ALL') {
+      if (parsed.targetBranchId !== 'ALL' && req.actor.role !== 'owner') {
         enforceBranchAccess(req, parsed.targetBranchId);
       }
       res.status(201).json(await diaryService.createCircular(parsed, req.actor));
@@ -114,7 +109,7 @@ diaryRouter.post(
 
 diaryRouter.delete(
   '/circulars/:id',
-  requireRoles('super_admin', 'branch_head', 'admin'),
+  requireRoles('super_admin', 'owner', 'branch_head', 'admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await diaryService.deleteCircular(String(req.params.id), req.actor));

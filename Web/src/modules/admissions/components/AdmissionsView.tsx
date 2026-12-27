@@ -64,6 +64,7 @@ import {
   Modal,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -3264,7 +3265,9 @@ export const AdmissionsView: React.FC<{
 
                           <td className="py-4 px-5">
                             <p className="font-medium text-slate-800">{enq.parentName}</p>
-                            <p className="text-xs text-slate-500">{enq.parentPhone}</p>
+                            <p className="text-xs text-slate-500">
+                              <PhoneLink phone={enq.parentPhone} />
+                            </p>
                           </td>
 
                           <td className="py-4 px-5">
@@ -3351,7 +3354,8 @@ export const AdmissionsView: React.FC<{
 
                       <div className="text-xs text-slate-600 space-y-1">
                         <p>
-                          <strong className="text-slate-800">{enq.parentName}</strong> · {enq.parentPhone}
+                          <strong className="text-slate-800">{enq.parentName}</strong> ·{' '}
+                          <PhoneLink phone={enq.parentPhone} />
                         </p>
                         <p>
                           {isClosed
@@ -3542,7 +3546,9 @@ export const AdmissionsView: React.FC<{
 
                           <td className="py-4 px-5">
                             <p className="font-medium text-slate-800">{stu.parentName}</p>
-                            <p className="text-xs text-slate-500">{stu.parentPhone}</p>
+                            <p className="text-xs text-slate-500">
+                              <PhoneLink phone={stu.parentPhone} />
+                            </p>
                           </td>
 
                           <td className="py-4 px-5">
@@ -3632,7 +3638,7 @@ export const AdmissionsView: React.FC<{
                       <div className="text-xs text-slate-600 space-y-1">
                         <p>
                           <strong className="text-slate-800">{stu.parentName}</strong> ·{' '}
-                          {stu.parentPhone}
+                          <PhoneLink phone={stu.parentPhone} />
                         </p>
                         <p>
                           {getBranchName(stu.branchId)} ·{' '}
@@ -3718,7 +3724,7 @@ export const AdmissionsView: React.FC<{
                       ) : null}
                     </p>
                     <p className="text-xs text-slate-600">
-                      {selectedAdmission.parentPhone} · {selectedAdmission.parentEmail}
+                      <PhoneLink phone={selectedAdmission.parentPhone} /> · {selectedAdmission.parentEmail}
                       {selectedAdmission.parentOccupation
                         ? ` · ${selectedAdmission.parentOccupation}`
                         : ''}
@@ -3736,7 +3742,7 @@ export const AdmissionsView: React.FC<{
                         ) : null}
                       </p>
                       <p className="text-xs text-slate-500">
-                        {selectedAdmission.secondaryParentPhone || '—'}
+                        <PhoneLink phone={selectedAdmission.secondaryParentPhone} />
                         {selectedAdmission.secondaryParentEmail
                           ? ` · ${selectedAdmission.secondaryParentEmail}`
                           : ''}

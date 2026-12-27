@@ -58,6 +58,7 @@ import {
   MonthPicker,
   PageHeader,
   PastelSelect,
+  PhoneLink,
   primaryButtonClassName,
   secondaryButtonClassName,
   StatusLabel,
@@ -2890,7 +2891,7 @@ export const DaycareView: React.FC<{
                     {branchObj?.phone && (
                       <p className="font-semibold text-slate-800 flex items-center flex-row sm:flex-row-reverse print:flex-row-reverse gap-1.5 tabular-nums">
                         <Phone className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                        <span>{branchObj.phone}</span>
+                        <PhoneLink phone={branchObj.phone} />
                       </p>
                     )}
                   </div>
@@ -3018,7 +3019,7 @@ export const DaycareView: React.FC<{
                             {editingChild.parentName}
                           </strong>
                           <span className="text-xs font-semibold text-slate-700 tabular-nums mt-0.5 block">
-                            {editingChild.parentPhone}
+                            <PhoneLink phone={editingChild.parentPhone} />
                           </span>
                           {editingChild.parentEmail && (
                             <span className="text-[11px] text-slate-600 mt-0.5 block break-all">
@@ -3036,7 +3037,7 @@ export const DaycareView: React.FC<{
                             Emergency Contact
                           </span>
                           <strong className="text-sm font-bold text-[#BE123C] mt-0.5 block tabular-nums">
-                            {editingChild.emergencyContact || editingChild.parentPhone}
+                            <PhoneLink phone={editingChild.emergencyContact || editingChild.parentPhone} />
                           </strong>
                           <span className="text-[11px] text-slate-500 mt-0.5 block">
                             Priority Alert Number
@@ -4806,7 +4807,7 @@ export const DaycareView: React.FC<{
                         <td className="py-3 px-4">
                           <p className="font-semibold text-slate-900">{child.parentName}</p>
                           <p className="text-xs text-slate-500">
-                            {getBranchName(child.branchId)} · {child.parentPhone}
+                            {getBranchName(child.branchId)} · <PhoneLink phone={child.parentPhone} />
                           </p>
                         </td>
 

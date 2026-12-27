@@ -96,12 +96,71 @@ export const updateStudentPhotoSchema = z.object({
   dataUrl: z.string().min(10).max(10_500_000).nullable().optional(),
 });
 
+export const updateParentProfileSchema = z
+  .object({
+    parentMode: z.enum(['single', 'both']).default('single'),
+    parentName: z.string().trim().min(2, 'Primary parent name is required').max(80),
+    parentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
+    parentPhone: z.string().trim().min(5, 'Primary parent mobile number is required').max(24),
+    parentEmail: z.string().trim().email('Valid primary parent email is required').max(160),
+    parentOccupation: z.string().trim().max(120).optional().default(''),
+    parentPhotoDataUrl: z.string().max(10_500_000).nullable().optional(),
+    secondaryParentName: z.string().trim().max(80).optional().default(''),
+    secondaryParentRelation: z.enum(['Father', 'Mother', 'Guardian', '']).optional().default(''),
+    secondaryParentPhone: z.string().trim().max(24).optional().default(''),
+    secondaryParentEmail: z
+      .string()
+      .trim()
+      .email('Valid secondary parent email is required')
+      .max(160)
+      .optional()
+      .or(z.literal(''))
+      .default(''),
+    secondaryParentOccupation: z.string().trim().max(120).optional().default(''),
+    secondaryParentPhotoDataUrl: z.string().max(10_500_000).nullable().optional(),
+    address: z.string().trim().max(240).optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    if (val.parentMode === 'both') {
+      if (val.secondaryParentName.trim().length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondaryParentName'],
+          message: 'Second parent name is required.',
+        });
+      }
+      if (val.secondaryParentPhone.trim().length < 5) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondaryParentPhone'],
+          message: 'Second parent mobile number is required.',
+        });
+      }
+      if (!val.secondaryParentEmail.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondaryParentEmail'],
+          message: 'Second parent email address is required.',
+        });
+      }
+    }
+  });
+
 export const promoteStudentSchema = z.object({
   academicYear: z.string().trim().min(4).max(32),
   branchId: z.string().min(1),
   className: z.string().trim().min(1).max(32),
   divisionName: z.string().trim().max(32).optional().default(''),
   dueDate: z.string().trim().max(24).optional(),
+  remarks: z.string().trim().max(240).optional().default(''),
+});
+
+export const shiftStudentsBranchSchema = z.object({
+  studentIds: z.array(z.string().min(1)).min(1, 'Select at least one student').max(200),
+  targetBranchId: z.string().min(1, 'Select a target branch'),
+  className: z.string().trim().max(32).optional().default(''),
+  divisionName: z.string().trim().max(32).optional().default(''),
+  syncFeeStructure: z.boolean().optional().default(true),
   remarks: z.string().trim().max(240).optional().default(''),
 });
 
@@ -1777,6 +1836,153 @@ export const studentsService = {
     });
   },
 
+  async updateParentProfile(
+    id: string,
+    input: z.infer<typeof updateParentProfileSchema>,
+    actor: ActorContext,
+  ) {
+    await ensureStudentParentColumns();
+    return withTransaction(async (client) => {
+      const curRes = await client.query<{
+        id: string;
+        name: string;
+        admission_no: string;
+        branch_id: string;
+        academic_year: string;
+        address: string;
+        parent_photo_url: string | null;
+        secondary_parent_photo_url: string | null;
+      }>(
+        `SELECT id, name, admission_no, branch_id, COALESCE(academic_year, '') AS academic_year,
+                COALESCE(address, '') AS address,
+                parent_photo_url, secondary_parent_photo_url
+         FROM students WHERE id = $1`,
+        [id],
+      );
+      const existing = curRes.rows[0];
+      if (!existing) throw new HttpError(404, 'Student not found');
+
+      if (actor.role === 'parent') {
+        const activeSession = existing.academic_year || (await getActiveAcademicSessionName(client, actor));
+        const allowedIds = await resolveParentStudentIdsForSession(
+          client,
+          actor.parentStudentId,
+          activeSession,
+        );
+        if (!allowedIds.includes(existing.id) && existing.id !== actor.parentStudentId) {
+          throw new HttpError(403, 'Parents can only update parent profile for their own enrolled child.');
+        }
+      } else if (actor.role === 'branch_head') {
+        if (existing.branch_id !== actor.assignedBranchId) {
+          throw new HttpError(403, 'Branch Head can only update students in their assigned branch.');
+        }
+      } else if (actor.role === 'teacher' || actor.role === 'owner') {
+        throw new HttpError(403, 'You do not have permission to edit parent profiles.');
+      }
+
+      const filesToDelete: string[] = [];
+      const resolvePhoto = (
+        currentUrl: string | null,
+        incoming: string | null | undefined,
+        fileStem: string,
+      ): string | null => {
+        if (incoming === undefined) return currentUrl;
+        if (incoming === null || incoming.trim() === '') {
+          if (currentUrl && currentUrl.startsWith('/api/storage/')) {
+            filesToDelete.push(currentUrl);
+          }
+          return null;
+        }
+        const trimmed = incoming.trim();
+        if (trimmed.startsWith('data:')) {
+          const saved = storageService.saveBase64File({
+            category: 'images',
+            folder: 'profiles',
+            fileName: fileStem,
+            dataUrl: trimmed,
+          });
+          if (currentUrl && currentUrl !== saved.url && currentUrl.startsWith('/api/storage/')) {
+            filesToDelete.push(currentUrl);
+          }
+          return saved.url;
+        }
+        if (trimmed.startsWith('/api/storage/')) {
+          return trimmed;
+        }
+        throw new HttpError(400, 'Invalid parent photo payload.');
+      };
+
+      const isBoth = input.parentMode === 'both';
+      const nextPrimaryPhoto = resolvePhoto(
+        existing.parent_photo_url,
+        input.parentPhotoDataUrl,
+        `${existing.admission_no}-parent-primary`,
+      );
+      const nextSecondaryPhoto = isBoth
+        ? resolvePhoto(
+            existing.secondary_parent_photo_url,
+            input.secondaryParentPhotoDataUrl,
+            `${existing.admission_no}-parent-secondary`,
+          )
+        : resolvePhoto(existing.secondary_parent_photo_url, null, `${existing.admission_no}-parent-secondary`);
+
+      const nextAddress = input.address.trim() || existing.address || 'Pune';
+      const updRes = await client.query(
+        `UPDATE students
+         SET parent_name = $1,
+             parent_relation = $2,
+             parent_phone = $3,
+             parent_email = $4,
+             parent_occupation = $5,
+             parent_photo_url = $6,
+             secondary_parent_name = $7,
+             secondary_parent_relation = $8,
+             secondary_parent_phone = $9,
+             secondary_parent_email = $10,
+             secondary_parent_occupation = $11,
+             secondary_parent_photo_url = $12,
+             address = $13
+         WHERE id = $14
+         RETURNING ${STUDENT_RETURNING_COLS}`,
+        [
+          clampStr(input.parentName, 80),
+          clampStr(input.parentRelation || '', 24),
+          clampStr(input.parentPhone, 24),
+          clampStr(input.parentEmail, 160),
+          clampStr(input.parentOccupation || '', 120),
+          nextPrimaryPhoto,
+          isBoth ? clampStr(input.secondaryParentName, 80) : '',
+          isBoth ? clampStr(input.secondaryParentRelation || '', 24) : '',
+          isBoth ? clampStr(input.secondaryParentPhone || '', 24) : '',
+          isBoth ? clampStr(input.secondaryParentEmail || '', 160) : '',
+          isBoth ? clampStr(input.secondaryParentOccupation || '', 120) : '',
+          nextSecondaryPhoto,
+          clampStr(nextAddress, 240),
+          id,
+        ],
+      );
+      const student = updRes.rows[0];
+
+      for (const oldUrl of filesToDelete) {
+        storageService.deleteByUrl(oldUrl);
+      }
+
+      const auditLog = await auditRepository.append(
+        {
+          action: 'Parent Profile Updated',
+          module: 'Students',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: existing.branch_id,
+          details: `${actor.name} (${actor.roleLabel}) updated ${isBoth ? 'both parents' : 'single parent'} profile for ${existing.name} (${existing.admission_no}).`,
+        },
+        client,
+      );
+
+      return {student, auditLog};
+    });
+  },
+
   async promote(
     id: string,
     input: z.infer<typeof promoteStudentSchema>,
@@ -1799,11 +2005,13 @@ export const studentsService = {
         parent_phone: string;
         parent_email: string;
         parent_occupation: string;
+        parent_photo_url: string | null;
         secondary_parent_name: string;
         secondary_parent_relation: string;
         secondary_parent_phone: string;
         secondary_parent_email: string;
         secondary_parent_occupation: string;
+        secondary_parent_photo_url: string | null;
         address: string;
         blood_group: string;
         medical_notes: string;
@@ -1817,11 +2025,13 @@ export const studentsService = {
         `SELECT id, owner_id, name, dob, gender, admission_no, branch_id, class_name, division_name,
                 parent_name, COALESCE(parent_relation, '') AS parent_relation, parent_phone, parent_email,
                 COALESCE(parent_occupation, '') AS parent_occupation,
+                parent_photo_url,
                 COALESCE(secondary_parent_name, '') AS secondary_parent_name,
                 COALESCE(secondary_parent_relation, '') AS secondary_parent_relation,
                 COALESCE(secondary_parent_phone, '') AS secondary_parent_phone,
                 COALESCE(secondary_parent_email, '') AS secondary_parent_email,
                 COALESCE(secondary_parent_occupation, '') AS secondary_parent_occupation,
+                secondary_parent_photo_url,
                 address, blood_group, medical_notes, photo_url, academic_year,
                 annual_fee, paid_amount, COALESCE(promotion_history, '[]'::jsonb) AS promotion_history,
                 COALESCE(promoted_to_session, '') AS promoted_to_session
@@ -1921,9 +2131,9 @@ export const studentsService = {
       const insRes = await client.query(
         `INSERT INTO students (
            id, owner_id, admission_no, name, dob, gender, branch_id, class_name, division_name,
-           parent_name, parent_relation, parent_phone, parent_email, parent_occupation,
+           parent_name, parent_relation, parent_phone, parent_email, parent_occupation, parent_photo_url,
            secondary_parent_name, secondary_parent_relation, secondary_parent_phone,
-           secondary_parent_email, secondary_parent_occupation,
+           secondary_parent_email, secondary_parent_occupation, secondary_parent_photo_url,
            address, blood_group, medical_notes, photo_url,
            fee_structure_id, fee_override, fee_head_amounts, fee_head_discounts,
            annual_fee, discount_amount, paid_amount, due_date, status,
@@ -1931,12 +2141,12 @@ export const studentsService = {
          )
          VALUES (
            $1,$2,$3,$4,$5,$6,$7,$8,$9,
-           $10,$11,$12,$13,$14,
-           $15,$16,$17,$18,$19,
-           $20,$21,$22,$23,
-           $24,FALSE,'{}'::jsonb,'{}'::jsonb,
-           $25,0,0,$26,'Active',
-           $27,$28::jsonb,$29,''
+           $10,$11,$12,$13,$14,$15,
+           $16,$17,$18,$19,$20,$21,
+           $22,$23,$24,$25,
+           $26,FALSE,'{}'::jsonb,'{}'::jsonb,
+           $27,0,0,$28,'Active',
+           $29,$30::jsonb,$31,''
          )
          RETURNING ${STUDENT_RETURNING_COLS}`,
         [
@@ -1954,11 +2164,13 @@ export const studentsService = {
           existing.parent_phone,
           existing.parent_email,
           existing.parent_occupation || '',
+          existing.parent_photo_url || null,
           existing.secondary_parent_name || '',
           existing.secondary_parent_relation || '',
           existing.secondary_parent_phone || '',
           existing.secondary_parent_email || '',
           existing.secondary_parent_occupation || '',
+          existing.secondary_parent_photo_url || null,
           existing.address,
           existing.blood_group,
           existing.medical_notes,
@@ -2047,6 +2259,225 @@ export const studentsService = {
         activeSession,
         transactions: txRes.rows,
         attendance: attRes.rows,
+        auditLog,
+      };
+    });
+  },
+
+  async shiftBranch(
+    input: z.infer<typeof shiftStudentsBranchSchema>,
+    actor: ActorContext,
+  ) {
+    if (
+      actor.role !== 'super_admin' &&
+      actor.role !== 'admin' &&
+      actor.role !== 'principal' &&
+      actor.role !== 'vice_principal'
+    ) {
+      throw new HttpError(403, 'Only Super Admin, Admin, Principal, or Vice Principal can shift students across branches.');
+    }
+
+    await ensureStudentParentColumns();
+    const uniqueIds = Array.from(new Set(input.studentIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new HttpError(400, 'Select at least one student to shift.');
+    }
+
+    return withTransaction(async (client) => {
+      const targetBranchRes = await client.query<{id: string; name: string}>(
+        'SELECT id, name FROM branches WHERE id = $1 LIMIT 1',
+        [input.targetBranchId.trim()],
+      );
+      const targetBranch = targetBranchRes.rows[0];
+      if (!targetBranch) {
+        throw new HttpError(404, 'Target branch not found.');
+      }
+
+      const activeSession = await getActiveAcademicSessionName(client, actor);
+      const [studentsRes, targetDivRes, allBranchesRes, activeHeadIds] = await Promise.all([
+        client.query<{
+          id: string;
+          name: string;
+          admission_no: string;
+          branch_id: string;
+          class_name: string;
+          division_name: string;
+          fee_structure_id: string | null;
+          fee_override: boolean;
+          fee_head_discounts: Record<string, FeeHeadDiscountRule> | null;
+          annual_fee: number;
+          discount_amount: number;
+        }>(
+          `SELECT
+             id, name, admission_no, branch_id, class_name,
+             COALESCE(division_name, '') AS division_name,
+             fee_structure_id,
+             COALESCE(fee_override, FALSE) AS fee_override,
+             COALESCE(fee_head_discounts, '{}'::jsonb) AS fee_head_discounts,
+             annual_fee, discount_amount
+           FROM students
+           WHERE academic_year = $1 AND id = ANY($2::text[])
+           FOR UPDATE`,
+          [activeSession, uniqueIds],
+        ),
+        client.query<{class_name: string; division_name: string}>(
+          `SELECT class_name, COALESCE(division_name, '') AS division_name
+           FROM class_divisions
+           WHERE branch_id = $1
+           ORDER BY division_name ASC`,
+          [targetBranch.id],
+        ),
+        client.query<{id: string; name: string}>('SELECT id, name FROM branches'),
+        getActiveHeadIds(client),
+      ]);
+
+      if (studentsRes.rows.length === 0) {
+        throw new HttpError(404, 'No matching students found in the active session.');
+      }
+
+      const branchNameById = new Map(allBranchesRes.rows.map((b) => [b.id, b.name]));
+      const divisionsByClass = new Map<string, string[]>();
+      for (const div of targetDivRes.rows) {
+        const key = div.class_name.trim().toLowerCase();
+        const existingList = divisionsByClass.get(key) || [];
+        if (div.division_name && !existingList.includes(div.division_name)) {
+          existingList.push(div.division_name);
+        }
+        divisionsByClass.set(key, existingList);
+      }
+
+      const toShift = studentsRes.rows.filter((s) => s.branch_id !== targetBranch.id);
+      const skippedCount = studentsRes.rows.length - toShift.length;
+      if (toShift.length === 0) {
+        throw new HttpError(
+          400,
+          `Selected student(s) are already in ${targetBranch.name}.`,
+        );
+      }
+
+      const requestedClass = input.className?.trim() || '';
+      const requestedDivision = input.divisionName?.trim() || '';
+      const structureCache = new Map<
+        string,
+        Awaited<ReturnType<typeof findStructureForBranchClass>>
+      >();
+
+      const shiftedStudents: unknown[] = [];
+      const shiftedIds: string[] = [];
+      const sourceBranchNames = new Set<string>();
+
+      for (const stu of toShift) {
+        sourceBranchNames.add(branchNameById.get(stu.branch_id) || stu.branch_id);
+        const nextClassName = requestedClass || stu.class_name;
+        const availableDivs = divisionsByClass.get(nextClassName.trim().toLowerCase()) || [];
+
+        let nextDivisionName = '';
+        if (requestedDivision) {
+          nextDivisionName = requestedDivision;
+        } else if (availableDivs.length > 0) {
+          const match = availableDivs.find(
+            (d) => d.trim().toLowerCase() === stu.division_name.trim().toLowerCase(),
+          );
+          nextDivisionName = match || availableDivs[0];
+        } else {
+          nextDivisionName = stu.division_name;
+        }
+
+        const cacheKey = nextClassName.trim().toLowerCase();
+        if (!structureCache.has(cacheKey)) {
+          structureCache.set(
+            cacheKey,
+            await findStructureForBranchClass(client, targetBranch.id, nextClassName),
+          );
+        }
+        const matchedFs = structureCache.get(cacheKey) ?? null;
+
+        let nextStructureId = stu.fee_structure_id;
+        let nextFeeOverride = stu.fee_override;
+        let nextAnnualFee = stu.annual_fee;
+        let nextDiscountAmount = stu.discount_amount;
+
+        if (input.syncFeeStructure && matchedFs) {
+          nextStructureId = matchedFs.id;
+          if (!stu.fee_override) {
+            nextFeeOverride = false;
+            nextAnnualFee = matchedFs.total;
+            nextDiscountAmount = computeHeadDiscountTotal(
+              matchedFs.headAmounts,
+              stu.fee_head_discounts || {},
+              activeHeadIds,
+            );
+          }
+        }
+
+        const updRes = await client.query(
+          `UPDATE students
+           SET branch_id = $1,
+               class_name = $2,
+               division_name = $3,
+               fee_structure_id = $4,
+               fee_override = $5,
+               annual_fee = $6,
+               discount_amount = $7
+           WHERE id = $8 AND academic_year = $9
+           RETURNING ${STUDENT_RETURNING_COLS}`,
+          [
+            targetBranch.id,
+            nextClassName,
+            nextDivisionName,
+            nextStructureId,
+            nextFeeOverride,
+            nextAnnualFee,
+            nextDiscountAmount,
+            stu.id,
+            activeSession,
+          ],
+        );
+        if (updRes.rows[0]) {
+          shiftedStudents.push(updRes.rows[0]);
+          shiftedIds.push(stu.id);
+        }
+      }
+
+      const daycareSyncRes = await client.query<{id: string}>(
+        `UPDATE daycare_children
+         SET branch_id = $1
+         WHERE student_id = ANY($2::text[]) AND academic_year = $3
+         RETURNING id`,
+        [targetBranch.id, shiftedIds, activeSession],
+      );
+      const shiftedDaycareIds = daycareSyncRes.rows.map((r) => r.id);
+
+      const cleanRemarks = clampStr((input.remarks || '').trim(), 240);
+      const fromLabels = Array.from(sourceBranchNames).join(', ');
+      const sampleNames = toShift
+        .slice(0, 5)
+        .map((s) => `${s.name} (${s.admission_no})`)
+        .join(', ');
+      const moreSuffix = toShift.length > 5 ? ` and ${toShift.length - 5} more` : '';
+
+      const auditLog = await auditRepository.append(
+        {
+          action:
+            toShift.length === 1
+              ? 'Student Shifted to Branch'
+              : 'Students Shifted to Branch',
+          module: 'Students',
+          actorName: actor.name,
+          actorRole: actor.roleLabel,
+          branchId: targetBranch.id,
+          details: `Shifted ${toShift.length} student(s) [${sampleNames}${moreSuffix}] from ${fromLabels} to ${targetBranch.name}${requestedClass ? ` (Class: ${requestedClass})` : ''}${shiftedDaycareIds.length > 0 ? ` · ${shiftedDaycareIds.length} linked daycare record(s) moved` : ''}${cleanRemarks ? ` · Note: ${cleanRemarks}` : ''}.`,
+        },
+        client,
+      );
+
+      return {
+        students: shiftedStudents,
+        shiftedCount: shiftedStudents.length,
+        skippedCount,
+        targetBranchId: targetBranch.id,
+        targetBranchName: targetBranch.name,
+        shiftedDaycareIds,
         auditLog,
       };
     });

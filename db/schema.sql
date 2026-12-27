@@ -112,7 +112,9 @@ CREATE TABLE IF NOT EXISTS students (
   parent_phone VARCHAR(32) NOT NULL,
   parent_email VARCHAR(160) NOT NULL,
   parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
+  parent_photo_url TEXT,
   secondary_parent_occupation VARCHAR(120) NOT NULL DEFAULT '',
+  secondary_parent_photo_url TEXT,
   address VARCHAR(280) NOT NULL,
   blood_group VARCHAR(16) NOT NULL,
   medical_notes TEXT NOT NULL DEFAULT 'No known allergies.',
@@ -148,10 +150,15 @@ CREATE TABLE IF NOT EXISTS fee_heads (
   frequency VARCHAR(24) NOT NULL DEFAULT 'Annual' CHECK (frequency IN ('One-Time', 'Annual', 'Term', 'Monthly')),
   is_optional BOOLEAN NOT NULL DEFAULT FALSE,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_store_coupon BOOLEAN NOT NULL DEFAULT FALSE,
+  qty_per_student INTEGER NOT NULL DEFAULT 1 CHECK (qty_per_student >= 1),
   sort_order INTEGER NOT NULL DEFAULT 100,
   description VARCHAR(240) NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE fee_heads ADD COLUMN IF NOT EXISTS is_store_coupon BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE fee_heads ADD COLUMN IF NOT EXISTS qty_per_student INTEGER NOT NULL DEFAULT 1;
 
 CREATE TABLE IF NOT EXISTS fee_structures (
   id VARCHAR(64) PRIMARY KEY,
@@ -176,6 +183,8 @@ ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_override BOOLEAN NOT NULL DEFA
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_amounts JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS fee_head_discounts JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS parent_photo_url TEXT;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS secondary_parent_photo_url TEXT;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS academic_year VARCHAR(32) NOT NULL DEFAULT '';
 ALTER TABLE students ADD COLUMN IF NOT EXISTS promotion_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
@@ -195,9 +204,14 @@ CREATE TABLE IF NOT EXISTS fee_transactions (
   screenshot_url TEXT,
   forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE,
   forwarded_at TIMESTAMPTZ,
+  head_allocations JSONB NOT NULL DEFAULT '{}'::jsonb,
+  tx_type VARCHAR(32) NOT NULL DEFAULT 'payment',
   academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS head_allocations JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS tx_type VARCHAR(32) NOT NULL DEFAULT 'payment';
 
 ALTER TABLE fee_transactions ALTER COLUMN fee_head TYPE TEXT;
 ALTER TABLE fee_transactions ADD COLUMN IF NOT EXISTS screenshot_url TEXT;
@@ -211,15 +225,22 @@ CREATE TABLE IF NOT EXISTS diary_entries (
   class_name VARCHAR(32) NOT NULL,
   division_name VARCHAR(32) NOT NULL,
   student_id VARCHAR(64) REFERENCES students(id) ON DELETE SET NULL,
+  subject VARCHAR(100) NOT NULL DEFAULT '',
   date VARCHAR(24) NOT NULL,
-  meals TEXT NOT NULL,
-  nap_time VARCHAR(80) NOT NULL,
-  mood VARCHAR(32) NOT NULL,
+  meals TEXT NOT NULL DEFAULT '',
+  nap_time VARCHAR(80) NOT NULL DEFAULT '',
+  mood VARCHAR(32) NOT NULL DEFAULT 'Cheerful',
   activity_note TEXT NOT NULL,
   photo_url TEXT,
+  attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+  external_link TEXT NOT NULL DEFAULT '',
   teacher_name VARCHAR(100) NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE diary_entries ADD COLUMN IF NOT EXISTS subject VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE diary_entries ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE diary_entries ADD COLUMN IF NOT EXISTS external_link TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS syllabus_items (
   id VARCHAR(64) PRIMARY KEY,
@@ -241,10 +262,36 @@ CREATE TABLE IF NOT EXISTS circulars (
   target_class VARCHAR(32) NOT NULL,
   target_division VARCHAR(32) NOT NULL,
   published_by VARCHAR(100) NOT NULL,
+  published_by_role VARCHAR(32) NOT NULL DEFAULT '',
+  audience VARCHAR(32) NOT NULL DEFAULT 'all',
+  photos JSONB NOT NULL DEFAULT '[]'::jsonb,
   published_date VARCHAR(24) NOT NULL,
   priority VARCHAR(24) NOT NULL CHECK (priority IN ('Standard', 'Important')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE circulars ADD COLUMN IF NOT EXISTS published_by_role VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE circulars ADD COLUMN IF NOT EXISTS audience VARCHAR(32) NOT NULL DEFAULT 'all';
+ALTER TABLE circulars ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS school_activities (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  branch_id VARCHAR(64) NOT NULL,
+  class_name VARCHAR(32) NOT NULL DEFAULT 'ALL',
+  division_name VARCHAR(32) NOT NULL DEFAULT 'ALL',
+  title VARCHAR(160) NOT NULL,
+  description TEXT NOT NULL,
+  activity_date VARCHAR(24) NOT NULL,
+  photos JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_by VARCHAR(100) NOT NULL,
+  created_by_role VARCHAR(32) NOT NULL DEFAULT '',
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_school_activities_session_date
+  ON school_activities(academic_year, activity_date DESC);
 
 CREATE TABLE IF NOT EXISTS staff_members (
   id VARCHAR(64) PRIMARY KEY,
@@ -393,6 +440,8 @@ CREATE TABLE IF NOT EXISTS inventory_items (
 ALTER TABLE inventory_items ALTER COLUMN branch_id DROP NOT NULL;
 ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_branch_id_fkey;
 ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_common BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS fee_head_id VARCHAR(64);
+ALTER TABLE staff_members ADD COLUMN IF NOT EXISTS can_scan_store_qr BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS inventory_transfers (
   id VARCHAR(64) PRIMARY KEY,
@@ -457,8 +506,97 @@ CREATE TABLE IF NOT EXISTS inventory_student_issues (
   issued_date VARCHAR(24) NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   issued_by VARCHAR(100) NOT NULL,
+  coupon_id VARCHAR(64),
+  coupon_code VARCHAR(40) NOT NULL DEFAULT '',
+  receipt_no VARCHAR(64) NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS coupon_id VARCHAR(64);
+ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE inventory_student_issues ADD COLUMN IF NOT EXISTS receipt_no VARCHAR(64) NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS store_coupons (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  coupon_code VARCHAR(40) NOT NULL UNIQUE,
+  qr_token VARCHAR(120) NOT NULL UNIQUE,
+  student_id VARCHAR(64) NOT NULL,
+  student_name VARCHAR(120) NOT NULL,
+  student_admission_no VARCHAR(48) NOT NULL DEFAULT '',
+  class_name VARCHAR(40) NOT NULL DEFAULT '',
+  division_name VARCHAR(40) NOT NULL DEFAULT '',
+  branch_id VARCHAR(64) NOT NULL,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  fee_head_id VARCHAR(64) NOT NULL,
+  fee_head_name VARCHAR(100) NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+  paid_amount INTEGER NOT NULL DEFAULT 0,
+  source VARCHAR(32) NOT NULL DEFAULT 'fee_head',
+  transaction_id VARCHAR(64),
+  receipt_no VARCHAR(64) NOT NULL DEFAULT '',
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+    CHECK (status IN ('Active', 'Collected', 'Transferred to Fee', 'Cancelled')),
+  delivered_branch_id VARCHAR(64),
+  delivered_item_id VARCHAR(64),
+  delivered_by VARCHAR(100) NOT NULL DEFAULT '',
+  delivered_by_role VARCHAR(48) NOT NULL DEFAULT '',
+  delivered_note TEXT NOT NULL DEFAULT '',
+  collected_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS source VARCHAR(32) NOT NULL DEFAULT 'fee_head';
+ALTER TABLE store_coupons DROP CONSTRAINT IF EXISTS store_coupons_student_id_fee_head_id_academic_year_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_store_coupons_fee_head
+  ON store_coupons(student_id, fee_head_id, academic_year)
+  WHERE source = 'fee_head';
+
+CREATE TABLE IF NOT EXISTS store_purchases (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  receipt_no VARCHAR(64) NOT NULL UNIQUE,
+  student_id VARCHAR(64) NOT NULL,
+  student_name VARCHAR(120) NOT NULL,
+  branch_id VARCHAR(64) NOT NULL,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  payment_mode VARCHAR(32) NOT NULL DEFAULT 'UPI',
+  total_amount INTEGER NOT NULL DEFAULT 0,
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status VARCHAR(24) NOT NULL DEFAULT 'Completed',
+  purchased_by VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_store_purchases_student ON store_purchases(student_id, academic_year);
+
+CREATE INDEX IF NOT EXISTS idx_store_coupons_student ON store_coupons(student_id, academic_year);
+CREATE INDEX IF NOT EXISTS idx_store_coupons_status ON store_coupons(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS coupon_fee_transfer_requests (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  coupon_id VARCHAR(64) NOT NULL REFERENCES store_coupons(id) ON DELETE CASCADE,
+  student_id VARCHAR(64) NOT NULL,
+  student_name VARCHAR(120) NOT NULL,
+  branch_id VARCHAR(64) NOT NULL,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  fee_head_id VARCHAR(64) NOT NULL,
+  fee_head_name VARCHAR(100) NOT NULL,
+  amount INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  requested_by VARCHAR(120) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'Pending'
+    CHECK (status IN ('Pending', 'Approved', 'Rejected')),
+  reviewed_by VARCHAR(120) NOT NULL DEFAULT '',
+  reviewed_by_role VARCHAR(48) NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
+  reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_coupon_transfer_status ON coupon_fee_transfer_requests(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_coupon_transfer_branch ON coupon_fee_transfer_requests(branch_id, status);
 
 CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_item_created
   ON inventory_student_issues(item_id, created_at DESC);
@@ -701,6 +839,26 @@ ALTER TABLE staff_leave_requests ADD COLUMN IF NOT EXISTS duration_type VARCHAR(
 
 CREATE INDEX IF NOT EXISTS idx_staff_leave_status ON staff_leave_requests(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_staff_leave_branch ON staff_leave_requests(branch_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS staff_leave_allotments (
+  id VARCHAR(64) PRIMARY KEY,
+  owner_id VARCHAR(64) NOT NULL DEFAULT 'demo-owner',
+  staff_id VARCHAR(64) NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+  academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
+  leave_type VARCHAR(64) NOT NULL DEFAULT 'Paid Leave',
+  period VARCHAR(16) NOT NULL DEFAULT 'yearly' CHECK (period IN ('monthly', 'yearly')),
+  allotted_days NUMERIC(5,1) NOT NULL DEFAULT 0 CHECK (allotted_days >= 0),
+  note VARCHAR(240) NOT NULL DEFAULT '',
+  updated_by VARCHAR(120) NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (staff_id, academic_year, leave_type)
+);
+
+ALTER TABLE staff_leave_allotments
+  ADD COLUMN IF NOT EXISTS period VARCHAR(16) NOT NULL DEFAULT 'yearly';
+
+CREATE INDEX IF NOT EXISTS idx_staff_leave_allotments_staff_year
+  ON staff_leave_allotments(staff_id, academic_year);
 
 CREATE TABLE IF NOT EXISTS student_document_requirements (
   id VARCHAR(64) PRIMARY KEY,
