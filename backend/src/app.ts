@@ -235,6 +235,7 @@ export function createApp() {
         inventory,
         inventoryTransfers,
         storeCoupons,
+        storePurchases,
         couponTransferRequests,
         canScanStoreQr,
         auditLogs,
@@ -268,6 +269,7 @@ export function createApp() {
         canSeeOps ? operationsService.listInventory(req.actor) : Promise.resolve([]),
         canSeeOps ? operationsService.listInventoryTransfers(req.actor) : Promise.resolve([]),
         storeCouponsService.listCoupons(req.actor),
+        storeCouponsService.listStorePurchases(req.actor),
         role === 'parent' || canSeeOps
           ? storeCouponsService.listTransferRequests(req.actor)
           : Promise.resolve([]),
@@ -314,6 +316,7 @@ export function createApp() {
         inventory,
         inventoryTransfers,
         storeCoupons,
+        storePurchases,
         couponTransferRequests,
         auditLogs,
         daycareChildren,

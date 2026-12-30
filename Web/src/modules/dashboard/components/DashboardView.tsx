@@ -51,6 +51,7 @@ import {
   StatusLabel,
 } from '../../../shared/components/SharedUI';
 import {BranchHeadDashboard} from './BranchHeadDashboard';
+import {OwnerDashboardView} from './OwnerDashboardView';
 import {StoreCouponsPanel} from '../../students/components/StoreCouponsPanel';
 import {StorePurchaseModal} from '../../students/components/StorePurchaseModal';
 import {MyPaidLeaveWidget} from '../../operations/components/StaffLeaveAllotmentCard';
@@ -86,6 +87,10 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
 
   if (role === 'branch_head') {
     return <BranchHeadDashboard onNavigate={onNavigate} />;
+  }
+
+  if (role === 'owner') {
+    return <OwnerDashboardView onNavigate={onNavigate} />;
   }
 
   // Scoped Parent Dashboard
@@ -697,7 +702,7 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
         .balance,
     0,
   );
-  const isOwner = role === 'owner';
+  const isOwner = false;
   const monthlyExpenses = isOwner ? scopedExpenses.reduce((sum, e) => sum + e.amount, 0) : 0;
   const netSurplus = monthlyCollected - monthlyExpenses;
 
@@ -740,19 +745,15 @@ export const DashboardView: React.FC<{onNavigate: (section: NavSection) => void}
             <div className="inline-flex items-center gap-1.5 rounded-full bg-white/90 border border-[#FECDD6] px-3 py-1 text-[11px] font-bold tracking-wide text-[#BE123C] mb-2 shadow-2xs">
               <Sparkles className="w-3.5 h-3.5 text-[#FB7185]" />
               <span>
-                {role === 'owner'
-                  ? 'Owner Monitoring · View-Only & Expenses'
-                  : role === 'super_admin'
-                    ? 'Super Admin Overview · Income & Approvals'
-                    : 'All Branches Overview'}
+                {role === 'super_admin'
+                  ? 'Super Admin Overview · Income & Approvals'
+                  : 'All Branches Overview'}
               </span>
             </div>
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-              {role === 'owner'
-                ? 'School Monitoring, Expenses & Salary'
-                : role === 'super_admin'
-                  ? 'School Summary & Approvals'
-                  : getGreeting(profile?.displayName || 'Suresh Nair')}
+              {role === 'super_admin'
+                ? 'School Summary & Approvals'
+                : getGreeting(profile?.displayName || 'Suresh Nair')}
             </h1>
             <p className="mt-1 text-xs sm:text-[13px] text-slate-600 font-medium">
               {isAdminTierRole(role) ? 'School Overview · ' : ''}

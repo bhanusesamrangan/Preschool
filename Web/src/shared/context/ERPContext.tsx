@@ -76,6 +76,7 @@ interface ERPState {
   inventory: InventoryItem[];
   inventoryTransfers: InventoryTransfer[];
   storeCoupons: StoreCoupon[];
+  storePurchases: StorePurchaseReceipt[];
   couponTransferRequests: CouponFeeTransferRequest[];
   auditLogs: AuditLog[];
   daycareChildren: DaycareChild[];
@@ -106,6 +107,7 @@ const EMPTY_STATE: ERPState = {
   inventory: [],
   inventoryTransfers: [],
   storeCoupons: [],
+  storePurchases: [],
   couponTransferRequests: [],
   auditLogs: [],
   daycareChildren: [],
@@ -225,6 +227,19 @@ interface ERPContextValue extends ERPState {
     newPassword?: string;
     bankDetails?: BankDetails;
   }) => Promise<UserProfile>;
+  baseRole: UserRole;
+  isSuperAdminViewingOwner: boolean;
+  enterOwnerView: () => void;
+  exitOwnerView: () => void;
+  fetchOwnerProfile: () => Promise<{profile: UserProfile; recentLogs: AuditLog[]}>;
+  updateOwnerProfile: (input: {
+    displayName: string;
+    email?: string;
+    phone?: string;
+    photoUrl?: string | null;
+    newPassword?: string;
+    clearPassword?: boolean;
+  }) => Promise<{profile: UserProfile; auditLog?: AuditLog}>;
   role: UserRole;
   roles: UserRole[];
   hasRole: (r: UserRole) => boolean;
@@ -702,7 +717,7 @@ interface ERPContextValue extends ERPState {
   fetchStoreCatalog: () => Promise<StoreCatalogItem[]>;
   purchaseStoreItems: (input: {
     items: {feeHeadId: string; quantity: number}[];
-    paymentMode: 'UPI' | 'Card' | 'Net Banking';
+    paymentMode: 'UPI' | 'Card' | 'Net Banking' | 'Cash on Delivery';
   }) => Promise<{purchase: StorePurchaseReceipt; coupons: StoreCoupon[]}>;
   lookupStoreCoupon: (code: string) => Promise<{
     coupon: StoreCoupon;
@@ -712,8 +727,10 @@ interface ERPContextValue extends ERPState {
   redeemStoreCoupon: (input: {
     qrPayload: string;
     branchId?: string;
+    sizeLabel?: string;
     note?: string;
-  }) => Promise<{coupon: StoreCoupon; item: InventoryItem}>;
+    cashCollected?: boolean;
+  }) => Promise<{coupon: StoreCoupon; item: InventoryItem; purchase?: StorePurchaseReceipt | null}>;
   requestCouponFeeTransfer: (
     couponId: string,
     reason?: string,
@@ -729,6 +746,8 @@ interface ERPContextValue extends ERPState {
     feeHeadId: string;
     category?: InventoryItem['category'];
     stockQty: number;
+    hasSizes?: boolean;
+    sizes?: {sizeLabel: string; stockQty: number}[];
     reorderLevel: number;
     unitPrice: number;
   }) => Promise<void>;
@@ -737,18 +756,26 @@ interface ERPContextValue extends ERPState {
     itemId: string,
     quantity: number,
     note?: string,
+    sizeLabel?: string,
   ) => Promise<{item: InventoryItem; movement: InventoryMovement}>;
   transferInventoryStock: (input: {
     sourceItemId: string;
     toBranchId: string;
     quantity: number;
+    sizeLabel?: string;
     note?: string;
   }) => Promise<InventoryTransfer>;
   verifyInventoryTransfer: (transferId: string, note?: string) => Promise<InventoryTransfer>;
   rejectInventoryTransfer: (transferId: string, reason: string) => Promise<InventoryTransfer>;
   issueInventoryToStudent: (
     itemId: string,
-    input: {studentId: string; quantity: number; issuedDate?: string; note?: string},
+    input: {
+      studentId: string;
+      quantity: number;
+      sizeLabel?: string;
+      issuedDate?: string;
+      note?: string;
+    },
   ) => Promise<{item: InventoryItem; issue: InventoryStudentIssue; movement: InventoryMovement}>;
   deleteInventoryItem: (itemId: string) => Promise<void>;
   admitDaycareChild: (input: {
@@ -851,7 +878,15 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [role, setRoleState] = useState<UserRole>('super_admin');
+  const [roleState, setRoleState] = useState<UserRole>('super_admin');
+  const [isSuperAdminViewingOwner, setIsSuperAdminViewingOwner] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.sessionStorage.getItem('sanskar_viewing_as_owner') === '1'
+      : false,
+  );
+  const baseRole = roleState;
+  const role: UserRole =
+    baseRole === 'super_admin' && isSuperAdminViewingOwner ? 'owner' : baseRole;
   const [branchHeadAlsoTeacher, setBranchHeadAlsoTeacher] = useState<boolean>(true);
   const [branchHeadClassName, setBranchHeadClassName] = useState<ClassName>('Playgroup');
   const [branchHeadDivisionName, setBranchHeadDivisionName] = useState<DivisionName>('Division A');
@@ -936,6 +971,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       teacherClass: teacherScope.className,
       teacherDivision: teacherScope.divisionName,
       academicSession: selectedSessionName || undefined,
+      viewAs: baseRole === 'super_admin' && isSuperAdminViewingOwner ? 'owner' : undefined,
     });
   }, [
     role,
@@ -945,6 +981,8 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     teacherScope.className,
     teacherScope.divisionName,
     selectedSessionName,
+    baseRole,
+    isSuperAdminViewingOwner,
   ]);
 
   const refreshData = useCallback(async () => {
@@ -958,6 +996,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       teacherClass: teacherScope.className,
       teacherDivision: teacherScope.divisionName,
       academicSession: selectedSessionName || undefined,
+      viewAs: baseRole === 'super_admin' && isSuperAdminViewingOwner ? 'owner' : undefined,
     });
     try {
       const data = await apiRequest<BootstrapResponse>('/bootstrap');
@@ -994,6 +1033,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         inventory: data.inventory,
         inventoryTransfers: data.inventoryTransfers || [],
         storeCoupons: data.storeCoupons || [],
+        storePurchases: data.storePurchases || [],
         couponTransferRequests: data.couponTransferRequests || [],
         auditLogs: data.auditLogs,
         daycareChildren: data.daycareChildren || [],
@@ -1028,6 +1068,10 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   }, [refreshData]);
 
   const setRole = (nextRole: UserRole) => {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem('sanskar_viewing_as_owner');
+    }
+    setIsSuperAdminViewingOwner(false);
     setSelectedSessionNameState('');
     setRoleState(nextRole);
     if (nextRole === 'branch_head') {
@@ -1040,6 +1084,27 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     } else {
       setSelectedBranchId('ALL');
     }
+  };
+
+  const enterOwnerView = () => {
+    if (baseRole !== 'super_admin') return;
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem('sanskar_viewing_as_owner', '1');
+    }
+    setSelectedSessionNameState('');
+    setSelectedBranchId('ALL');
+    setIsSuperAdminViewingOwner(true);
+    showToast('Switched to Owner View');
+  };
+
+  const exitOwnerView = () => {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem('sanskar_viewing_as_owner');
+    }
+    setSelectedSessionNameState('');
+    setSelectedBranchId('ALL');
+    setIsSuperAdminViewingOwner(false);
+    showToast('Returned to Super Admin view');
   };
 
   const setBranchHeadBranchId = (id: string) => {
@@ -1064,7 +1129,9 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const logout = () => {
     if (typeof window !== 'undefined') {
       window.sessionStorage.setItem('sanskar_logged_out', '1');
+      window.sessionStorage.removeItem('sanskar_viewing_as_owner');
     }
+    setIsSuperAdminViewingOwner(false);
     setIsLoggedOut(true);
     showToast('You have been logged out');
   };
@@ -1110,6 +1177,44 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           : 'Profile updated successfully',
     );
     return res.profile;
+  };
+
+  const fetchOwnerProfile = useCallback(async (): Promise<{
+    profile: UserProfile;
+    recentLogs: AuditLog[];
+  }> => {
+    return apiRequest<{profile: UserProfile; recentLogs: AuditLog[]}>('/auth/owner-profile');
+  }, []);
+
+  const updateOwnerProfile = async (input: {
+    displayName: string;
+    email?: string;
+    phone?: string;
+    photoUrl?: string | null;
+    newPassword?: string;
+    clearPassword?: boolean;
+  }): Promise<{profile: UserProfile; auditLog?: AuditLog}> => {
+    const res = await apiRequest<{profile: UserProfile; auditLog?: AuditLog}>(
+      '/auth/owner-profile',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    if (res.auditLog) {
+      setState((prev) => ({
+        ...prev,
+        auditLogs: [res.auditLog!, ...prev.auditLogs],
+      }));
+    }
+    showToast(
+      input.newPassword?.trim()
+        ? 'Owner profile and password updated'
+        : input.clearPassword
+          ? 'Owner password cleared'
+          : 'Owner profile updated successfully',
+    );
+    return res;
   };
 
   const addAcademicSession = async (input: {
@@ -2636,11 +2741,18 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           ...res.coupons,
           ...prev.storeCoupons.filter((c) => !newIds.has(c.id)),
         ],
+        storePurchases: [
+          res.purchase,
+          ...prev.storePurchases.filter((p) => p.id !== res.purchase.id),
+        ],
         auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
       };
     });
+    const isCod = input.paymentMode === 'Cash on Delivery';
     showToast(
-      `${res.coupons.length} store coupon${res.coupons.length === 1 ? '' : 's'} generated!`,
+      isCod
+        ? `COD order placed! ${res.coupons.length} cash coupon${res.coupons.length === 1 ? '' : 's'} ready.`
+        : `${res.coupons.length} store coupon${res.coupons.length === 1 ? '' : 's'} ready · Receipt sent!`,
     );
     return {purchase: res.purchase, coupons: res.coupons};
   };
@@ -2657,6 +2769,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const res = await apiRequest<{
       coupon: StoreCoupon;
       item: InventoryItem;
+      purchase?: StorePurchaseReceipt | null;
       auditLog?: AuditLog;
     }>('/operations/store-coupons/redeem', {
       method: 'POST',
@@ -2668,12 +2781,19 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       storeCoupons: prev.storeCoupons.some((c) => c.id === res.coupon.id)
         ? prev.storeCoupons.map((c) => (c.id === res.coupon.id ? res.coupon : c))
         : [res.coupon, ...prev.storeCoupons],
+      storePurchases: res.purchase
+        ? prev.storePurchases.some((p) => p.id === res.purchase!.id)
+          ? prev.storePurchases.map((p) => (p.id === res.purchase!.id ? res.purchase! : p))
+          : [res.purchase, ...prev.storePurchases]
+        : prev.storePurchases,
       auditLogs: res.auditLog ? [res.auditLog, ...prev.auditLogs] : prev.auditLogs,
     }));
     showToast(
-      `Delivered ${res.coupon.quantity} × ${res.coupon.feeHeadName} to ${res.coupon.studentName}`,
+      input.cashCollected
+        ? `Cash collected & ${res.coupon.quantity} × ${res.coupon.feeHeadName} delivered · Receipt sent!`
+        : `Delivered ${res.coupon.quantity} × ${res.coupon.feeHeadName} to ${res.coupon.studentName}`,
     );
-    return {coupon: res.coupon, item: res.item};
+    return {coupon: res.coupon, item: res.item, purchase: res.purchase};
   };
 
   const requestCouponFeeTransfer: ERPContextValue['requestCouponFeeTransfer'] = async (
@@ -2757,14 +2877,19 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return res.transferRequest;
   };
 
-  const addInventoryStock = async (itemId: string, quantity: number, note?: string) => {
+  const addInventoryStock = async (
+    itemId: string,
+    quantity: number,
+    note?: string,
+    sizeLabel?: string,
+  ) => {
     const res = await apiRequest<{
       item: InventoryItem;
       movement: InventoryMovement;
       auditLog?: AuditLog;
     }>(`/operations/inventory/${itemId}/add`, {
       method: 'POST',
-      body: JSON.stringify({quantity, note: note || ''}),
+      body: JSON.stringify({quantity, note: note || '', sizeLabel: sizeLabel || ''}),
     });
     setState((prev) => ({
       ...prev,
@@ -2777,7 +2902,13 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const issueInventoryToStudent = async (
     itemId: string,
-    input: {studentId: string; quantity: number; issuedDate?: string; note?: string},
+    input: {
+      studentId: string;
+      quantity: number;
+      sizeLabel?: string;
+      issuedDate?: string;
+      note?: string;
+    },
   ) => {
     const res = await apiRequest<{
       item: InventoryItem;
@@ -2803,6 +2934,7 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     sourceItemId: string;
     toBranchId: string;
     quantity: number;
+    sizeLabel?: string;
     note?: string;
   }) => {
     const res = await apiRequest<{
@@ -3334,6 +3466,12 @@ export const ERPProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     login,
     logout,
     updateProfile,
+    baseRole,
+    isSuperAdminViewingOwner: baseRole === 'super_admin' && isSuperAdminViewingOwner,
+    enterOwnerView,
+    exitOwnerView,
+    fetchOwnerProfile,
+    updateOwnerProfile,
     role,
     roles,
     hasRole,

@@ -555,6 +555,14 @@ export interface Expense {
 
 export type InventoryCategory = 'Uniforms' | 'Books' | 'Bags' | 'Stationery Kits';
 
+export interface InventorySizeVariant {
+  id: string;
+  itemId: string;
+  sizeLabel: string;
+  stockQty: number;
+  sortOrder: number;
+}
+
 export interface InventoryItem {
   id: string;
   ownerId: string;
@@ -566,6 +574,8 @@ export interface InventoryItem {
   stockQty: number;
   reorderLevel: number;
   unitPrice: number;
+  hasSizes?: boolean;
+  sizes?: InventorySizeVariant[];
 }
 
 export type InventoryTransferStatus = 'Pending' | 'Collected' | 'Rejected';
@@ -582,6 +592,7 @@ export interface InventoryTransfer {
   toBranchId: string;
   toBranchName: string;
   quantity: number;
+  sizeLabel?: string;
   status: InventoryTransferStatus;
   note: string;
   transferredBy: string;
@@ -607,6 +618,7 @@ export interface InventoryMovement {
   movementType: InventoryMovementType;
   quantityDelta: number;
   stockAfter: number;
+  sizeLabel?: string;
   fromBranchId: string | null;
   fromBranchName: string | null;
   toBranchId: string | null;
@@ -632,6 +644,7 @@ export interface InventoryStudentIssue {
   studentBranchId: string;
   studentBranchName: string;
   quantity: number;
+  sizeLabel?: string;
   issuedDate: string;
   note: string;
   issuedBy: string;
@@ -661,6 +674,11 @@ export interface StoreCoupon {
   quantity: number;
   paidAmount: number;
   source?: 'fee_head' | 'store_purchase';
+  paymentMode?: 'UPI' | 'Card' | 'Net Banking' | 'Cash on Delivery' | 'Fee Head' | string;
+  paymentStatus?: 'Paid' | 'Pending Cash' | string;
+  cashDueAmount?: number;
+  cashCollectedAt?: string | null;
+  cashCollectedBy?: string;
   transactionId: string | null;
   receiptNo: string;
   status: StoreCouponStatus;
@@ -685,6 +703,8 @@ export interface StoreCouponStockLocation {
   isCommon: boolean;
   itemName: string;
   stockQty: number;
+  hasSizes?: boolean;
+  sizes?: InventorySizeVariant[];
 }
 
 export interface StoreCatalogItem {
@@ -707,9 +727,18 @@ export interface StorePurchaseReceipt {
   studentId: string;
   studentName: string;
   branchId: string;
+  branchName?: string;
   academicYear: string;
-  paymentMode: 'UPI' | 'Card' | 'Net Banking';
+  paymentMode: 'UPI' | 'Card' | 'Net Banking' | 'Cash on Delivery' | string;
+  paymentStatus?: 'Paid' | 'Pending Cash' | 'Partial Cash' | string;
   totalAmount: number;
+  paidAmount?: number;
+  cashDueAmount?: number;
+  collectionType?: string;
+  forwardedToParent?: boolean;
+  forwardedAt?: string | null;
+  cashCollectedAt?: string | null;
+  cashCollectedBy?: string;
   items: {
     feeHeadId: string;
     itemName: string;
@@ -717,10 +746,62 @@ export interface StorePurchaseReceipt {
     unitPrice: number;
     quantity: number;
     lineTotal: number;
+    paidAmount?: number;
+    cashDueAmount?: number;
+    paymentStatus?: string;
+    cashCollectedAt?: string;
+    cashCollectedBy?: string;
   }[];
   status: string;
   purchasedBy: string;
   createdAt: string;
+}
+
+export interface StoreAuditItem {
+  id: string;
+  auditId: string;
+  inventoryItemId: string;
+  itemName: string;
+  category: string;
+  sizeLabel?: string;
+  unitPrice: number;
+  systemQty: number;
+  physicalQty: number;
+  varianceQty: number;
+  varianceValue: number;
+  remark: string;
+}
+
+export interface StoreAuditReport {
+  id: string;
+  ownerId: string;
+  auditNo: string;
+  scopeType: 'COMMON' | 'BRANCH';
+  branchId: string;
+  branchName: string;
+  academicYear: string;
+  auditDate: string;
+  status: 'Submitted' | 'Reviewed';
+  totalItems: number;
+  matchedItems: number;
+  shortageItems: number;
+  excessItems: number;
+  totalSystemQty: number;
+  totalPhysicalQty: number;
+  totalVarianceQty: number;
+  totalVarianceValue: number;
+  summaryNote: string;
+  submittedBy: string;
+  submittedByRole: string;
+  submittedAt: string;
+  updatedBy?: string;
+  updatedByRole?: string;
+  updatedAt?: string | null;
+  reviewedBy: string;
+  reviewedByNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  items: StoreAuditItem[];
 }
 
 export interface CouponFeeTransferRequest {
@@ -1027,6 +1108,7 @@ export type NavSection =
   | 'fee-setup'
   | 'document-setup'
   | 'attendance-setup'
+  | 'owner-profile'
   | 'staff'
   | 'daycare'
   | 'admissions'

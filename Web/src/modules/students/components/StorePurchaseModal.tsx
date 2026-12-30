@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   CreditCard,
+  IndianRupee,
   Minus,
   Package,
   Plus,
@@ -55,7 +56,9 @@ export const StorePurchaseModal: React.FC<{
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>('ALL');
   const [cartQty, setCartQty] = useState<Record<string, number>>({});
-  const [paymentMode, setPaymentMode] = useState<'UPI' | 'Card' | 'Net Banking'>('UPI');
+  const [paymentMode, setPaymentMode] = useState<
+    'UPI' | 'Card' | 'Net Banking' | 'Cash on Delivery'
+  >('UPI');
   const [processing, setProcessing] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [completedReceipt, setCompletedReceipt] = useState<StorePurchaseReceipt | null>(null);
@@ -424,32 +427,49 @@ export const StorePurchaseModal: React.FC<{
           </div>
 
           <div className="space-y-2">
-            <FieldLabel label="Choose Payment Method (Test Mode)" />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <FieldLabel label="Choose Payment Method" />
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  {channel: 'UPI' as const, title: 'UPI', detail: 'parent@okaxis'},
+                  {channel: 'UPI' as const, title: 'UPI', detail: 'parent@okaxis (Test)'},
                   {channel: 'Card' as const, title: 'Card', detail: '•••• 4242 (Test)'},
                   {
                     channel: 'Net Banking' as const,
                     title: 'Net Banking',
                     detail: 'Demo Bank Ltd.',
                   },
+                  {
+                    channel: 'Cash on Delivery' as const,
+                    title: 'Cash on Delivery',
+                    detail: 'Pay ₹ cash on pickup',
+                  },
                 ] as const
               ).map((opt) => {
                 const active = paymentMode === opt.channel;
+                const isCodOpt = opt.channel === 'Cash on Delivery';
                 return (
                   <button
                     key={opt.channel}
                     type="button"
                     onClick={() => setPaymentMode(opt.channel)}
-                    className={`rounded-2xl border p-3 text-left transition-all ${
+                    className={`rounded-2xl border p-3 text-left transition-all cursor-pointer ${
                       active
-                        ? 'border-[#6D28D9] bg-[#F5F3FF] ring-2 ring-[#EDE9FE]'
-                        : 'border-[#EAE6F0] bg-white hover:border-[#DDD6FE]'
+                        ? isCodOpt
+                          ? 'border-[#B45309] bg-gradient-to-br from-[#FFFBEB] to-[#FEF3C7] ring-2 ring-[#FDE68A]'
+                          : 'border-[#6D28D9] bg-[#F5F3FF] ring-2 ring-[#EDE9FE]'
+                        : isCodOpt
+                          ? 'border-[#FDE68A] bg-[#FFFDF5] hover:border-[#F59E0B]'
+                          : 'border-[#EAE6F0] bg-white hover:border-[#DDD6FE]'
                     }`}
                   >
-                    <p className="text-xs font-bold text-slate-900">{opt.title}</p>
+                    <p
+                      className={`text-xs font-bold flex items-center gap-1.5 ${
+                        isCodOpt ? 'text-[#92400E]' : 'text-slate-900'
+                      }`}
+                    >
+                      {isCodOpt && <IndianRupee className="w-3.5 h-3.5 text-[#B45309]" />}
+                      <span>{opt.title}</span>
+                    </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">{opt.detail}</p>
                   </button>
                 );
@@ -457,13 +477,24 @@ export const StorePurchaseModal: React.FC<{
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[11.5px] text-[#047857] flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>
-              After payment, QR store coupon(s) appear immediately on your Home screen and can
-              be redeemed at any school store branch.
-            </span>
-          </div>
+          {paymentMode === 'Cash on Delivery' ? (
+            <div className="rounded-2xl border border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2.5 text-[11.5px] text-[#92400E] flex items-center gap-2">
+              <IndianRupee className="w-4 h-4 shrink-0 text-[#B45309]" />
+              <span>
+                You will get <strong>Rupee (₹) Cash Coupons</strong> now. Pay{' '}
+                <strong>{formatINR(totalAmount)} in cash</strong> when picking up items at the store
+                counter — your receipt will be sent automatically after payment.
+              </span>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[11.5px] text-[#047857] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>
+                After payment, QR store coupon(s) appear immediately and your receipt is{' '}
+                <strong>auto-sent to your Fees &amp; Receipts (Other Collections)</strong>.
+              </span>
+            </div>
+          )}
 
           {checkoutError && (
             <div className="rounded-2xl border border-[#FECDD6] bg-[#FFF1F3] px-3.5 py-2.5 text-xs font-medium text-[#BE123C]">
@@ -485,13 +516,25 @@ export const StorePurchaseModal: React.FC<{
               type="button"
               disabled={processing}
               onClick={() => void handleCompletePurchase()}
-              className={`${primaryButtonClassName} disabled:opacity-60`}
+              className={`${
+                paymentMode === 'Cash on Delivery'
+                  ? 'min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#B45309] to-[#D97706] px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:from-[#92400E] hover:to-[#B45309] active:scale-[0.98] transition-all whitespace-nowrap'
+                  : primaryButtonClassName
+              } disabled:opacity-60`}
             >
-              <CreditCard className="w-4 h-4" />
+              {paymentMode === 'Cash on Delivery' ? (
+                <IndianRupee className="w-4 h-4" />
+              ) : (
+                <CreditCard className="w-4 h-4" />
+              )}
               <span>
                 {processing
-                  ? 'Processing Payment...'
-                  : `Pay ${formatINR(totalAmount)} & Get Coupons`}
+                  ? paymentMode === 'Cash on Delivery'
+                    ? 'Creating COD Order...'
+                    : 'Processing Payment...'
+                  : paymentMode === 'Cash on Delivery'
+                    ? `Place COD Order (${formatINR(totalAmount)})`
+                    : `Pay ${formatINR(totalAmount)} & Get Coupons`}
               </span>
             </button>
           </div>
@@ -500,52 +543,97 @@ export const StorePurchaseModal: React.FC<{
 
       {step === 'success' && completedReceipt && (
         <div className="space-y-4 text-center">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#059669] to-[#0D9488] text-white mx-auto flex items-center justify-center shadow-md">
-            <CheckCircle2 className="w-8 h-8" />
+          <div
+            className={`w-14 h-14 rounded-2xl text-white mx-auto flex items-center justify-center shadow-md ${
+              completedReceipt.paymentMode === 'Cash on Delivery'
+                ? 'bg-gradient-to-br from-[#B45309] to-[#D97706]'
+                : 'bg-gradient-to-br from-[#059669] to-[#0D9488]'
+            }`}
+          >
+            {completedReceipt.paymentMode === 'Cash on Delivery' ? (
+              <IndianRupee className="w-8 h-8" />
+            ) : (
+              <CheckCircle2 className="w-8 h-8" />
+            )}
           </div>
 
           <div className="space-y-1">
-            <p className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#047857]">
+            <p
+              className={`inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-[0.18em] ${
+                completedReceipt.paymentMode === 'Cash on Delivery'
+                  ? 'text-[#B45309]'
+                  : 'text-[#047857]'
+              }`}
+            >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Payment Successful</span>
+              <span>
+                {completedReceipt.paymentMode === 'Cash on Delivery'
+                  ? 'Cash on Delivery Order Placed'
+                  : 'Payment Successful · Receipt Sent'}
+              </span>
             </p>
             <p className="text-sm font-bold text-slate-900">
-              {formatINR(completedReceipt.totalAmount)} paid via {completedReceipt.paymentMode}
+              {completedReceipt.paymentMode === 'Cash on Delivery'
+                ? `Pay ${formatINR(completedReceipt.totalAmount)} cash at store pickup`
+                : `${formatINR(completedReceipt.totalAmount)} paid via ${completedReceipt.paymentMode}`}
             </p>
             <p className="text-xs text-slate-500">
-              Receipt: <strong className="text-slate-800">{completedReceipt.receiptNo}</strong>
+              {completedReceipt.paymentMode === 'Cash on Delivery' ? 'Order Ref' : 'Receipt'}:{' '}
+              <strong className="text-slate-800">{completedReceipt.receiptNo}</strong>
             </p>
           </div>
 
           <div className="space-y-2 text-left">
-            {issuedCoupons.map((cpn) => (
-              <div
-                key={cpn.id}
-                className="rounded-2xl border border-[#DDD6FE] bg-gradient-to-r from-[#FAF8FF] to-[#ECFDF5] px-4 py-3 flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-xl bg-[#6D28D9] text-white flex items-center justify-center shrink-0">
-                    <Ticket className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 truncate">
-                      {cpn.feeHeadName}
-                    </p>
-                    <p className="text-[11px] text-slate-500 tabular-nums">
-                      Qty: {cpn.quantity} · {formatINR(cpn.paidAmount)}
-                    </p>
+            {issuedCoupons.map((cpn) => {
+              const isCodCoupon = cpn.paymentStatus === 'Pending Cash';
+              return (
+                <div
+                  key={cpn.id}
+                  className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-2 ${
+                    isCodCoupon
+                      ? 'border-[#F59E0B] bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7]'
+                      : 'border-[#DDD6FE] bg-gradient-to-r from-[#FAF8FF] to-[#ECFDF5]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                        isCodCoupon ? 'bg-[#B45309]' : 'bg-[#6D28D9]'
+                      }`}
+                    >
+                      {isCodCoupon ? (
+                        <IndianRupee className="w-4 h-4" />
+                      ) : (
+                        <Ticket className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {cpn.feeHeadName}
+                      </p>
+                      <p className="text-[11px] text-slate-600 tabular-nums">
+                        {isCodCoupon
+                          ? `Qty: ${cpn.quantity} · Pay ${formatINR(cpn.cashDueAmount || 0)} Cash`
+                          : `Qty: ${cpn.quantity} · ${formatINR(cpn.paidAmount)} Paid`}
+                      </p>
+                    </div>
                   </div>
+                  <span
+                    className={`font-mono text-xs font-black tracking-wider shrink-0 ${
+                      isCodCoupon ? 'text-[#92400E]' : 'text-[#6D28D9]'
+                    }`}
+                  >
+                    {cpn.couponCode}
+                  </span>
                 </div>
-                <span className="font-mono text-xs font-black tracking-wider text-[#6D28D9] shrink-0">
-                  {cpn.couponCode}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <p className="text-[11px] text-slate-500">
-            Your new QR coupon{issuedCoupons.length === 1 ? ' is' : 's are'} now
-            ready on your Home screen.
+            {completedReceipt.paymentMode === 'Cash on Delivery'
+              ? 'Show the golden ₹ cash coupon at the store counter and pay cash to collect your items. Receipt will be sent right after payment.'
+              : 'Your QR coupons are on your Home screen and your receipt has been sent to Fees & Receipts (Other Collections).'}
           </p>
 
           <button type="button" onClick={onClose} className={`w-full ${primaryButtonClassName}`}>

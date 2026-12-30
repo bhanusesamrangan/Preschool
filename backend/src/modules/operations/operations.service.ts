@@ -13,6 +13,12 @@ import {
   getGlobalActiveSessionName,
 } from '../../db/sessionPartitions.js';
 import {ensureStoreCouponSchema} from '../fees/storeCoupons.service.js';
+import {
+  attachInventorySizes,
+  ensureInventorySizeTables,
+  normalizeSizesInput,
+  upsertItemSizeDelta,
+} from './inventorySizes.helper.js';
 
 export const staffAttendanceSchema = z.object({
   todayStatus: z.enum(['Present', 'Absent', 'Half-Day', 'On Leave']),
@@ -1003,6 +1009,7 @@ export const adjustInventorySchema = z.object({
 
 export const addInventoryStockSchema = z.object({
   quantity: z.number().int().min(1, 'Quantity to add must be at least 1'),
+  sizeLabel: z.string().trim().max(40).optional().default(''),
   note: z.string().max(300).optional().default(''),
 });
 
@@ -1013,6 +1020,7 @@ export const updateInventoryPriceSchema = z.object({
 export const issueInventorySchema = z.object({
   studentId: z.string().min(1, 'Please select a student'),
   quantity: z.number().int().min(1, 'Quantity must be at least 1'),
+  sizeLabel: z.string().trim().max(40).optional().default(''),
   issuedDate: z.string().max(24).optional(),
   note: z.string().max(300).optional().default(''),
 });
@@ -1022,7 +1030,17 @@ export const createInventorySchema = z.object({
   isCommon: z.boolean().optional().default(false),
   feeHeadId: z.string().min(1, 'Please select a Store Item fee head'),
   category: z.enum(['Uniforms', 'Books', 'Bags', 'Stationery Kits']).optional().default('Uniforms'),
-  stockQty: z.number().int().min(0),
+  stockQty: z.number().int().min(0).optional().default(0),
+  hasSizes: z.boolean().optional().default(false),
+  sizes: z
+    .array(
+      z.object({
+        sizeLabel: z.string().trim().min(1).max(40),
+        stockQty: z.number().int().min(0),
+      }),
+    )
+    .optional()
+    .default([]),
   reorderLevel: z.number().int().min(0),
   unitPrice: z.number().min(0),
 });
@@ -1031,6 +1049,7 @@ export const transferInventorySchema = z.object({
   sourceItemId: z.string().min(1),
   toBranchId: z.string().min(1),
   quantity: z.number().int().min(1, 'Transfer quantity must be at least 1'),
+  sizeLabel: z.string().trim().max(40).optional().default(''),
   note: z.string().max(300).optional().default(''),
 });
 
@@ -1127,11 +1146,12 @@ async function ensureInventoryColumns() {
     CREATE INDEX IF NOT EXISTS idx_inventory_student_issues_student
       ON inventory_student_issues(student_id);
   `);
+  await ensureInventorySizeTables();
   inventoryColumnsEnsured = true;
 }
 
-const INVENTORY_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", fee_head_id AS "feeHeadId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice"`;
-const INVENTORY_TRANSFER_SELECT_COLS = `t.id, t.owner_id AS "ownerId", t.source_item_id AS "sourceItemId", t.target_item_id AS "targetItemId", t.item_name AS "itemName", t.category, CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'COMMON' ELSE t.from_branch_id END AS "fromBranchId", CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, t.from_branch_id) END AS "fromBranchName", t.to_branch_id AS "toBranchId", CASE WHEN t.to_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(tb.name, t.to_branch_id) END AS "toBranchName", t.quantity, COALESCE(t.status, 'Collected') AS status, t.note, t.transferred_by AS "transferredBy", COALESCE(t.verified_by, '') AS "verifiedBy", t.verified_at AS "verifiedAt", COALESCE(t.rejection_reason, '') AS "rejectionReason", t.created_at AS "createdAt"`;
+const INVENTORY_SELECT_COLS = `id, owner_id AS "ownerId", CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId", COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon", fee_head_id AS "feeHeadId", item_name AS "itemName", category, stock_qty AS "stockQty", reorder_level AS "reorderLevel", unit_price AS "unitPrice", COALESCE(has_sizes, FALSE) AS "hasSizes"`;
+const INVENTORY_TRANSFER_SELECT_COLS = `t.id, t.owner_id AS "ownerId", t.source_item_id AS "sourceItemId", t.target_item_id AS "targetItemId", t.item_name AS "itemName", t.category, COALESCE(t.size_label, '') AS "sizeLabel", CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'COMMON' ELSE t.from_branch_id END AS "fromBranchId", CASE WHEN t.from_branch_id IS NULL OR t.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, t.from_branch_id) END AS "fromBranchName", t.to_branch_id AS "toBranchId", CASE WHEN t.to_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(tb.name, t.to_branch_id) END AS "toBranchName", t.quantity, COALESCE(t.status, 'Collected') AS status, t.note, t.transferred_by AS "transferredBy", COALESCE(t.verified_by, '') AS "verifiedBy", t.verified_at AS "verifiedAt", COALESCE(t.rejection_reason, '') AS "rejectionReason", t.created_at AS "createdAt"`;
 
 async function appendInventoryMovement(
   client: PoolClient,
@@ -1147,6 +1167,7 @@ async function appendInventoryMovement(
       | 'adjustment';
     quantityDelta: number;
     stockAfter: number;
+    sizeLabel?: string;
     fromBranchId?: string | null;
     toBranchId?: string | null;
     studentId?: string | null;
@@ -1159,15 +1180,16 @@ async function appendInventoryMovement(
   const id = sanitizeId(`mov-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
   const res = await client.query(
     `INSERT INTO inventory_movements (
-       id, owner_id, item_id, movement_type, quantity_delta, stock_after,
+       id, owner_id, item_id, movement_type, quantity_delta, stock_after, size_label,
        from_branch_id, to_branch_id, student_id, student_name, student_admission_no,
        note, performed_by
      )
-     VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
      RETURNING
        id, owner_id AS "ownerId", item_id AS "itemId",
        movement_type AS "movementType", quantity_delta AS "quantityDelta",
        stock_after AS "stockAfter",
+       COALESCE(size_label, '') AS "sizeLabel",
        CASE WHEN from_branch_id = 'COMMON' THEN 'COMMON' ELSE from_branch_id END AS "fromBranchId",
        CASE WHEN to_branch_id = 'COMMON' THEN 'COMMON' ELSE to_branch_id END AS "toBranchId",
        student_id AS "studentId", student_name AS "studentName",
@@ -1179,6 +1201,7 @@ async function appendInventoryMovement(
       params.movementType,
       params.quantityDelta,
       params.stockAfter,
+      clampStr((params.sizeLabel || '').trim(), 40),
       params.fromBranchId ?? null,
       params.toBranchId ?? null,
       params.studentId ?? null,
@@ -2593,7 +2616,7 @@ export const operationsService = {
        ORDER BY created_at DESC`,
       isBranchScoped ? [actor.assignedBranchId] : [],
     );
-    return res.rows;
+    return attachInventorySizes(pool, res.rows);
   },
 
   async adjustInventory(id: string, delta: number, actor: ActorContext, note = '') {
@@ -2658,11 +2681,12 @@ export const operationsService = {
         id: string;
         branch_id: string | null;
         is_common: boolean;
+        has_sizes: boolean;
         item_name: string;
         category: string;
         stock_qty: number;
       }>(
-        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, COALESCE(has_sizes, FALSE) AS has_sizes, item_name, category, stock_qty
          FROM inventory_items WHERE id = $1 FOR UPDATE`,
         [id],
       );
@@ -2687,13 +2711,60 @@ export const operationsService = {
         );
       }
 
-      const nextQty = target.stock_qty + input.quantity;
+      const cleanSize = clampStr((input.sizeLabel || '').trim(), 40);
+      let nextQty = target.stock_qty + input.quantity;
+      if (target.has_sizes) {
+        if (!cleanSize) {
+          throw new HttpError(400, `Please select or enter a size for "${target.item_name}".`);
+        }
+        const {newItemTotal, sizeRow} = await upsertItemSizeDelta(client, {
+          itemId: target.id,
+          sizeLabel: cleanSize,
+          delta: input.quantity,
+          allowCreate: true,
+          itemLabel: target.item_name,
+          storeLabel: 'Main Store',
+        });
+        nextQty = newItemTotal;
+        const upd = await client.query(
+          `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+          [target.id],
+        );
+        const [item] = await attachInventorySizes(client, upd.rows);
+        const cleanNote = clampStr((input.note || '').trim(), 300);
+
+        const movement = await appendInventoryMovement(client, {
+          itemId: target.id,
+          movementType: 'add',
+          quantityDelta: input.quantity,
+          stockAfter: nextQty,
+          sizeLabel: sizeRow.sizeLabel,
+          toBranchId: isCommon ? 'COMMON' : target.branch_id,
+          note: cleanNote || `Stock added (Size ${sizeRow.sizeLabel})`,
+          performedBy: actor.name,
+        });
+
+        const auditLog = await auditRepository.append(
+          {
+            action: 'Store Stock Added',
+            module: 'School Store',
+            actorName: actor.name,
+            actorRole: actor.roleLabel,
+            branchId: isCommon ? 'ALL' : String(target.branch_id),
+            details: `Added ${input.quantity} × ${target.item_name} [Size ${sizeRow.sizeLabel}] (${target.category}) to Main Store. Size stock: ${sizeRow.stockQty}, Total stock: ${nextQty}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+          },
+          client,
+        );
+
+        return {item, movement, auditLog};
+      }
+
       const upd = await client.query(
         `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
          RETURNING ${INVENTORY_SELECT_COLS}`,
         [nextQty, target.id],
       );
-      const item = upd.rows[0];
+      const [item] = await attachInventorySizes(client, upd.rows);
       const cleanNote = clampStr((input.note || '').trim(), 300);
 
       const movement = await appendInventoryMovement(client, {
@@ -2827,15 +2898,20 @@ export const operationsService = {
       }
 
       const branchIdVal = null;
-      const openingQty = Math.max(0, input.stockQty);
+      const hasSizes = Boolean(input.hasSizes);
+      const normalizedSizes = hasSizes ? normalizeSizesInput(input.sizes || []) : [];
+      const openingQty = hasSizes
+        ? normalizedSizes.reduce((s, r) => s + r.stockQty, 0)
+        : Math.max(0, Number(input.stockQty) || 0);
       const res = await client.query(
-        `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
+        `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, has_sizes, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10)
          RETURNING ${INVENTORY_SELECT_COLS}`,
         [
           id,
           branchIdVal,
           true,
+          hasSizes,
           feeHead.id,
           clampStr(feeHead.name, 100),
           input.category,
@@ -2844,16 +2920,39 @@ export const operationsService = {
           Math.max(0, Math.round(input.unitPrice)),
         ],
       );
-      const item = res.rows[0];
-      await appendInventoryMovement(client, {
-        itemId: item.id,
-        movementType: 'initial',
-        quantityDelta: openingQty,
-        stockAfter: openingQty,
-        toBranchId: 'COMMON',
-        note: `Opening stock recorded (Fee Head: ${feeHead.name})`,
-        performedBy: actor.name,
-      });
+      if (hasSizes) {
+        let runningTotal = 0;
+        for (const sz of normalizedSizes) {
+          const szId = sanitizeId(`isz-${Date.now()}-${Math.floor(Math.random() * 100000)}`);
+          await client.query(
+            `INSERT INTO inventory_item_sizes (id, owner_id, item_id, size_label, stock_qty, sort_order)
+             VALUES ($1, 'demo-owner', $2, $3, $4, $5)`,
+            [szId, res.rows[0].id, sz.sizeLabel, sz.stockQty, sz.sortOrder],
+          );
+          runningTotal += sz.stockQty;
+          await appendInventoryMovement(client, {
+            itemId: res.rows[0].id,
+            movementType: 'initial',
+            quantityDelta: sz.stockQty,
+            stockAfter: runningTotal,
+            sizeLabel: sz.sizeLabel,
+            toBranchId: 'COMMON',
+            note: `Opening stock recorded · Size ${sz.sizeLabel} (Fee Head: ${feeHead.name})`,
+            performedBy: actor.name,
+          });
+        }
+      } else {
+        await appendInventoryMovement(client, {
+          itemId: res.rows[0].id,
+          movementType: 'initial',
+          quantityDelta: openingQty,
+          stockAfter: openingQty,
+          toBranchId: 'COMMON',
+          note: `Opening stock recorded (Fee Head: ${feeHead.name})`,
+          performedBy: actor.name,
+        });
+      }
+      const [item] = await attachInventorySizes(client, res.rows);
       return item;
     });
   },
@@ -2928,13 +3027,14 @@ export const operationsService = {
         id: string;
         branch_id: string | null;
         is_common: boolean;
+        has_sizes: boolean;
         item_name: string;
         category: string;
         stock_qty: number;
         reorder_level: number;
         unit_price: number;
       }>(
-        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty, reorder_level, unit_price
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, COALESCE(has_sizes, FALSE) AS has_sizes, item_name, category, stock_qty, reorder_level, unit_price
          FROM inventory_items WHERE id = $1 FOR UPDATE`,
         [input.sourceItemId.trim()],
       );
@@ -2963,13 +3063,6 @@ export const operationsService = {
         throw new HttpError(400, 'Please select a different destination store.');
       }
 
-      if (input.quantity > source.stock_qty) {
-        throw new HttpError(
-          400,
-          `Insufficient stock. Available: ${source.stock_qty}.`,
-        );
-      }
-
       let sourceStoreName = 'Main Store';
       if (!sourceIsCommon && source.branch_id) {
         const srcBrRes = await client.query<{name: string}>(
@@ -2979,12 +3072,42 @@ export const operationsService = {
         sourceStoreName = srcBrRes.rows[0]?.name || source.branch_id;
       }
 
-      const updatedSourceRes = await client.query(
-        `UPDATE inventory_items SET stock_qty = stock_qty - $1 WHERE id = $2
-         RETURNING ${INVENTORY_SELECT_COLS}`,
-        [input.quantity, source.id],
-      );
-      const sourceItem = updatedSourceRes.rows[0];
+      const requestedSize = clampStr((input.sizeLabel || '').trim(), 40);
+      let usedSizeLabel = '';
+      let sourceItem;
+
+      if (source.has_sizes) {
+        if (!requestedSize) {
+          throw new HttpError(400, `Please select a size to transfer for "${source.item_name}".`);
+        }
+        const {sizeRow} = await upsertItemSizeDelta(client, {
+          itemId: source.id,
+          sizeLabel: requestedSize,
+          delta: -input.quantity,
+          allowCreate: false,
+          itemLabel: source.item_name,
+          storeLabel: sourceStoreName,
+        });
+        usedSizeLabel = sizeRow.sizeLabel;
+        const srcRefreshRes = await client.query(
+          `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+          [source.id],
+        );
+        [sourceItem] = await attachInventorySizes(client, srcRefreshRes.rows);
+      } else {
+        if (input.quantity > source.stock_qty) {
+          throw new HttpError(
+            400,
+            `Insufficient stock. Available: ${source.stock_qty}.`,
+          );
+        }
+        const updatedSourceRes = await client.query(
+          `UPDATE inventory_items SET stock_qty = stock_qty - $1 WHERE id = $2
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [input.quantity, source.id],
+        );
+        [sourceItem] = await attachInventorySizes(client, updatedSourceRes.rows);
+      }
 
       const fromBranchVal = sourceIsCommon ? 'COMMON' : String(source.branch_id);
       const toBranchVal = destIsCommon ? 'COMMON' : String(targetBranchId);
@@ -2995,6 +3118,7 @@ export const operationsService = {
         movementType: 'transfer_out',
         quantityDelta: -input.quantity,
         stockAfter: sourceItem.stockQty,
+        sizeLabel: usedSizeLabel,
         fromBranchId: fromBranchVal,
         toBranchId: toBranchVal,
         note: cleanNote
@@ -3006,13 +3130,14 @@ export const operationsService = {
       const transferId = sanitizeId(`trf-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
       const trfRes = await client.query(
         `INSERT INTO inventory_transfers (
-           id, owner_id, source_item_id, target_item_id, item_name, category,
+           id, owner_id, source_item_id, target_item_id, item_name, category, size_label,
            from_branch_id, to_branch_id, quantity, status, note, transferred_by
          )
-         VALUES ($1,'demo-owner',$2,NULL,$3,$4,$5,$6,$7,'Pending',$8,$9)
+         VALUES ($1,'demo-owner',$2,NULL,$3,$4,$5,$6,$7,$8,'Pending',$9,$10)
          RETURNING
            id, owner_id AS "ownerId", source_item_id AS "sourceItemId",
            target_item_id AS "targetItemId", item_name AS "itemName", category,
+           COALESCE(size_label, '') AS "sizeLabel",
            to_branch_id AS "toBranchId", quantity, status, note,
            transferred_by AS "transferredBy",
            COALESCE(verified_by, '') AS "verifiedBy",
@@ -3024,6 +3149,7 @@ export const operationsService = {
           source.id,
           source.item_name,
           source.category,
+          usedSizeLabel,
           sourceIsCommon ? null : source.branch_id,
           toBranchVal,
           input.quantity,
@@ -3045,7 +3171,7 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: destIsCommon ? (sourceIsCommon ? 'ALL' : String(source.branch_id)) : String(targetBranchId),
-          details: `Sent ${input.quantity} × ${source.item_name} (${source.category}) from ${sourceStoreName} to ${targetStoreName} (awaiting receiver verification).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+          details: `Sent ${input.quantity} × ${source.item_name}${usedSizeLabel ? ` [Size ${usedSizeLabel}]` : ''} (${source.category}) from ${sourceStoreName} to ${targetStoreName} (awaiting receiver verification).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
         },
         client,
       );
@@ -3066,13 +3192,14 @@ export const operationsService = {
         source_item_id: string;
         item_name: string;
         category: string;
+        size_label: string;
         from_branch_id: string | null;
         to_branch_id: string;
         quantity: number;
         status: string;
         note: string;
       }>(
-        `SELECT id, source_item_id, item_name, category, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status, note
+        `SELECT id, source_item_id, item_name, category, COALESCE(size_label, '') AS size_label, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status, note
          FROM inventory_transfers WHERE id = $1 FOR UPDATE`,
         [transferId],
       );
@@ -3129,24 +3256,45 @@ export const operationsService = {
             [trf.to_branch_id, trf.item_name, trf.category, sourceFeeHeadId || ''],
           );
 
+      const trfSize = clampStr((trf.size_label || '').trim(), 40);
       let targetItem;
       if (destRes.rows[0]) {
-        const updDest = await client.query(
-          `UPDATE inventory_items SET stock_qty = stock_qty + $1, fee_head_id = COALESCE(NULLIF(fee_head_id, ''), $3) WHERE id = $2
-           RETURNING ${INVENTORY_SELECT_COLS}`,
-          [trf.quantity, destRes.rows[0].id, sourceFeeHeadId],
-        );
-        targetItem = updDest.rows[0];
+        if (trfSize) {
+          await client.query(
+            `UPDATE inventory_items SET fee_head_id = COALESCE(NULLIF(fee_head_id, ''), $2), has_sizes = TRUE WHERE id = $1`,
+            [destRes.rows[0].id, sourceFeeHeadId],
+          );
+          await upsertItemSizeDelta(client, {
+            itemId: destRes.rows[0].id,
+            sizeLabel: trfSize,
+            delta: trf.quantity,
+            allowCreate: true,
+            itemLabel: trf.item_name,
+          });
+          const refDest = await client.query(
+            `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+            [destRes.rows[0].id],
+          );
+          [targetItem] = await attachInventorySizes(client, refDest.rows);
+        } else {
+          const updDest = await client.query(
+            `UPDATE inventory_items SET stock_qty = stock_qty + $1, fee_head_id = COALESCE(NULLIF(fee_head_id, ''), $3) WHERE id = $2
+             RETURNING ${INVENTORY_SELECT_COLS}`,
+            [trf.quantity, destRes.rows[0].id, sourceFeeHeadId],
+          );
+          [targetItem] = await attachInventorySizes(client, updDest.rows);
+        }
       } else {
         const newDestId = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
         const insDest = await client.query(
-          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
-           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9)
+          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, has_sizes, fee_head_id, item_name, category, stock_qty, reorder_level, unit_price)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10)
            RETURNING ${INVENTORY_SELECT_COLS}`,
           [
             newDestId,
             destIsCommon ? null : trf.to_branch_id,
             destIsCommon,
+            Boolean(trfSize),
             sourceFeeHeadId,
             trf.item_name,
             trf.category,
@@ -3155,7 +3303,16 @@ export const operationsService = {
             defaultPrice,
           ],
         );
-        targetItem = insDest.rows[0];
+        if (trfSize) {
+          await upsertItemSizeDelta(client, {
+            itemId: newDestId,
+            sizeLabel: trfSize,
+            delta: trf.quantity,
+            allowCreate: true,
+            itemLabel: trf.item_name,
+          });
+        }
+        [targetItem] = await attachInventorySizes(client, insDest.rows);
       }
 
       const fromBranchVal =
@@ -3167,6 +3324,7 @@ export const operationsService = {
         movementType: 'transfer_in',
         quantityDelta: trf.quantity,
         stockAfter: targetItem.stockQty,
+        sizeLabel: trfSize,
         fromBranchId: fromBranchVal,
         toBranchId: trf.to_branch_id,
         note: cleanNote
@@ -3222,12 +3380,13 @@ export const operationsService = {
         source_item_id: string;
         item_name: string;
         category: string;
+        size_label: string;
         from_branch_id: string | null;
         to_branch_id: string;
         quantity: number;
         status: string;
       }>(
-        `SELECT id, source_item_id, item_name, category, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status
+        `SELECT id, source_item_id, item_name, category, COALESCE(size_label, '') AS size_label, from_branch_id, to_branch_id, quantity, COALESCE(status, 'Collected') AS status
          FROM inventory_transfers WHERE id = $1 FOR UPDATE`,
         [transferId],
       );
@@ -3254,30 +3413,56 @@ export const operationsService = {
         [trf.source_item_id],
       );
 
+      const trfSize = clampStr((trf.size_label || '').trim(), 40);
       let sourceItem;
       if (srcCheckRes.rows[0]) {
-        const updSrc = await client.query(
-          `UPDATE inventory_items SET stock_qty = stock_qty + $1 WHERE id = $2
-           RETURNING ${INVENTORY_SELECT_COLS}`,
-          [trf.quantity, srcCheckRes.rows[0].id],
-        );
-        sourceItem = updSrc.rows[0];
+        if (trfSize) {
+          await upsertItemSizeDelta(client, {
+            itemId: srcCheckRes.rows[0].id,
+            sizeLabel: trfSize,
+            delta: trf.quantity,
+            allowCreate: true,
+            itemLabel: trf.item_name,
+          });
+          const refSrc = await client.query(
+            `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+            [srcCheckRes.rows[0].id],
+          );
+          [sourceItem] = await attachInventorySizes(client, refSrc.rows);
+        } else {
+          const updSrc = await client.query(
+            `UPDATE inventory_items SET stock_qty = stock_qty + $1 WHERE id = $2
+             RETURNING ${INVENTORY_SELECT_COLS}`,
+            [trf.quantity, srcCheckRes.rows[0].id],
+          );
+          [sourceItem] = await attachInventorySizes(client, updSrc.rows);
+        }
       } else {
         const restoredId = sanitizeId(`inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
         const insSrc = await client.query(
-          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, item_name, category, stock_qty, reorder_level, unit_price)
-           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,10,0)
+          `INSERT INTO inventory_items (id, owner_id, branch_id, is_common, has_sizes, item_name, category, stock_qty, reorder_level, unit_price)
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,10,0)
            RETURNING ${INVENTORY_SELECT_COLS}`,
           [
             restoredId,
             srcIsCommon ? null : trf.from_branch_id,
             srcIsCommon,
+            Boolean(trfSize),
             trf.item_name,
             trf.category,
             trf.quantity,
           ],
         );
-        sourceItem = insSrc.rows[0];
+        if (trfSize) {
+          await upsertItemSizeDelta(client, {
+            itemId: restoredId,
+            sizeLabel: trfSize,
+            delta: trf.quantity,
+            allowCreate: true,
+            itemLabel: trf.item_name,
+          });
+        }
+        [sourceItem] = await attachInventorySizes(client, insSrc.rows);
       }
 
       const reason = clampStr(input.reason.trim(), 300);
@@ -3286,6 +3471,7 @@ export const operationsService = {
         movementType: 'transfer_return',
         quantityDelta: trf.quantity,
         stockAfter: sourceItem.stockQty,
+        sizeLabel: trfSize,
         fromBranchId: trf.to_branch_id,
         toBranchId: srcIsCommon ? 'COMMON' : trf.from_branch_id,
         note: `Transfer rejected — returned to sender. Reason: ${reason}`,
@@ -3336,11 +3522,12 @@ export const operationsService = {
         id: string;
         branch_id: string | null;
         is_common: boolean;
+        has_sizes: boolean;
         item_name: string;
         category: string;
         stock_qty: number;
       }>(
-        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, item_name, category, stock_qty
+        `SELECT id, branch_id, COALESCE(is_common, FALSE) AS is_common, COALESCE(has_sizes, FALSE) AS has_sizes, item_name, category, stock_qty
          FROM inventory_items WHERE id = $1 FOR UPDATE`,
         [id],
       );
@@ -3359,7 +3546,7 @@ export const operationsService = {
             : 'Branch Head cannot issue stock from another branch.',
         );
       }
-      if (input.quantity > source.stock_qty) {
+      if (!source.has_sizes && input.quantity > source.stock_qty) {
         throw new HttpError(400, `Insufficient stock. Available: ${source.stock_qty}.`);
       }
 
@@ -3388,13 +3575,36 @@ export const operationsService = {
         );
       }
 
-      const nextQty = source.stock_qty - input.quantity;
-      const upd = await client.query(
-        `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
-         RETURNING ${INVENTORY_SELECT_COLS}`,
-        [nextQty, source.id],
-      );
-      const item = upd.rows[0];
+      const reqSize = clampStr((input.sizeLabel || '').trim(), 40);
+      let usedSizeLabel = '';
+      let nextQty = source.stock_qty - input.quantity;
+      let item;
+      if (source.has_sizes) {
+        if (!reqSize) {
+          throw new HttpError(400, `Please select a size for "${source.item_name}".`);
+        }
+        const {sizeRow, newItemTotal} = await upsertItemSizeDelta(client, {
+          itemId: source.id,
+          sizeLabel: reqSize,
+          delta: -input.quantity,
+          allowCreate: false,
+          itemLabel: source.item_name,
+        });
+        usedSizeLabel = sizeRow.sizeLabel;
+        nextQty = newItemTotal;
+        const refRes = await client.query(
+          `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
+          [source.id],
+        );
+        [item] = await attachInventorySizes(client, refRes.rows);
+      } else {
+        const upd = await client.query(
+          `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
+           RETURNING ${INVENTORY_SELECT_COLS}`,
+          [nextQty, source.id],
+        );
+        [item] = await attachInventorySizes(client, upd.rows);
+      }
 
       const stuBrRes = await client.query<{name: string}>(
         'SELECT name FROM branches WHERE id = $1',
@@ -3412,9 +3622,9 @@ export const operationsService = {
       const issueRes = await client.query(
         `INSERT INTO inventory_student_issues (
            id, owner_id, item_id, branch_id, student_id, student_name, student_admission_no,
-           class_name, division_name, student_branch_id, quantity, issued_date, note, issued_by
+           class_name, division_name, student_branch_id, quantity, size_label, issued_date, note, issued_by
          )
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
          RETURNING
            id, owner_id AS "ownerId", item_id AS "itemId",
            CASE WHEN branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId",
@@ -3422,7 +3632,7 @@ export const operationsService = {
            student_admission_no AS "studentAdmissionNo",
            class_name AS "className", division_name AS "divisionName",
            student_branch_id AS "studentBranchId",
-           quantity, issued_date AS "issuedDate", note,
+           quantity, COALESCE(size_label, '') AS "sizeLabel", issued_date AS "issuedDate", note,
            issued_by AS "issuedBy", created_at AS "createdAt"`,
         [
           issueId,
@@ -3435,6 +3645,7 @@ export const operationsService = {
           clampStr(student.division_name || '', 40),
           student.branch_id,
           input.quantity,
+          usedSizeLabel,
           issuedDate,
           cleanNote,
           clampStr(actor.name, 100),
@@ -3447,6 +3658,7 @@ export const operationsService = {
         movementType: 'issue_student',
         quantityDelta: -input.quantity,
         stockAfter: nextQty,
+        sizeLabel: usedSizeLabel,
         fromBranchId: isCommon ? 'COMMON' : source.branch_id,
         studentId: student.id,
         studentName: student.name,
@@ -3462,7 +3674,7 @@ export const operationsService = {
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: student.branch_id,
-          details: `Provided ${input.quantity} × ${source.item_name} to ${student.name} (${student.admission_no || student.class_name}).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+          details: `Provided ${input.quantity} × ${source.item_name}${usedSizeLabel ? ` [Size ${usedSizeLabel}]` : ''} to ${student.name} (${student.admission_no || student.class_name}).${cleanNote ? ` Note: ${cleanNote}` : ''}`,
         },
         client,
       );
@@ -3477,7 +3689,7 @@ export const operationsService = {
       `SELECT ${INVENTORY_SELECT_COLS} FROM inventory_items WHERE id = $1`,
       [id],
     );
-    const item = itemRes.rows[0];
+    const [item] = await attachInventorySizes(pool, itemRes.rows);
     if (!item) throw new HttpError(404, 'Inventory item not found.');
     const isCommon = Boolean(item.isCommon || item.branchId === 'COMMON');
     if (
@@ -3494,6 +3706,7 @@ export const operationsService = {
            m.id, m.owner_id AS "ownerId", m.item_id AS "itemId",
            m.movement_type AS "movementType", m.quantity_delta AS "quantityDelta",
            m.stock_after AS "stockAfter",
+           COALESCE(m.size_label, '') AS "sizeLabel",
            m.from_branch_id AS "fromBranchId",
            CASE WHEN m.from_branch_id = 'COMMON' THEN 'Main Store' ELSE COALESCE(fb.name, m.from_branch_id) END AS "fromBranchName",
            m.to_branch_id AS "toBranchId",
@@ -3518,7 +3731,7 @@ export const operationsService = {
            i.class_name AS "className", i.division_name AS "divisionName",
            i.student_branch_id AS "studentBranchId",
            COALESCE(b.name, i.student_branch_id) AS "studentBranchName",
-           i.quantity, i.issued_date AS "issuedDate", i.note,
+           i.quantity, COALESCE(i.size_label, '') AS "sizeLabel", i.issued_date AS "issuedDate", i.note,
            i.issued_by AS "issuedBy",
            i.coupon_id AS "couponId",
            COALESCE(i.coupon_code, '') AS "couponCode",

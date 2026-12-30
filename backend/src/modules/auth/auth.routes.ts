@@ -3,7 +3,7 @@ import {NextFunction, Request, Response, Router} from 'express';
 import {z} from 'zod';
 import {pool, withTransaction} from '../../config/db.js';
 import {env} from '../../config/env.js';
-import {HttpError} from '../../middleware/requireRole.js';
+import {HttpError, requireRoles} from '../../middleware/requireRole.js';
 import {ActorContext, isAdminEquivalentRole, ROLE_LABELS, UserRole} from '../../shared/types.js';
 import {clampStr} from '../../shared/utils.js';
 import {auditRepository} from '../audit/audit.repository.js';
@@ -220,6 +220,221 @@ const verifyLoginSchema = z.object({
     .optional(),
   password: z.string().max(100).optional().default(''),
 });
+
+const updateOwnerProfileSchema = z.object({
+  displayName: z.string().min(2).max(100),
+  email: z.string().email().max(160).optional().or(z.literal('')),
+  phone: z.string().max(32).optional(),
+  photoUrl: photoUrlSchema,
+  newPassword: z.string().max(100).optional().default(''),
+  clearPassword: z.boolean().optional().default(false),
+});
+
+async function getOwnerProfileResponse() {
+  await ensureProfileColumns();
+  const res = await pool.query<{
+    id: string;
+    display_name: string;
+    email: string;
+    phone: string;
+    password_hash: string;
+    photo_url: string;
+  }>(
+    `SELECT id, display_name,
+            COALESCE(email, '') AS email,
+            COALESCE(phone, '') AS phone,
+            COALESCE(password_hash, '') AS password_hash,
+            COALESCE(photo_url, '') AS photo_url
+     FROM demo_users
+     WHERE id = 'demo-owner'`,
+  );
+  const row = res.rows[0];
+  return {
+    id: row?.id || 'demo-owner',
+    displayName: row?.display_name || 'Rajendra Deshmukh',
+    email: row?.email || defaultEmailForRole('owner'),
+    phone: row?.phone || '+91 98220 41200',
+    photoUrl: row?.photo_url ? row.photo_url : null,
+    role: 'owner' as const,
+    roleLabel: ROLE_LABELS.owner,
+    hasCustomPassword: Boolean(row?.password_hash),
+  };
+}
+
+async function listOwnerProfileAuditLogs() {
+  const res = await pool.query<{
+    id: string;
+    ownerId: string;
+    action: string;
+    module: string;
+    actorName: string;
+    actorRole: string;
+    branchId: string | null;
+    branchName: string;
+    details: string;
+    timestamp: string;
+  }>(
+    `SELECT id, owner_id AS "ownerId", action, module, actor_name AS "actorName", actor_role AS "actorRole",
+            branch_id AS "branchId", branch_name AS "branchName", details, timestamp
+     FROM audit_logs
+     WHERE module = 'Auth' AND (LOWER(details) LIKE '%owner%' OR actor_role = 'Owner')
+     ORDER BY created_at DESC, timestamp DESC
+     LIMIT 10`,
+  );
+  return res.rows;
+}
+
+authRouter.get(
+  '/owner-profile',
+  requireRoles('super_admin'),
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const [profile, recentLogs] = await Promise.all([
+        getOwnerProfileResponse(),
+        listOwnerProfileAuditLogs(),
+      ]);
+      res.json({profile, recentLogs});
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+authRouter.patch(
+  '/owner-profile',
+  requireRoles('super_admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      await ensureProfileColumns();
+      const parsed = updateOwnerProfileSchema.parse(req.body);
+      const cleanName = clampStr(parsed.displayName, 100);
+      const trimmedNewPassword = parsed.newPassword.trim();
+      const wantsPasswordChange = trimmedNewPassword.length > 0;
+      const wantsClearPassword = Boolean(parsed.clearPassword) && !wantsPasswordChange;
+
+      if (wantsPasswordChange && trimmedNewPassword.length < 6) {
+        throw new HttpError(400, 'New password must be at least 6 characters.');
+      }
+
+      let previousPhotoToDelete: string | null = null;
+
+      const result = await withTransaction(async (client) => {
+        const existingRes = await client.query<{
+          email: string;
+          phone: string;
+          password_hash: string;
+          photo_url: string;
+        }>(
+          `SELECT COALESCE(email, '') AS email,
+                  COALESCE(phone, '') AS phone,
+                  COALESCE(password_hash, '') AS password_hash,
+                  COALESCE(photo_url, '') AS photo_url
+           FROM demo_users
+           WHERE id = 'demo-owner'`,
+        );
+        const existingRow = existingRes.rows[0];
+        const currentHash = existingRow?.password_hash || '';
+        const currentEmail = existingRow?.email || defaultEmailForRole('owner');
+        const currentPhone = existingRow?.phone || '+91 98220 41200';
+        const currentPhotoUrl = existingRow?.photo_url || '';
+
+        const cleanEmail =
+          parsed.email !== undefined ? clampStr(parsed.email || currentEmail, 160) : currentEmail;
+        const cleanPhone =
+          parsed.phone !== undefined ? clampStr(parsed.phone, 32) : currentPhone;
+
+        const nextHash = wantsPasswordChange
+          ? hashPassword(trimmedNewPassword)
+          : wantsClearPassword
+            ? ''
+            : currentHash;
+
+        let nextPhotoUrl = currentPhotoUrl;
+        if (parsed.photoUrl !== undefined) {
+          const trimmedPhoto = parsed.photoUrl?.trim() || '';
+          if (!trimmedPhoto) {
+            nextPhotoUrl = '';
+          } else if (trimmedPhoto.startsWith('data:image/')) {
+            nextPhotoUrl = storageService.saveBase64File({
+              category: 'images',
+              folder: 'profiles',
+              fileName: cleanName,
+              dataUrl: trimmedPhoto,
+            }).url;
+          } else {
+            nextPhotoUrl = trimmedPhoto;
+          }
+          if (
+            currentPhotoUrl &&
+            currentPhotoUrl !== nextPhotoUrl &&
+            currentPhotoUrl.startsWith('/api/storage/')
+          ) {
+            previousPhotoToDelete = currentPhotoUrl;
+          }
+        }
+
+        await client.query(
+          `INSERT INTO demo_users (
+             id, display_name, role, branch_id, email, phone, password_hash, photo_url
+           )
+           VALUES ('demo-owner', $1, 'owner', 'ALL', $2, $3, $4, $5)
+           ON CONFLICT (id) DO UPDATE SET
+             display_name = EXCLUDED.display_name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             password_hash = EXCLUDED.password_hash,
+             photo_url = EXCLUDED.photo_url`,
+          [cleanName, cleanEmail, cleanPhone, nextHash, nextPhotoUrl],
+        );
+
+        const auditAction = wantsPasswordChange
+          ? 'Owner Profile & Password Updated'
+          : wantsClearPassword
+            ? 'Owner Password Cleared'
+            : 'Owner Profile Updated';
+        const auditDetails = wantsPasswordChange
+          ? `Super Admin ${req.actor.name} updated Owner profile and reset password for ${cleanName} (${cleanEmail}).`
+          : wantsClearPassword
+            ? `Super Admin ${req.actor.name} cleared custom password for Owner account ${cleanName} (${cleanEmail}).`
+            : `Super Admin ${req.actor.name} updated Owner profile details for ${cleanName} (${cleanEmail}).`;
+
+        const auditLog = await auditRepository.append(
+          {
+            action: auditAction,
+            module: 'Auth',
+            actorName: req.actor.name,
+            actorRole: req.actor.roleLabel,
+            branchId: 'ALL',
+            details: auditDetails,
+          },
+          client,
+        );
+
+        return {
+          profile: {
+            id: 'demo-owner',
+            displayName: cleanName,
+            email: cleanEmail,
+            phone: cleanPhone,
+            photoUrl: nextPhotoUrl || null,
+            role: 'owner' as const,
+            roleLabel: ROLE_LABELS.owner,
+            hasCustomPassword: Boolean(nextHash),
+          },
+          auditLog,
+        };
+      });
+
+      if (previousPhotoToDelete) {
+        storageService.deleteByUrl(previousPhotoToDelete);
+      }
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 authRouter.get('/session', (req: Request, res: Response) => {
   res.json({

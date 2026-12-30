@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   Download,
+  IndianRupee,
   Maximize2,
   Package,
   QrCode,
@@ -101,7 +102,54 @@ const ACTIVE_THEMES: TicketTheme[] = [
   },
 ];
 
+const RUPEE_WATERMARK_BG =
+  `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Ctext x='8' y='26' fill='%23FEF3C7' fill-opacity='0.24' font-family='Poppins, Arial, sans-serif' font-size='20' font-weight='700'%3E%E2%82%B9%3C/text%3E%3C/svg%3E")`;
+
+const COD_PENDING_THEME: TicketTheme = {
+  // Golden Rupee Cash on Delivery Pass
+  bodyGradient: 'bg-gradient-to-br from-[#78350F] via-[#B45309] to-[#D97706]',
+  accentText: 'text-[#FEF08A]',
+  badgeBg: 'bg-[#FEF3C7] text-[#78350F] border-[#FDE68A]',
+  pillBg: 'bg-black/20 border-[#FDE68A]/40',
+  stubBg: 'bg-gradient-to-b from-[#FFFBEB] to-[#FEF3C7]',
+  stubBorder: 'border-[#F59E0B]',
+  stubText: 'text-[#92400E]',
+  codeColor: 'text-[#92400E]',
+  glowShadow: 'shadow-[0_14px_30px_-14px_rgba(180,83,9,0.6)]',
+  tearBorder: 'border-[#F59E0B]',
+  notchBorder: 'border-[#F59E0B]',
+};
+
+const COD_COLLECTED_THEME: TicketTheme = {
+  // Emerald-Gold Settled Rupee Cash Pass
+  bodyGradient: 'bg-gradient-to-br from-[#FEF9C3] via-[#DCFCE7] to-[#CCFBF1]',
+  accentText: 'text-[#92400E]',
+  badgeBg: 'bg-[#D1FAE5] text-[#065F46] border-[#6EE7B7]',
+  pillBg: 'bg-white/75 border-[#FCD34D]',
+  stubBg: 'bg-[#FFFDF5]',
+  stubBorder: 'border-[#FCD34D]',
+  stubText: 'text-[#065F46]',
+  codeColor: 'text-[#92400E]',
+  glowShadow: 'shadow-[0_10px_24px_-14px_rgba(180,83,9,0.22)]',
+  tearBorder: 'border-[#F59E0B]',
+  notchBorder: 'border-[#FCD34D]',
+  stampText: 'CASH PAID',
+  stampColor: 'text-[#047857]/90',
+  stampBorder: 'border-[#047857]/70',
+};
+
+function isCodPendingCoupon(coupon: StoreCoupon): boolean {
+  return coupon.paymentStatus === 'Pending Cash' || (coupon.cashDueAmount || 0) > 0;
+}
+
+function isCodCoupon(coupon: StoreCoupon): boolean {
+  return coupon.paymentMode === 'Cash on Delivery' || isCodPendingCoupon(coupon);
+}
+
 function getTicketTheme(coupon: StoreCoupon): TicketTheme {
+  if (coupon.status === 'Collected' && isCodCoupon(coupon)) {
+    return COD_COLLECTED_THEME;
+  }
   if (coupon.status === 'Collected') {
     return {
       bodyGradient: 'bg-gradient-to-br from-[#F1F5F9] via-[#E2E8F0] to-[#CCFBF1]',
@@ -157,6 +205,9 @@ function getTicketTheme(coupon: StoreCoupon): TicketTheme {
     };
   }
 
+  if (isCodPendingCoupon(coupon)) {
+    return COD_PENDING_THEME;
+  }
   const lower = coupon.feeHeadName.toLowerCase();
   if (lower.includes('book')) return ACTIVE_THEMES[0];
   if (lower.includes('uniform') || lower.includes('bag')) return ACTIVE_THEMES[1];
@@ -363,11 +414,14 @@ export const StoreCouponsPanel: React.FC<{
         <div className="p-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 bg-white">
           {visibleCoupons.map((cpn) => {
             const isActive = cpn.status === 'Active';
+            const isCodPending = isCodPendingCoupon(cpn);
+            const isCodAny = isCodCoupon(cpn);
             const theme = getTicketTheme(cpn);
-            const ItemIcon = getTicketIcon(cpn.feeHeadName);
+            const ItemIcon = isCodAny ? IndianRupee : getTicketIcon(cpn.feeHeadName);
             const canTransferToFee =
               isParentView &&
               isActive &&
+              !isCodPending &&
               !cpn.hasPendingTransfer &&
               cpn.latestTransferStatus !== 'Pending';
             const stubQrUrl = qrDataUrls[cpn.id];
@@ -390,12 +444,16 @@ export const StoreCouponsPanel: React.FC<{
                   >
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 opacity-20"
-                      style={{
-                        backgroundImage:
-                          'radial-gradient(rgba(255,255,255,0.65) 0.8px, transparent 0.8px)',
-                        backgroundSize: '12px 12px',
-                      }}
+                      className={`pointer-events-none absolute inset-0 ${isCodAny ? 'opacity-90' : 'opacity-20'}`}
+                      style={
+                        isCodAny
+                          ? {backgroundImage: RUPEE_WATERMARK_BG, backgroundSize: '36px 36px'}
+                          : {
+                              backgroundImage:
+                                'radial-gradient(rgba(255,255,255,0.65) 0.8px, transparent 0.8px)',
+                              backgroundSize: '12px 12px',
+                            }
+                      }
                     />
 
                     {/* Mini stamp on redeemed / settled / cancelled */}
@@ -413,20 +471,36 @@ export const StoreCouponsPanel: React.FC<{
                       <span
                         className={`inline-flex items-center gap-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] ${theme.accentText} truncate`}
                       >
-                        <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                        {isCodAny ? (
+                          <IndianRupee className="w-2.5 h-2.5 shrink-0" />
+                        ) : (
+                          <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                        )}
                         <span>
-                          {cpn.source === 'store_purchase' ? 'Purchase' : 'Store'}
+                          {isCodPending
+                            ? 'Cash on Delivery'
+                            : isCodAny
+                              ? 'Cash Paid'
+                              : cpn.source === 'store_purchase'
+                                ? 'Purchase'
+                                : 'Store'}
                         </span>
                       </span>
                       {!theme.stampText && (
                         <span
                           className={`inline-flex items-center rounded-full border px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wide shrink-0 ${
-                            cpn.latestTransferStatus === 'Pending'
-                              ? 'border-amber-200/80 bg-amber-400/95 text-amber-950'
-                              : theme.badgeBg
+                            isCodPending
+                              ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#78350F]'
+                              : cpn.latestTransferStatus === 'Pending'
+                                ? 'border-amber-200/80 bg-amber-400/95 text-amber-950'
+                                : theme.badgeBg
                           }`}
                         >
-                          {cpn.latestTransferStatus === 'Pending' ? 'Pending Fee' : 'Ready'}
+                          {isCodPending
+                            ? `PAY ${formatINR(cpn.cashDueAmount || 0)}`
+                            : cpn.latestTransferStatus === 'Pending'
+                              ? 'Pending Fee'
+                              : 'Ready'}
                         </span>
                       )}
                     </div>
@@ -458,16 +532,23 @@ export const StoreCouponsPanel: React.FC<{
                     {/* Line 3: Compact single-line details */}
                     <p
                       className={`relative text-[10px] font-semibold tabular-nums truncate ${
-                        isActive ? 'text-white/90' : 'text-slate-600'
+                        isActive ? 'text-white/95' : 'text-slate-600'
                       }`}
                     >
                       <span className={isActive ? 'text-[#FDE68A] font-black' : 'text-slate-900 font-bold'}>
                         Qty {cpn.quantity}
                       </span>
                       {' · '}
-                      <span className={isActive ? 'text-white font-bold' : 'text-slate-900 font-bold'}>
-                        {formatINR(cpn.paidAmount)}
-                      </span>
+                      {isCodPending ? (
+                        <span className="text-[#FEF08A] font-black">
+                          Cash Due: {formatINR(cpn.cashDueAmount || 0)}
+                        </span>
+                      ) : (
+                        <span className={isActive ? 'text-white font-bold' : 'text-slate-900 font-bold'}>
+                          {formatINR(cpn.paidAmount)}
+                          {isCodAny ? ' Cash' : ''}
+                        </span>
+                      )}
                       {cpn.receiptNo ? ` · ${cpn.receiptNo}` : ''}
                     </p>
 
@@ -477,6 +558,7 @@ export const StoreCouponsPanel: React.FC<{
                         <span>
                           {deliveredBranch}
                           {collectedDate ? ` · ${collectedDate}` : ''}
+                          {isCodAny ? ' · Receipt sent' : ''}
                         </span>
                       </p>
                     )}
@@ -602,21 +684,35 @@ export const StoreCouponsPanel: React.FC<{
               <div className={`relative p-4 ${modalTheme.bodyGradient} text-center space-y-1.5`}>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 opacity-20"
-                  style={{
-                    backgroundImage:
-                      'radial-gradient(rgba(255,255,255,0.65) 1px, transparent 1px)',
-                    backgroundSize: '14px 14px',
-                  }}
+                  className={`pointer-events-none absolute inset-0 ${
+                    isCodCoupon(qrCoupon) ? 'opacity-90' : 'opacity-20'
+                  }`}
+                  style={
+                    isCodCoupon(qrCoupon)
+                      ? {backgroundImage: RUPEE_WATERMARK_BG, backgroundSize: '36px 36px'}
+                      : {
+                          backgroundImage:
+                            'radial-gradient(rgba(255,255,255,0.65) 1px, transparent 1px)',
+                          backgroundSize: '14px 14px',
+                        }
+                  }
                 />
                 <span
                   className={`relative inline-flex items-center gap-1 text-[9.5px] font-extrabold uppercase tracking-[0.18em] ${modalTheme.accentText}`}
                 >
-                  <Sparkles className="w-3 h-3" />
+                  {isCodCoupon(qrCoupon) ? (
+                    <IndianRupee className="w-3 h-3" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
                   <span>
-                    {qrCoupon.source === 'store_purchase'
-                      ? 'Store Purchase'
-                      : 'Sanskar Store'}
+                    {isCodPendingCoupon(qrCoupon)
+                      ? 'Cash on Delivery Coupon'
+                      : isCodCoupon(qrCoupon)
+                        ? 'Cash Paid Store Coupon'
+                        : qrCoupon.source === 'store_purchase'
+                          ? 'Store Purchase'
+                          : 'Sanskar Store'}
                   </span>
                 </span>
                 <div className="relative flex items-center justify-center gap-1.5">
@@ -632,8 +728,16 @@ export const StoreCouponsPanel: React.FC<{
                   <span className="rounded-full bg-black/20 border border-white/20 px-2 py-0.5 text-[9.5px] font-bold text-[#FDE68A] tabular-nums">
                     QTY: {String(qrCoupon.quantity).padStart(2, '0')}
                   </span>
-                  <span className="rounded-full bg-black/20 border border-white/20 px-2 py-0.5 text-[9.5px] font-bold text-white tabular-nums">
-                    {formatINR(qrCoupon.paidAmount)}
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-black tabular-nums ${
+                      isCodPendingCoupon(qrCoupon)
+                        ? 'bg-[#FEF3C7] text-[#78350F] border border-[#FDE68A]'
+                        : 'bg-black/20 border border-white/20 text-white'
+                    }`}
+                  >
+                    {isCodPendingCoupon(qrCoupon)
+                      ? `PAY ${formatINR(qrCoupon.cashDueAmount || 0)} CASH`
+                      : formatINR(qrCoupon.paidAmount)}
                   </span>
                 </div>
               </div>
@@ -656,6 +760,12 @@ export const StoreCouponsPanel: React.FC<{
 
               {/* Bottom QR coupon stub */}
               <div className={`p-4 ${modalTheme.stubBg} text-center space-y-2.5`}>
+                {isCodPendingCoupon(qrCoupon) && (
+                  <div className="rounded-xl border border-[#F59E0B] bg-[#FEF3C7] px-3 py-1.5 text-[11px] font-bold text-[#92400E] flex items-center justify-center gap-1">
+                    <IndianRupee className="w-3.5 h-3.5" />
+                    <span>Collect {formatINR(qrCoupon.cashDueAmount || 0)} Cash at Pickup</span>
+                  </div>
+                )}
                 {activeModalQrUrl ? (
                   <img
                     src={activeModalQrUrl}

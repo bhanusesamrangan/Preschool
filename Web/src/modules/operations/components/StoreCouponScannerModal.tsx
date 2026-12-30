@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
+  IndianRupee,
   Keyboard,
   Loader2,
   PackageCheck,
@@ -64,6 +65,8 @@ export const StoreCouponScannerPanel: React.FC<{
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [lockedBranchId, setLockedBranchId] = useState<string | null>(null);
   const [deliveryNote, setDeliveryNote] = useState('');
+  const [cashConfirmed, setCashConfirmed] = useState(false);
+  const [selectedSizeLabel, setSelectedSizeLabel] = useState('');
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -115,6 +118,7 @@ export const StoreCouponScannerPanel: React.FC<{
           );
         }
         setDeliveryNote('');
+        setCashConfirmed(false);
         setStage('review');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to verify store coupon.');
@@ -218,12 +222,43 @@ export const StoreCouponScannerPanel: React.FC<{
     return stockLocations.find((l) => l.branchId === selectedBranchId) || null;
   }, [stockLocations, selectedBranchId]);
 
+  const storeHasSizes = Boolean(
+    selectedStoreStock?.hasSizes && selectedStoreStock.sizes && selectedStoreStock.sizes.length > 0,
+  );
+  const selectedSizeObj = useMemo(() => {
+    if (!storeHasSizes || !selectedStoreStock?.sizes) return null;
+    return selectedStoreStock.sizes.find((s) => s.sizeLabel === selectedSizeLabel) || null;
+  }, [storeHasSizes, selectedStoreStock, selectedSizeLabel]);
+
+  useEffect(() => {
+    if (!storeHasSizes || !selectedStoreStock?.sizes) {
+      setSelectedSizeLabel('');
+      return;
+    }
+    if (!selectedStoreStock.sizes.some((s) => s.sizeLabel === selectedSizeLabel)) {
+      const firstMatch =
+        selectedStoreStock.sizes.find((s) => s.stockQty >= (coupon?.quantity || 1)) ||
+        selectedStoreStock.sizes[0];
+      setSelectedSizeLabel(firstMatch?.sizeLabel || '');
+    }
+  }, [storeHasSizes, selectedStoreStock, selectedSizeLabel, coupon?.quantity]);
+
+  const effectiveAvailableQty = storeHasSizes
+    ? selectedSizeObj?.stockQty ?? 0
+    : selectedStoreStock?.stockQty ?? 0;
+
+  const isCodPending = Boolean(
+    coupon && coupon.paymentStatus === 'Pending Cash' && (coupon.cashDueAmount || 0) > 0,
+  );
+
   const canDeliver =
     coupon !== null &&
     coupon.status === 'Active' &&
     !coupon.hasPendingTransfer &&
     selectedStoreStock !== null &&
-    selectedStoreStock.stockQty >= coupon.quantity;
+    (!storeHasSizes || Boolean(selectedSizeObj)) &&
+    effectiveAvailableQty >= coupon.quantity &&
+    (!isCodPending || cashConfirmed);
 
   const storeOptions = useMemo(
     () => [
@@ -241,7 +276,9 @@ export const StoreCouponScannerPanel: React.FC<{
       const res = await redeemStoreCoupon({
         qrPayload: lastScannedCode || coupon.qrToken,
         branchId: selectedBranchId || undefined,
+        sizeLabel: storeHasSizes ? selectedSizeLabel : undefined,
         note: deliveryNote.trim(),
+        cashCollected: isCodPending ? cashConfirmed : false,
       });
       setCoupon(res.coupon);
       setStage('success');
@@ -380,11 +417,46 @@ export const StoreCouponScannerPanel: React.FC<{
                   {coupon.branchName || getBranchName(coupon.branchId)}
                 </strong>
                 <span className="block text-[10.5px] text-slate-500">
-                  Qty: {coupon.quantity} · Paid {formatINR(coupon.paidAmount)}
+                  Qty: {coupon.quantity} ·{' '}
+                  {isCodPending
+                    ? `COD Cash Due: ${formatINR(coupon.cashDueAmount || 0)}`
+                    : `Paid ${formatINR(coupon.paidAmount)}`}
                 </span>
               </div>
             </div>
           </div>
+
+          {isCodPending && coupon.status === 'Active' && !coupon.hasPendingTransfer && (
+            <div className="rounded-2xl border-2 border-[#F59E0B] bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7] to-[#FFEDD5] p-4 space-y-3 shadow-sm">
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#B45309] to-[#D97706] text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <IndianRupee className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#92400E]">
+                    Cash on Delivery — Collect Payment
+                  </p>
+                  <p className="text-lg font-black tabular-nums text-[#78350F] leading-tight mt-0.5">
+                    Collect Cash: {formatINR(coupon.cashDueAmount || 0)}
+                  </p>
+                  <p className="text-[11px] text-[#92400E] mt-0.5 leading-snug">
+                    Please collect the cash amount before handing over this item. Once submitted, the receipt will be sent automatically to the parent.
+                  </p>
+                </div>
+              </div>
+              <label className="flex items-center gap-2.5 rounded-xl bg-white/90 border border-[#F59E0B]/60 px-3 py-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={cashConfirmed}
+                  onChange={(e) => setCashConfirmed(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#B45309]"
+                />
+                <span className="text-xs font-bold text-[#78350F]">
+                  I have collected {formatINR(coupon.cashDueAmount || 0)} in cash from the parent
+                </span>
+              </label>
+            </div>
+          )}
 
           {coupon.status !== 'Active' && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
@@ -415,16 +487,44 @@ export const StoreCouponScannerPanel: React.FC<{
                 />
                 <p
                   className={`mt-1.5 text-[11px] font-semibold tabular-nums ${
-                    selectedStoreStock && selectedStoreStock.stockQty >= coupon.quantity
+                    selectedStoreStock && effectiveAvailableQty >= coupon.quantity
                       ? 'text-[#047857]'
                       : 'text-[#BE123C]'
                   }`}
                 >
                   {selectedStoreStock
-                    ? `Available stock: ${selectedStoreStock.stockQty} · Required: ${coupon.quantity}`
+                    ? `Available stock${storeHasSizes && selectedSizeLabel ? ` (Size ${selectedSizeLabel})` : ''}: ${effectiveAvailableQty} · Required: ${coupon.quantity}`
                     : `No stock record found in this store · Required: ${coupon.quantity}`}
                 </p>
               </div>
+
+              {storeHasSizes && selectedStoreStock?.sizes && (
+                <div>
+                  <FieldLabel label="Select Size to Hand Over" required />
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    {selectedStoreStock.sizes.map((sz) => {
+                      const active = sz.sizeLabel === selectedSizeLabel;
+                      const enough = sz.stockQty >= coupon.quantity;
+                      return (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          onClick={() => setSelectedSizeLabel(sz.sizeLabel)}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all cursor-pointer ${
+                            active
+                              ? 'border-[#6D28D9] bg-[#6D28D9] text-white'
+                              : enough
+                                ? 'border-[#DDD6FE] bg-[#FAF8FF] text-[#5B21B6] hover:bg-[#EDE9FE]'
+                                : 'border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C]'
+                          }`}
+                        >
+                          Size {sz.sizeLabel} ({sz.stockQty})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {stockLocations.length > 0 && (
                 <div className="rounded-xl border border-[#EFEBF5] bg-[#FAF9FC] p-3 text-[11px] space-y-1">
@@ -474,10 +574,22 @@ export const StoreCouponScannerPanel: React.FC<{
                 type="button"
                 disabled={!canDeliver}
                 onClick={() => void handleConfirmDeliver()}
-                className={primaryButtonClassName}
+                className={`${
+                  isCodPending
+                    ? 'min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#B45309] to-[#D97706] px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:from-[#92400E] hover:to-[#B45309] active:scale-[0.98] transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed'
+                    : primaryButtonClassName
+                }`}
               >
-                <PackageCheck className="w-4 h-4" />
-                <span>Confirm &amp; Deliver ({coupon.quantity})</span>
+                {isCodPending ? (
+                  <IndianRupee className="w-4 h-4" />
+                ) : (
+                  <PackageCheck className="w-4 h-4" />
+                )}
+                <span>
+                  {isCodPending
+                    ? `Collect ${formatINR(coupon.cashDueAmount || 0)} Cash & Deliver`
+                    : `Confirm & Deliver (${coupon.quantity})`}
+                </span>
               </button>
             )}
           </div>
@@ -488,12 +600,24 @@ export const StoreCouponScannerPanel: React.FC<{
         <div className="space-y-4">
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5 text-center space-y-2">
             <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
-            <p className="text-base font-bold text-slate-900">Item Delivered!</p>
+            <p className="text-base font-bold text-slate-900">
+              {coupon.paymentMode === 'Cash on Delivery'
+                ? 'Cash Collected & Item Delivered!'
+                : 'Item Delivered!'}
+            </p>
             <p className="text-xs text-slate-700">
               Delivered <strong>{coupon.quantity} × {coupon.feeHeadName}</strong> to{' '}
               <strong>{coupon.studentName}</strong> ({coupon.couponCode}) from{' '}
               <strong>{coupon.deliveredBranchName || getBranchName(selectedBranchId)}</strong>.
             </p>
+            {coupon.paymentMode === 'Cash on Delivery' && (
+              <p className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] border border-[#F59E0B] px-3 py-1 text-[11px] font-bold text-[#92400E]">
+                <IndianRupee className="w-3.5 h-3.5" />
+                <span>
+                  {formatINR(coupon.paidAmount)} Cash Paid · Receipt auto-sent to parent (Other Collections)
+                </span>
+              </p>
+            )}
           </div>
           <div className="flex justify-end gap-2">
             {!embedded && onClose && (

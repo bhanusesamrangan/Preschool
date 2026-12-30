@@ -66,6 +66,9 @@ function formatDateTime(iso: string): {date: string; time: string} {
 
 function renderMovementDetails(mov: InventoryMovement): string {
   const parts: string[] = [];
+  if (mov.sizeLabel) {
+    parts.push(`Size: ${mov.sizeLabel}`);
+  }
   if (mov.movementType === 'transfer_in') {
     parts.push(`From ${mov.fromBranchName || 'Main Store'}`);
   } else if (mov.movementType === 'transfer_out') {
@@ -116,6 +119,7 @@ export const InventoryItemDetailView: React.FC<{
   const [issueOpen, setIssueOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [issueSizeLabel, setIssueSizeLabel] = useState('');
   const [issueQty, setIssueQty] = useState('1');
   const [issueDate, setIssueDate] = useState(TODAY_ISO);
   const [issueNote, setIssueNote] = useState('');
@@ -189,6 +193,10 @@ export const InventoryItemDetailView: React.FC<{
       (s) => s.status !== 'Withdrawn' && (isCommon || (item && s.branchId === item.branchId)),
     );
     setSelectedStudentId(firstEligible?.id || '');
+    const firstAvailSize = item?.hasSizes
+      ? item.sizes?.find((sz) => sz.stockQty > 0)?.sizeLabel || item.sizes?.[0]?.sizeLabel || ''
+      : '';
+    setIssueSizeLabel(firstAvailSize);
     setIssueOpen(true);
   };
 
@@ -199,12 +207,22 @@ export const InventoryItemDetailView: React.FC<{
     }
   }, [issueOpen, eligibleStudents, selectedStudentId]);
 
+  const selectedIssueSizeObj = useMemo(() => {
+    if (!item?.hasSizes) return null;
+    return item.sizes?.find((s) => s.sizeLabel === issueSizeLabel) || null;
+  }, [item, issueSizeLabel]);
+
+  const maxIssueStock = item?.hasSizes
+    ? selectedIssueSizeObj?.stockQty ?? 0
+    : item?.stockQty ?? 0;
+
   const parsedIssueQty = Number(issueQty);
   const isIssueQtyValid =
     item !== null &&
+    (!item.hasSizes || Boolean(selectedIssueSizeObj)) &&
     Number.isInteger(parsedIssueQty) &&
     parsedIssueQty >= 1 &&
-    parsedIssueQty <= item.stockQty;
+    parsedIssueQty <= maxIssueStock;
 
   const handleIssueSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +233,7 @@ export const InventoryItemDetailView: React.FC<{
       await issueInventoryToStudent(item.id, {
         studentId: selectedStudentId,
         quantity: parsedIssueQty,
+        sizeLabel: item.hasSizes ? issueSizeLabel : undefined,
         issuedDate: issueDate || TODAY_ISO,
         note: issueNote.trim(),
       });
@@ -369,6 +388,66 @@ export const InventoryItemDetailView: React.FC<{
           subtitle={`${detail.summary.uniqueStudentsCount} student${detail.summary.uniqueStudentsCount === 1 ? '' : 's'}`}
         />
       </div>
+
+      {/* Size Group Breakdown (when Sizes Available = Yes) */}
+      {item.hasSizes && item.sizes && item.sizes.length > 0 && (
+        <div className="luxury-card rounded-3xl border border-[#DDD6FE] bg-white p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Available Sizes &amp; Stock Breakdown
+              </h3>
+              <p className="text-xs text-slate-500">
+                {item.sizes.length} size{item.sizes.length === 1 ? '' : 's'} grouped under{' '}
+                <strong>{item.itemName}</strong> · Combined total: <strong>{item.stockQty}</strong> pcs
+              </p>
+            </div>
+            {canManage && isCommon && (
+              <button
+                type="button"
+                onClick={() => onOpenAddStock(item)}
+                className="min-h-[32px] px-3 py-1 rounded-xl border border-[#86EFAC] bg-[#D1FAE5] text-xs font-semibold text-[#065F46] hover:bg-[#A7F3D0] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add / Restock Size</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+            {item.sizes.map((sz) => {
+              const out = sz.stockQty === 0;
+              const lowSz = sz.stockQty > 0 && sz.stockQty <= 3;
+              return (
+                <div
+                  key={sz.id}
+                  className={`rounded-2xl border px-3.5 py-2.5 text-center ${
+                    out
+                      ? 'border-[#FECDD6] bg-[#FFF1F3]'
+                      : lowSz
+                        ? 'border-[#FDE68A] bg-[#FFFBEB]'
+                        : 'border-[#DDD6FE] bg-[#FAF8FF]'
+                  }`}
+                >
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Size {sz.sizeLabel}
+                  </p>
+                  <p
+                    className={`text-lg font-black tabular-nums mt-0.5 ${
+                      out ? 'text-[#BE123C]' : lowSz ? 'text-[#B45309]' : 'text-[#5B21B6]'
+                    }`}
+                  >
+                    {sz.stockQty}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    {out ? 'Out of stock' : lowSz ? 'Running low' : 'pcs available'}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Tabs: Stock History vs Students Provided */}
       <TabMenuBar
@@ -598,7 +677,12 @@ export const InventoryItemDetailView: React.FC<{
                             </p>
                           </td>
                           <td className="py-3.5 px-4 text-right font-bold tabular-nums text-slate-900">
-                            {iss.quantity}
+                            <span>{iss.quantity}</span>
+                            {iss.sizeLabel && (
+                              <span className="block text-[10.5px] font-semibold text-[#5B21B6]">
+                                Size {iss.sizeLabel}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs">
                             {iss.couponCode && (
@@ -635,7 +719,14 @@ export const InventoryItemDetailView: React.FC<{
                           {iss.divisionName ? ` (${iss.divisionName})` : ''}
                         </p>
                       </div>
-                      <StatusLabel label={`${iss.quantity} pcs`} tone="lavender" />
+                      <div className="flex flex-col items-end gap-1">
+                        <StatusLabel label={`${iss.quantity} pcs`} tone="lavender" />
+                        {iss.sizeLabel && (
+                          <span className="text-[10px] font-bold text-[#5B21B6] bg-[#F5F3FF] border border-[#DDD6FE] rounded-full px-2 py-0.5">
+                            Size {iss.sizeLabel}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     {iss.couponCode && (
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -679,12 +770,29 @@ export const InventoryItemDetailView: React.FC<{
               <p className="text-xs text-slate-500">{storeName}</p>
             </div>
             <div className="text-right shrink-0">
-              <span className="text-[11px] font-semibold text-[#6D28D9] block">Available</span>
+              <span className="text-[11px] font-semibold text-[#6D28D9] block">
+                {item.hasSizes ? 'Selected Size Stock' : 'Available'}
+              </span>
               <span className="text-lg font-bold tabular-nums text-slate-900">
-                {item.stockQty}
+                {maxIssueStock}
               </span>
             </div>
           </div>
+
+          {item.hasSizes && item.sizes && item.sizes.length > 0 && (
+            <div>
+              <FieldLabel label="Select Size" required />
+              <PastelSelect
+                ariaLabel="Select Size"
+                value={issueSizeLabel}
+                onChange={setIssueSizeLabel}
+                options={item.sizes.map((sz) => ({
+                  value: sz.sizeLabel,
+                  label: `Size ${sz.sizeLabel} (${sz.stockQty} available)`,
+                }))}
+              />
+            </div>
+          )}
 
           <div>
             <FieldLabel label="Filter Student" />
@@ -722,7 +830,7 @@ export const InventoryItemDetailView: React.FC<{
               <input
                 type="number"
                 min={1}
-                max={item.stockQty}
+                max={Math.max(1, maxIssueStock)}
                 value={issueQty}
                 onChange={(e) => setIssueQty(e.target.value)}
                 required

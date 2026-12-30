@@ -94,6 +94,14 @@ export function actorContext(req: Request, _res: Response, next: NextFunction) {
     requestedSessionHeader = rawRequestedSession.trim();
   }
 
+  // Allow Super Admin to switch into Owner view even when temp role switcher is disabled.
+  const requestedViewAs = String(req.header('x-view-as') || '').trim().toLowerCase();
+  if (role === 'super_admin' && requestedViewAs === 'owner') {
+    role = 'owner';
+    roles = ['owner'];
+    branchHeader = branchHeader || 'ALL';
+  }
+
   const assignedBranchId =
     role === 'branch_head'
       ? branchHeader && branchHeader !== 'ALL'

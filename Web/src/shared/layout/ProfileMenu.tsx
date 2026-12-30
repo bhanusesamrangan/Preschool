@@ -16,7 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useERP } from '../context/ERPContext';
-import { isSuperOrAdminRole, ROLE_LABELS } from '../types/erp';
+import { isSuperOrAdminRole, NavSection, ROLE_LABELS } from '../types/erp';
 import { getInitials } from '../utils/formatters';
 import { ProfilePhotoPicker } from '../components/ProfilePhotoPicker';
 import { ParentProfileEditorModal } from '../../modules/students/components/ParentProfileEditorModal';
@@ -29,8 +29,20 @@ import {
   secondaryButtonClassName,
 } from '../components/SharedUI';
 
-export const ProfileMenu: React.FC = () => {
-  const { role, profile, students, parentStudentId, updateProfile, logout } = useERP();
+export const ProfileMenu: React.FC<{
+  onNavigate?: (section: NavSection) => void;
+  onEnterOwnerView?: (targetSection?: NavSection) => void;
+  onExitOwnerView?: (targetSection?: NavSection) => void;
+}> = ({ onNavigate, onEnterOwnerView, onExitOwnerView }) => {
+  const {
+    role,
+    isSuperAdminViewingOwner,
+    profile,
+    students,
+    parentStudentId,
+    updateProfile,
+    logout,
+  } = useERP();
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -249,6 +261,68 @@ export const ProfileMenu: React.FC = () => {
                   <Users className="w-4 h-4 text-[#D97706]" />
                   <span>Parent Profile</span>
                 </button>
+              )}
+
+              {role === 'super_admin' && (
+                <>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        onNavigate('owner-profile');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#FFF1F3] hover:text-[#BE123C] flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-[#BE123C]" />
+                      <span>Manage Owner Profile</span>
+                    </button>
+                  )}
+                  {onEnterOwnerView && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        onEnterOwnerView('dashboard');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#5B21B6] hover:bg-[#F5F3FF] flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4 text-[#6D28D9]" />
+                      <span>Switch to Owner View</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {isSuperAdminViewingOwner && onExitOwnerView && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      onExitOwnerView('owner-profile');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#FFF1F3] hover:text-[#BE123C] flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-[#BE123C]" />
+                    <span>Manage Owner Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      onExitOwnerView('dashboard');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#5B21B6] hover:bg-[#F5F3FF] flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <EyeOff className="w-4 h-4 text-[#6D28D9]" />
+                    <span>Exit Owner View</span>
+                  </button>
+                </>
               )}
 
               <button

@@ -16,6 +16,11 @@ import {
   findStructureForBranchClass,
   getActiveHeadIds,
 } from './feeStructureSync.js';
+import {
+  attachInventorySizes,
+  ensureInventorySizeTables,
+  upsertItemSizeDelta,
+} from '../operations/inventorySizes.helper.js';
 
 export const purchaseStoreItemsSchema = z.object({
   items: z
@@ -26,13 +31,18 @@ export const purchaseStoreItemsSchema = z.object({
       }),
     )
     .min(1, 'Select at least one store item to purchase.'),
-  paymentMode: z.enum(['UPI', 'Card', 'Net Banking']).optional().default('UPI'),
+  paymentMode: z
+    .enum(['UPI', 'Card', 'Net Banking', 'Cash on Delivery'])
+    .optional()
+    .default('UPI'),
 });
 
 export const redeemStoreCouponSchema = z.object({
   qrPayload: z.string().trim().min(3, 'Enter or scan a valid coupon code').max(200),
   branchId: z.string().trim().max(64).optional(),
+  sizeLabel: z.string().trim().max(40).optional().default(''),
   note: z.string().trim().max(300).optional().default(''),
+  cashCollected: z.boolean().optional().default(false),
 });
 
 export const requestCouponFeeTransferSchema = z.object({
@@ -105,6 +115,11 @@ export async function ensureStoreCouponSchema(runner?: Pick<PoolClient, 'query'>
       );
 
       ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS source VARCHAR(32) NOT NULL DEFAULT 'fee_head';
+      ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(32) NOT NULL DEFAULT 'Fee Head';
+      ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS payment_status VARCHAR(32) NOT NULL DEFAULT 'Paid';
+      ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS cash_due_amount INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS cash_collected_at TIMESTAMPTZ;
+      ALTER TABLE store_coupons ADD COLUMN IF NOT EXISTS cash_collected_by VARCHAR(120) NOT NULL DEFAULT '';
       ALTER TABLE store_coupons DROP CONSTRAINT IF EXISTS store_coupons_student_id_fee_head_id_academic_year_key;
       CREATE UNIQUE INDEX IF NOT EXISTS uq_store_coupons_fee_head
         ON store_coupons(student_id, fee_head_id, academic_year)
@@ -119,12 +134,34 @@ export async function ensureStoreCouponSchema(runner?: Pick<PoolClient, 'query'>
         branch_id VARCHAR(64) NOT NULL,
         academic_year VARCHAR(32) NOT NULL DEFAULT '2026-27',
         payment_mode VARCHAR(32) NOT NULL DEFAULT 'UPI',
+        payment_status VARCHAR(32) NOT NULL DEFAULT 'Paid',
         total_amount INTEGER NOT NULL DEFAULT 0,
+        paid_amount INTEGER NOT NULL DEFAULT 0,
+        cash_due_amount INTEGER NOT NULL DEFAULT 0,
         items JSONB NOT NULL DEFAULT '[]'::jsonb,
         status VARCHAR(24) NOT NULL DEFAULT 'Completed',
+        collection_type VARCHAR(32) NOT NULL DEFAULT 'other_collection',
+        forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE,
+        forwarded_at TIMESTAMPTZ,
+        cash_collected_at TIMESTAMPTZ,
+        cash_collected_by VARCHAR(120) NOT NULL DEFAULT '',
         purchased_by VARCHAR(120) NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS payment_status VARCHAR(32) NOT NULL DEFAULT 'Paid';
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS paid_amount INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS cash_due_amount INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS collection_type VARCHAR(32) NOT NULL DEFAULT 'other_collection';
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS forwarded_to_parent BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS forwarded_at TIMESTAMPTZ;
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS cash_collected_at TIMESTAMPTZ;
+      ALTER TABLE store_purchases ADD COLUMN IF NOT EXISTS cash_collected_by VARCHAR(120) NOT NULL DEFAULT '';
+      UPDATE store_purchases
+      SET paid_amount = total_amount,
+          forwarded_to_parent = TRUE,
+          forwarded_at = COALESCE(forwarded_at, created_at)
+      WHERE payment_status = 'Paid' AND paid_amount = 0 AND total_amount > 0;
 
       CREATE INDEX IF NOT EXISTS idx_store_purchases_student ON store_purchases(student_id, academic_year);
 
@@ -667,6 +704,11 @@ const COUPON_RETURN_COLS = `
   fee_head_id AS "feeHeadId", fee_head_name AS "feeHeadName",
   quantity, paid_amount AS "paidAmount",
   COALESCE(source, 'fee_head') AS source,
+  COALESCE(payment_mode, 'Fee Head') AS "paymentMode",
+  COALESCE(payment_status, 'Paid') AS "paymentStatus",
+  COALESCE(cash_due_amount, 0)::int AS "cashDueAmount",
+  cash_collected_at::text AS "cashCollectedAt",
+  COALESCE(cash_collected_by, '') AS "cashCollectedBy",
   transaction_id AS "transactionId", receipt_no AS "receiptNo",
   status,
   delivered_branch_id AS "deliveredBranchId",
@@ -689,6 +731,11 @@ const COUPON_JOIN_SELECT = `
   c.fee_head_id AS "feeHeadId", c.fee_head_name AS "feeHeadName",
   c.quantity, c.paid_amount AS "paidAmount",
   COALESCE(c.source, 'fee_head') AS source,
+  COALESCE(c.payment_mode, 'Fee Head') AS "paymentMode",
+  COALESCE(c.payment_status, 'Paid') AS "paymentStatus",
+  COALESCE(c.cash_due_amount, 0)::int AS "cashDueAmount",
+  c.cash_collected_at::text AS "cashCollectedAt",
+  COALESCE(c.cash_collected_by, '') AS "cashCollectedBy",
   c.transaction_id AS "transactionId", c.receipt_no AS "receiptNo",
   c.status,
   c.delivered_branch_id AS "deliveredBranchId",
@@ -706,6 +753,26 @@ const COUPON_JOIN_SELECT = `
   req.id AS "pendingTransferRequestId",
   req.status AS "latestTransferStatus",
   req.review_note AS "latestTransferNote"`;
+
+const STORE_PURCHASE_SELECT = `
+  sp.id, sp.owner_id AS "ownerId", sp.receipt_no AS "receiptNo",
+  sp.student_id AS "studentId", sp.student_name AS "studentName",
+  sp.branch_id AS "branchId",
+  COALESCE(b.name, sp.branch_id) AS "branchName",
+  sp.academic_year AS "academicYear",
+  sp.payment_mode AS "paymentMode",
+  COALESCE(sp.payment_status, 'Paid') AS "paymentStatus",
+  sp.total_amount AS "totalAmount",
+  COALESCE(sp.paid_amount, sp.total_amount)::int AS "paidAmount",
+  COALESCE(sp.cash_due_amount, 0)::int AS "cashDueAmount",
+  sp.items, sp.status,
+  COALESCE(sp.collection_type, 'other_collection') AS "collectionType",
+  COALESCE(sp.forwarded_to_parent, FALSE) AS "forwardedToParent",
+  sp.forwarded_at::text AS "forwardedAt",
+  sp.cash_collected_at::text AS "cashCollectedAt",
+  COALESCE(sp.cash_collected_by, '') AS "cashCollectedBy",
+  sp.purchased_by AS "purchasedBy",
+  sp.created_at::text AS "createdAt"`;
 
 const TRANSFER_REQ_SELECT = `
   r.id, r.owner_id AS "ownerId",
@@ -799,6 +866,75 @@ export const storeCouponsService = {
       `${joinSql}
        WHERE c.academic_year = $1
        ORDER BY c.created_at DESC`,
+      [activeSession],
+    );
+    return res.rows;
+  },
+
+  async listStorePurchases(actor: ActorContext, studentId?: string) {
+    await ensureStoreCouponSchema();
+    const activeSession = await getActiveAcademicSessionName(pool, actor);
+    const baseSql = `
+      SELECT ${STORE_PURCHASE_SELECT}
+      FROM store_purchases sp
+      LEFT JOIN branches b ON b.id = sp.branch_id`;
+
+    if (actor.role === 'parent') {
+      const parentIds = await resolveParentStudentIdsForSession(
+        pool,
+        actor.parentStudentId,
+        activeSession,
+      );
+      if (parentIds.length === 0) return [];
+      const res = await pool.query(
+        `${baseSql}
+         WHERE sp.academic_year = $1 AND sp.student_id = ANY($2::text[])
+         ORDER BY sp.created_at DESC`,
+        [activeSession, parentIds],
+      );
+      return res.rows;
+    }
+
+    if (studentId) {
+      const res = await pool.query(
+        `${baseSql}
+         WHERE sp.academic_year = $1 AND sp.student_id = $2
+         ORDER BY sp.created_at DESC`,
+        [activeSession, studentId],
+      );
+      return res.rows;
+    }
+
+    if (actor.role === 'branch_head') {
+      const res = await pool.query(
+        `${baseSql}
+         WHERE sp.academic_year = $1 AND sp.branch_id = $2
+         ORDER BY sp.created_at DESC`,
+        [activeSession, actor.assignedBranchId],
+      );
+      return res.rows;
+    }
+
+    if (actor.role === 'teacher') {
+      const res = await pool.query(
+        `${baseSql}
+         INNER JOIN students st ON st.id = sp.student_id AND st.academic_year = sp.academic_year
+         WHERE sp.academic_year = $1 AND st.branch_id = $2 AND st.class_name = $3 AND st.division_name = $4
+         ORDER BY sp.created_at DESC`,
+        [
+          activeSession,
+          actor.teacherScope.branchId,
+          actor.teacherScope.className,
+          actor.teacherScope.divisionName,
+        ],
+      );
+      return res.rows;
+    }
+
+    const res = await pool.query(
+      `${baseSql}
+       WHERE sp.academic_year = $1
+       ORDER BY sp.created_at DESC`,
       [activeSession],
     );
     return res.rows;
@@ -986,21 +1122,29 @@ export const storeCouponsService = {
 
       const yr = (/(\d{4})/.exec(stu.academic_year)?.[1] || '2026').slice(-2);
       const randNum = crypto.randomBytes(3).toString('hex').toUpperCase();
-      const receiptNo = `STR-${yr}-${randNum}`;
+      const isCod = input.paymentMode === 'Cash on Delivery';
+      const receiptNo = `${isCod ? 'COD' : 'STR'}-${yr}-${randNum}`;
       const purchaseId = sanitizeId(`sp-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
+      const initialPaymentStatus = isCod ? 'Pending Cash' : 'Paid';
+      const initialStatus = isCod ? 'Pending Cash' : 'Completed';
+      const initialPaidAmount = isCod ? 0 : totalAmount;
+      const initialCashDue = isCod ? totalAmount : 0;
 
-      const purchaseRes = await client.query(
+      const enrichedLines = lineItems.map((line) => ({
+        ...line,
+        paidAmount: isCod ? 0 : line.lineTotal,
+        cashDueAmount: isCod ? line.lineTotal : 0,
+        paymentStatus: initialPaymentStatus,
+      }));
+
+      await client.query(
         `INSERT INTO store_purchases (
            id, owner_id, receipt_no, student_id, student_name, branch_id,
-           academic_year, payment_mode, total_amount, items, status, purchased_by
+           academic_year, payment_mode, payment_status, total_amount, paid_amount,
+           cash_due_amount, items, status, collection_type, forwarded_to_parent,
+           forwarded_at, purchased_by
          )
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'Completed',$10)
-         RETURNING id, owner_id AS "ownerId", receipt_no AS "receiptNo",
-                   student_id AS "studentId", student_name AS "studentName",
-                   branch_id AS "branchId", academic_year AS "academicYear",
-                   payment_mode AS "paymentMode", total_amount AS "totalAmount",
-                   items, status, purchased_by AS "purchasedBy",
-                   created_at::text AS "createdAt"`,
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,'other_collection',$14,CASE WHEN $14 THEN NOW() ELSE NULL END,$15)`,
         [
           purchaseId,
           receiptNo,
@@ -1009,10 +1153,23 @@ export const storeCouponsService = {
           stu.branch_id,
           stu.academic_year,
           input.paymentMode,
+          initialPaymentStatus,
           totalAmount,
-          JSON.stringify(lineItems),
+          initialPaidAmount,
+          initialCashDue,
+          JSON.stringify(enrichedLines),
+          initialStatus,
+          !isCod,
           clampStr(actor.name, 120),
         ],
+      );
+
+      const purchaseRes = await client.query(
+        `SELECT ${STORE_PURCHASE_SELECT}
+         FROM store_purchases sp
+         LEFT JOIN branches b ON b.id = sp.branch_id
+         WHERE sp.id = $1`,
+        [purchaseId],
       );
 
       const issuedCoupons: Record<string, unknown>[] = [];
@@ -1025,9 +1182,10 @@ export const storeCouponsService = {
              id, owner_id, coupon_code, qr_token, student_id, student_name,
              student_admission_no, class_name, division_name, branch_id,
              academic_year, fee_head_id, fee_head_name, quantity, paid_amount,
-             source, transaction_id, receipt_no, status
+             source, payment_mode, payment_status, cash_due_amount,
+             transaction_id, receipt_no, status
            )
-           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'store_purchase',$15,$16,'Active')
+           VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'store_purchase',$15,$16,$17,$18,$19,'Active')
            RETURNING ${COUPON_RETURN_COLS}`,
           [
             couponId,
@@ -1043,7 +1201,10 @@ export const storeCouponsService = {
             line.feeHeadId,
             clampStr(line.itemName, 100),
             line.quantity,
-            line.lineTotal,
+            isCod ? 0 : line.lineTotal,
+            input.paymentMode,
+            initialPaymentStatus,
+            isCod ? line.lineTotal : 0,
             purchaseId,
             receiptNo,
           ],
@@ -1054,12 +1215,14 @@ export const storeCouponsService = {
       const itemSummary = lineItems.map((l) => `${l.quantity} × ${l.itemName}`).join(', ');
       const auditLog = await auditRepository.append(
         {
-          action: 'Parent Store Purchase',
+          action: isCod ? 'Parent Store COD Order' : 'Parent Store Purchase (Other Collection)',
           module: 'School Store',
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: stu.branch_id,
-          details: `Parent purchased ${itemSummary} for ${stu.name} (${stu.admission_no}) · Total ₹${totalAmount.toLocaleString('en-IN')} via ${input.paymentMode} · Receipt ${receiptNo}.`,
+          details: isCod
+            ? `Parent placed Cash on Delivery order for ${itemSummary} (${stu.name}, ${stu.admission_no}) · Collect ₹${totalAmount.toLocaleString('en-IN')} cash on pickup · Ref ${receiptNo}.`
+            : `Parent purchased ${itemSummary} for ${stu.name} (${stu.admission_no}) · Total ₹${totalAmount.toLocaleString('en-IN')} via ${input.paymentMode} · Receipt ${receiptNo} auto-sent to parent (Other Collections).`,
         },
         client,
       );
@@ -1107,6 +1270,7 @@ export const storeCouponsService = {
       isCommon: boolean;
       itemName: string;
       stockQty: number;
+      hasSizes: boolean;
     }>(
       `SELECT
          i.id AS "itemId",
@@ -1114,13 +1278,20 @@ export const storeCouponsService = {
          CASE WHEN COALESCE(i.is_common, FALSE) OR i.branch_id IS NULL THEN 'Main Store' ELSE COALESCE(b.name, i.branch_id) END AS "branchName",
          COALESCE(i.is_common, FALSE) OR i.branch_id IS NULL AS "isCommon",
          i.item_name AS "itemName",
-         i.stock_qty AS "stockQty"
+         i.stock_qty AS "stockQty",
+         COALESCE(i.has_sizes, FALSE) AS "hasSizes"
        FROM inventory_items i
        LEFT JOIN branches b ON b.id = i.branch_id
        WHERE i.fee_head_id = $1
        ORDER BY (COALESCE(i.is_common, FALSE) OR i.branch_id IS NULL) ASC, b.name ASC`,
       [coupon.feeHeadId],
     );
+    await ensureInventorySizeTables();
+    const locationsWithSizes = await attachInventorySizes(
+      pool,
+      stockRes.rows.map((r) => ({...r, id: r.itemId})),
+    );
+    const enrichedLocations = locationsWithSizes.map(({id: _id, ...rest}) => rest);
 
     const hasPendingTransfer = coupon.latestTransferStatus === 'Pending';
 
@@ -1130,12 +1301,13 @@ export const storeCouponsService = {
         hasPendingTransfer,
       },
       defaultBranchId: access.assignedBranchId || null,
-      stockLocations: stockRes.rows,
+      stockLocations: enrichedLocations,
     };
   },
 
   async redeemCoupon(input: z.infer<typeof redeemStoreCouponSchema>, actor: ActorContext) {
     await ensureStoreCouponSchema();
+    await ensureInventorySizeTables();
     const access = await canActorScanStoreQr(pool, actor);
     if (!access.allowed) {
       throw new HttpError(
@@ -1158,10 +1330,22 @@ export const storeCouponsService = {
         fee_head_id: string;
         fee_head_name: string;
         quantity: number;
+        paid_amount: number;
+        source: string;
+        payment_mode: string;
+        payment_status: string;
+        cash_due_amount: number;
+        transaction_id: string | null;
         receipt_no: string;
         status: string;
       }>(
-        `SELECT id, coupon_code, student_id, student_name, student_admission_no, class_name, division_name, branch_id, fee_head_id, fee_head_name, quantity, receipt_no, status
+        `SELECT id, coupon_code, student_id, student_name, student_admission_no, class_name, division_name,
+                branch_id, fee_head_id, fee_head_name, quantity, paid_amount,
+                COALESCE(source, 'fee_head') AS source,
+                COALESCE(payment_mode, 'Fee Head') AS payment_mode,
+                COALESCE(payment_status, 'Paid') AS payment_status,
+                COALESCE(cash_due_amount, 0)::int AS cash_due_amount,
+                transaction_id, receipt_no, status
          FROM store_coupons
          WHERE LOWER(qr_token) = LOWER($1) OR LOWER(coupon_code) = LOWER($1)
          LIMIT 1
@@ -1183,6 +1367,15 @@ export const storeCouponsService = {
         throw new HttpError(409, `Coupon ${coupon.coupon_code} is ${coupon.status.toLowerCase()}.`);
       }
 
+      const isCodPending =
+        coupon.payment_status === 'Pending Cash' && coupon.cash_due_amount > 0;
+      if (isCodPending && !input.cashCollected) {
+        throw new HttpError(
+          400,
+          `Please collect ₹${coupon.cash_due_amount.toLocaleString('en-IN')} in cash and confirm cash collection before delivering this item.`,
+        );
+      }
+
       const pendingTrfRes = await client.query<{id: string}>(
         `SELECT id FROM coupon_fee_transfer_requests WHERE coupon_id = $1 AND status = 'Pending' LIMIT 1`,
         [coupon.id],
@@ -1200,8 +1393,8 @@ export const storeCouponsService = {
       const isCommonStore = storeBranchId === 'COMMON';
 
       const invRes = isCommonStore
-        ? await client.query<{id: string; stock_qty: number; item_name: string}>(
-            `SELECT id, stock_qty, item_name
+        ? await client.query<{id: string; stock_qty: number; item_name: string; has_sizes: boolean}>(
+            `SELECT id, stock_qty, item_name, COALESCE(has_sizes, FALSE) AS has_sizes
              FROM inventory_items
              WHERE fee_head_id = $1
                AND (COALESCE(is_common, FALSE) = TRUE OR branch_id IS NULL)
@@ -1209,8 +1402,8 @@ export const storeCouponsService = {
              FOR UPDATE`,
             [coupon.fee_head_id],
           )
-        : await client.query<{id: string; stock_qty: number; item_name: string}>(
-            `SELECT id, stock_qty, item_name
+        : await client.query<{id: string; stock_qty: number; item_name: string; has_sizes: boolean}>(
+            `SELECT id, stock_qty, item_name, COALESCE(has_sizes, FALSE) AS has_sizes
              FROM inventory_items
              WHERE fee_head_id = $1
                AND COALESCE(is_common, FALSE) = FALSE
@@ -1235,25 +1428,61 @@ export const storeCouponsService = {
           `No stock record found for "${coupon.fee_head_name}" in ${storeLabel}. Transfer stock first.`,
         );
       }
-      if (invItem.stock_qty < coupon.quantity) {
-        throw new HttpError(
-          400,
-          `Insufficient stock in ${storeLabel}. Available: ${invItem.stock_qty}, Required: ${coupon.quantity}.`,
-        );
-      }
 
-      const nextQty = invItem.stock_qty - coupon.quantity;
-      const updInvRes = await client.query(
-        `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
-         RETURNING id, owner_id AS "ownerId",
-                   CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId",
-                   COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon",
-                   fee_head_id AS "feeHeadId",
-                   item_name AS "itemName", category, stock_qty AS "stockQty",
-                   reorder_level AS "reorderLevel", unit_price AS "unitPrice"`,
-        [nextQty, invItem.id],
-      );
-      const updatedItem = updInvRes.rows[0];
+      const requestedSize = clampStr((input.sizeLabel || '').trim(), 40);
+      let usedSizeLabel = '';
+      let nextQty = invItem.stock_qty - coupon.quantity;
+      let updatedItem;
+
+      if (invItem.has_sizes) {
+        if (!requestedSize) {
+          throw new HttpError(
+            400,
+            `Please select a size for "${coupon.fee_head_name}" before delivering.`,
+          );
+        }
+        const {sizeRow, newItemTotal} = await upsertItemSizeDelta(client, {
+          itemId: invItem.id,
+          sizeLabel: requestedSize,
+          delta: -coupon.quantity,
+          allowCreate: false,
+          itemLabel: invItem.item_name,
+          storeLabel,
+        });
+        usedSizeLabel = sizeRow.sizeLabel;
+        nextQty = newItemTotal;
+        const refInvRes = await client.query(
+          `SELECT id, owner_id AS "ownerId",
+                  CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId",
+                  COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon",
+                  fee_head_id AS "feeHeadId",
+                  item_name AS "itemName", category, stock_qty AS "stockQty",
+                  reorder_level AS "reorderLevel", unit_price AS "unitPrice",
+                  COALESCE(has_sizes, FALSE) AS "hasSizes"
+           FROM inventory_items WHERE id = $1`,
+          [invItem.id],
+        );
+        [updatedItem] = await attachInventorySizes(client, refInvRes.rows);
+      } else {
+        if (invItem.stock_qty < coupon.quantity) {
+          throw new HttpError(
+            400,
+            `Insufficient stock in ${storeLabel}. Available: ${invItem.stock_qty}, Required: ${coupon.quantity}.`,
+          );
+        }
+        const updInvRes = await client.query(
+          `UPDATE inventory_items SET stock_qty = $1 WHERE id = $2
+           RETURNING id, owner_id AS "ownerId",
+                     CASE WHEN COALESCE(is_common, FALSE) OR branch_id IS NULL THEN 'COMMON' ELSE branch_id END AS "branchId",
+                     COALESCE(is_common, FALSE) OR branch_id IS NULL AS "isCommon",
+                     fee_head_id AS "feeHeadId",
+                     item_name AS "itemName", category, stock_qty AS "stockQty",
+                     reorder_level AS "reorderLevel", unit_price AS "unitPrice",
+                     COALESCE(has_sizes, FALSE) AS "hasSizes"`,
+          [nextQty, invItem.id],
+        );
+        [updatedItem] = await attachInventorySizes(client, updInvRes.rows);
+      }
 
       const cleanNote = clampStr((input.note || '').trim(), 300);
       const todayIso = new Date().toISOString().slice(0, 10);
@@ -1261,22 +1490,23 @@ export const storeCouponsService = {
       const movId = sanitizeId(`mov-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
       await client.query(
         `INSERT INTO inventory_movements (
-           id, owner_id, item_id, movement_type, quantity_delta, stock_after,
+           id, owner_id, item_id, movement_type, quantity_delta, stock_after, size_label,
            from_branch_id, student_id, student_name, student_admission_no, note, performed_by
          )
-         VALUES ($1,'demo-owner',$2,'issue_student',$3,$4,$5,$6,$7,$8,$9,$10)`,
+         VALUES ($1,'demo-owner',$2,'issue_student',$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           movId,
           invItem.id,
           -coupon.quantity,
           nextQty,
+          usedSizeLabel,
           storeBranchId,
           coupon.student_id,
           coupon.student_name,
           coupon.student_admission_no,
           cleanNote
-            ? `Coupon ${coupon.coupon_code} redeemed · ${cleanNote}`
-            : `Coupon ${coupon.coupon_code} redeemed`,
+            ? `Coupon ${coupon.coupon_code} redeemed${usedSizeLabel ? ` (Size ${usedSizeLabel})` : ''} · ${cleanNote}`
+            : `Coupon ${coupon.coupon_code} redeemed${usedSizeLabel ? ` (Size ${usedSizeLabel})` : ''}`,
           clampStr(actor.name, 100),
         ],
       );
@@ -1286,9 +1516,9 @@ export const storeCouponsService = {
         `INSERT INTO inventory_student_issues (
            id, owner_id, item_id, branch_id, student_id, student_name,
            student_admission_no, class_name, division_name, student_branch_id,
-           quantity, issued_date, note, issued_by, coupon_id, coupon_code, receipt_no
+           quantity, size_label, issued_date, note, issued_by, coupon_id, coupon_code, receipt_no
          )
-         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+         VALUES ($1,'demo-owner',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
         [
           issueId,
           invItem.id,
@@ -1300,14 +1530,22 @@ export const storeCouponsService = {
           coupon.division_name,
           coupon.branch_id,
           coupon.quantity,
+          usedSizeLabel,
           todayIso,
-          cleanNote || `Delivered via Coupon ${coupon.coupon_code}`,
+          cleanNote || `Delivered via Coupon ${coupon.coupon_code}${usedSizeLabel ? ` (Size ${usedSizeLabel})` : ''}`,
           clampStr(actor.name, 100),
           coupon.id,
           coupon.coupon_code,
           coupon.receipt_no,
         ],
       );
+
+      const cashAmount = isCodPending ? coupon.cash_due_amount : 0;
+      const finalNote = isCodPending
+        ? cleanNote
+          ? `COD cash collected (₹${cashAmount.toLocaleString('en-IN')}) · ${cleanNote}`
+          : `COD cash collected (₹${cashAmount.toLocaleString('en-IN')})`
+        : cleanNote;
 
       await client.query(
         `UPDATE store_coupons
@@ -1317,17 +1555,97 @@ export const storeCouponsService = {
              delivered_by = $3,
              delivered_by_role = $4,
              delivered_note = $5,
-             collected_at = NOW()
+             collected_at = NOW(),
+             paid_amount = CASE WHEN $7 THEN $8 ELSE paid_amount END,
+             payment_status = CASE WHEN $7 THEN 'Paid' ELSE payment_status END,
+             cash_due_amount = CASE WHEN $7 THEN 0 ELSE cash_due_amount END,
+             cash_collected_at = CASE WHEN $7 THEN NOW() ELSE cash_collected_at END,
+             cash_collected_by = CASE WHEN $7 THEN $3 ELSE cash_collected_by END
          WHERE id = $6`,
         [
           storeBranchId,
           invItem.id,
           clampStr(actor.name, 100),
           clampStr(actor.roleLabel, 48),
-          cleanNote,
+          finalNote,
           coupon.id,
+          isCodPending,
+          cashAmount,
         ],
       );
+
+      let updatedPurchase = null;
+      if (isCodPending && coupon.source === 'store_purchase' && coupon.transaction_id) {
+        const purRes = await client.query<{
+          id: string;
+          total_amount: number;
+          paid_amount: number;
+          cash_due_amount: number;
+          items: Array<Record<string, unknown>>;
+        }>(
+          `SELECT id, total_amount, COALESCE(paid_amount, 0)::int AS paid_amount,
+                  COALESCE(cash_due_amount, 0)::int AS cash_due_amount, items
+           FROM store_purchases
+           WHERE id = $1
+           LIMIT 1
+           FOR UPDATE`,
+          [coupon.transaction_id],
+        );
+        const pur = purRes.rows[0];
+        if (pur) {
+          const nextPaid = Math.min(pur.total_amount, pur.paid_amount + cashAmount);
+          const nextDue = Math.max(0, pur.total_amount - nextPaid);
+          const nextPaymentStatus = nextDue === 0 ? 'Paid' : 'Partial Cash';
+          const nextStatus = nextDue === 0 ? 'Completed' : 'Partial Cash';
+          const nowIso = new Date().toISOString();
+          const nextItems = Array.isArray(pur.items)
+            ? pur.items.map((line) =>
+                String(line.feeHeadId || '') === coupon.fee_head_id
+                  ? {
+                      ...line,
+                      paidAmount: Number(line.lineTotal) || cashAmount,
+                      cashDueAmount: 0,
+                      paymentStatus: 'Paid',
+                      cashCollectedAt: nowIso,
+                      cashCollectedBy: actor.name,
+                    }
+                  : line,
+              )
+            : pur.items;
+
+          await client.query(
+            `UPDATE store_purchases
+             SET paid_amount = $1,
+                 cash_due_amount = $2,
+                 payment_status = $3,
+                 status = $4,
+                 items = $5::jsonb,
+                 forwarded_to_parent = TRUE,
+                 forwarded_at = NOW(),
+                 cash_collected_at = NOW(),
+                 cash_collected_by = $6
+             WHERE id = $7`,
+            [
+              nextPaid,
+              nextDue,
+              nextPaymentStatus,
+              nextStatus,
+              JSON.stringify(nextItems),
+              clampStr(actor.name, 120),
+              pur.id,
+            ],
+          );
+
+          const reloadedPur = await client.query(
+            `SELECT ${STORE_PURCHASE_SELECT}
+             FROM store_purchases sp
+             LEFT JOIN branches b ON b.id = sp.branch_id
+             WHERE sp.id = $1`,
+            [pur.id],
+          );
+          updatedPurchase = reloadedPur.rows[0] || null;
+        }
+      }
 
       const fullCpnRes = await client.query(
         `SELECT ${COUPON_JOIN_SELECT}
@@ -1347,17 +1665,19 @@ export const storeCouponsService = {
 
       const auditLog = await auditRepository.append(
         {
-          action: 'Store Coupon Redeemed',
+          action: isCodPending ? 'COD Cash Collected & Item Delivered' : 'Store Coupon Redeemed',
           module: 'School Store',
           actorName: actor.name,
           actorRole: actor.roleLabel,
           branchId: isCommonStore ? 'ALL' : storeBranchId,
-          details: `Delivered ${coupon.quantity} × ${coupon.fee_head_name} to ${coupon.student_name} (${coupon.student_admission_no}) using coupon ${coupon.coupon_code} from ${storeLabel}. Remaining stock: ${nextQty}.`,
+          details: isCodPending
+            ? `Collected ₹${cashAmount.toLocaleString('en-IN')} cash on delivery and delivered ${coupon.quantity} × ${coupon.fee_head_name} to ${coupon.student_name} (${coupon.student_admission_no}) using coupon ${coupon.coupon_code} from ${storeLabel}. Receipt auto-sent to parent (Other Collections). Remaining stock: ${nextQty}.`
+            : `Delivered ${coupon.quantity} × ${coupon.fee_head_name} to ${coupon.student_name} (${coupon.student_admission_no}) using coupon ${coupon.coupon_code} from ${storeLabel}. Remaining stock: ${nextQty}.`,
         },
         client,
       );
 
-      return {coupon: fullCpnRes.rows[0], item: updatedItem, auditLog};
+      return {coupon: fullCpnRes.rows[0], item: updatedItem, purchase: updatedPurchase, auditLog};
     });
   },
 
@@ -1388,9 +1708,11 @@ export const storeCouponsService = {
         fee_head_id: string;
         fee_head_name: string;
         paid_amount: number;
+        payment_status: string;
         status: string;
       }>(
-        `SELECT id, coupon_code, student_id, student_name, branch_id, academic_year, fee_head_id, fee_head_name, paid_amount, status
+        `SELECT id, coupon_code, student_id, student_name, branch_id, academic_year, fee_head_id, fee_head_name,
+                paid_amount, COALESCE(payment_status, 'Paid') AS payment_status, status
          FROM store_coupons WHERE id = $1 LIMIT 1 FOR UPDATE`,
         [couponId],
       );
@@ -1398,6 +1720,12 @@ export const storeCouponsService = {
       if (!coupon) throw new HttpError(404, 'Store coupon not found.');
       if (!parentIds.includes(coupon.student_id)) {
         throw new HttpError(403, 'You can only request transfers for your own child.');
+      }
+      if (coupon.payment_status === 'Pending Cash') {
+        throw new HttpError(
+          400,
+          'Cash on Delivery coupons cannot be transferred to Academic Fee because cash has not been paid yet.',
+        );
       }
       if (coupon.status !== 'Active') {
         throw new HttpError(

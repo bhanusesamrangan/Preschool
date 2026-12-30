@@ -1,16 +1,20 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   ArrowRightLeft,
   Building2,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   History,
   IndianRupee,
   Package,
   PackageCheck,
   Pencil,
   Plus,
+  Printer,
   QrCode,
+  Send,
+  ShoppingBag,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -20,6 +24,7 @@ import {
   InventoryItem,
   InventoryTransfer,
   isSuperOrAdminRole,
+  StorePurchaseReceipt,
 } from '../../../shared/types/erp';
 import {formatINR, formatShortDate} from '../../../shared/utils/formatters';
 import {
@@ -35,7 +40,12 @@ import {
   TabMenuBar,
 } from '../../../shared/components/SharedUI';
 import {InventoryItemDetailView} from './InventoryItemDetailView';
+import {StoreAuditPanel} from './StoreAuditPanel';
 import {StoreCouponScannerPanel} from './StoreCouponScannerModal';
+import {
+  getStoreReceiptDisplayMeta,
+  StorePurchaseReceiptModal,
+} from '../../students/components/StorePurchaseReceiptModal';
 
 const INV_CATEGORIES: InventoryCategory[] = [
   'Uniforms',
@@ -69,6 +79,7 @@ export const OperationsView: React.FC<{
     feeHeads,
     inventory,
     inventoryTransfers,
+    storePurchases,
     canScanStoreQr,
     getBranchName,
     addInventoryItem,
@@ -103,8 +114,31 @@ export const OperationsView: React.FC<{
     }
   };
 
-  const [tab, setTab] = useState<'common' | 'branch' | 'transfers'>(
-    isSingleBranchSelected ? 'branch' : 'common',
+  const [tab, setTab] = useState<'common' | 'branch' | 'transfers' | 'collections' | 'audit'>(
+    () => {
+      try {
+        if (sessionStorage.getItem('sanskar_store_initial_tab') === 'audit') {
+          return 'audit';
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return isSingleBranchSelected ? 'branch' : 'common';
+    },
+  );
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('sanskar_store_initial_tab') === 'audit') {
+        sessionStorage.removeItem('sanskar_store_initial_tab');
+        setTab('audit');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+  const [collectionFilter, setCollectionFilter] = useState<'ALL' | 'Online' | 'COD'>('ALL');
+  const [selectedStoreReceipt, setSelectedStoreReceipt] = useState<StorePurchaseReceipt | null>(
+    null,
   );
   const [detailRefreshKey, setDetailRefreshKey] = useState(0);
 
@@ -114,11 +148,21 @@ export const OperationsView: React.FC<{
   const [iFeeHeadId, setIFeeHeadId] = useState('');
   const [iCategory, setICategory] = useState<InventoryCategory>('Uniforms');
   const [iQty, setIQty] = useState('20');
+  const [iHasSizes, setIHasSizes] = useState(false);
+  const [iSizes, setISizes] = useState<Array<{sizeLabel: string; stockQty: string}>>([
+    {sizeLabel: 'S', stockQty: '10'},
+    {sizeLabel: 'M', stockQty: '10'},
+  ]);
+  const [iCreateError, setICreateError] = useState<string | null>(null);
+  const [creatingItem, setCreatingItem] = useState(false);
   const [iReorder, setIReorder] = useState('10');
   const [iPrice, setIPrice] = useState('800');
 
   // Add Stock modal state
   const [addStockItem, setAddStockItem] = useState<InventoryItem | null>(null);
+  const [addSizeLabel, setAddSizeLabel] = useState('');
+  const [addNewSizeMode, setAddNewSizeMode] = useState(false);
+  const [addCustomSize, setAddCustomSize] = useState('');
   const [addQty, setAddQty] = useState('1');
   const [addNote, setAddNote] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
@@ -132,6 +176,7 @@ export const OperationsView: React.FC<{
 
   // Transfer Stock modal state
   const [transferItem, setTransferItem] = useState<InventoryItem | null>(null);
+  const [tSizeLabel, setTSizeLabel] = useState('');
   const [tBranch, setTBranch] = useState('');
   const [tQty, setTQty] = useState('1');
   const [tNote, setTNote] = useState('');
@@ -201,6 +246,49 @@ export const OperationsView: React.FC<{
     [inventoryTransfers],
   );
 
+  const scopedStorePurchases = useMemo(
+    () =>
+      storePurchases
+        .filter((p) => effectiveBranch === 'ALL' || p.branchId === effectiveBranch)
+        .slice()
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+    [storePurchases, effectiveBranch],
+  );
+
+  const storeCollectionStats = useMemo(() => {
+    let onlinePaid = 0;
+    let codCashPaid = 0;
+    let codPending = 0;
+    let codPendingCount = 0;
+    for (const p of scopedStorePurchases) {
+      const meta = getStoreReceiptDisplayMeta(p);
+      if (meta.isCod) {
+        codCashPaid += meta.paidAmount;
+        codPending += meta.cashDueAmount;
+        if (meta.cashDueAmount > 0) codPendingCount += 1;
+      } else {
+        onlinePaid += meta.paidAmount;
+      }
+    }
+    return {
+      onlinePaid,
+      codCashPaid,
+      codPending,
+      codPendingCount,
+      totalCollected: onlinePaid + codCashPaid,
+    };
+  }, [scopedStorePurchases]);
+
+  const filteredStorePurchases = useMemo(
+    () =>
+      scopedStorePurchases.filter((p) => {
+        if (collectionFilter === 'ALL') return true;
+        const isCod = p.paymentMode === 'Cash on Delivery';
+        return collectionFilter === 'COD' ? isCod : !isCod;
+      }),
+    [scopedStorePurchases, collectionFilter],
+  );
+
   const transferDestinationOptions = useMemo(() => {
     if (!transferItem) return [];
     if (isCommonItem(transferItem)) {
@@ -240,14 +328,30 @@ export const OperationsView: React.FC<{
   }, [inventory, transferItem, tBranch]);
 
   const parsedAddQty = Number(addQty);
-  const isAddQtyValid = Number.isInteger(parsedAddQty) && parsedAddQty >= 1;
+  const resolvedAddSize = addStockItem?.hasSizes
+    ? (addNewSizeMode ? addCustomSize : addSizeLabel).trim()
+    : '';
+  const isAddQtyValid =
+    Number.isInteger(parsedAddQty) &&
+    parsedAddQty >= 1 &&
+    (!addStockItem?.hasSizes || resolvedAddSize.length > 0);
+
+  const selectedTransferSizeObj = useMemo(() => {
+    if (!transferItem?.hasSizes) return null;
+    return transferItem.sizes?.find((s) => s.sizeLabel === tSizeLabel) || null;
+  }, [transferItem, tSizeLabel]);
+
+  const transferAvailableQty = transferItem?.hasSizes
+    ? selectedTransferSizeObj?.stockQty ?? 0
+    : transferItem?.stockQty ?? 0;
 
   const parsedTransferQty = Number(tQty);
   const isTransferQtyValid =
     transferItem !== null &&
+    (!transferItem.hasSizes || Boolean(selectedTransferSizeObj)) &&
     Number.isInteger(parsedTransferQty) &&
     parsedTransferQty >= 1 &&
-    parsedTransferQty <= transferItem.stockQty;
+    parsedTransferQty <= transferAvailableQty;
 
   const getStoreLabel = (branchId?: string | null, branchName?: string) => {
     if (branchName) return branchName;
@@ -257,11 +361,22 @@ export const OperationsView: React.FC<{
 
   const openAddItemModal = () => {
     setIFeeHeadId(availableCouponFeeHeads[0]?.id || '');
+    setIHasSizes(false);
+    setISizes([
+      {sizeLabel: 'S', stockQty: '10'},
+      {sizeLabel: 'M', stockQty: '10'},
+    ]);
+    setIQty('20');
+    setICreateError(null);
     setInvModalOpen(true);
   };
 
   const openAddStockModal = (item: InventoryItem) => {
     setAddStockItem(item);
+    const hasSz = Boolean(item.hasSizes && item.sizes && item.sizes.length > 0);
+    setAddSizeLabel(hasSz ? item.sizes![0].sizeLabel : '');
+    setAddNewSizeMode(false);
+    setAddCustomSize('');
     setAddQty('1');
     setAddNote('');
     setAddError(null);
@@ -298,13 +413,20 @@ export const OperationsView: React.FC<{
 
   const openTransferModal = (item: InventoryItem) => {
     setTransferItem(item);
+    const firstAvailSz = item.hasSizes
+      ? item.sizes?.find((s) => s.stockQty > 0)?.sizeLabel || item.sizes?.[0]?.sizeLabel || ''
+      : '';
+    setTSizeLabel(firstAvailSz);
     if (isCommonItem(item)) {
       setTBranch(branches[0]?.id || '');
     } else {
       const otherBranch = branches.find((b) => b.id !== item.branchId);
       setTBranch(otherBranch ? otherBranch.id : 'COMMON');
     }
-    setTQty(item.stockQty > 0 ? '1' : '0');
+    const maxStart = item.hasSizes
+      ? item.sizes?.find((s) => s.sizeLabel === firstAvailSz)?.stockQty ?? 0
+      : item.stockQty;
+    setTQty(maxStart > 0 ? '1' : '0');
     setTNote('');
     setTError(null);
   };
@@ -319,19 +441,61 @@ export const OperationsView: React.FC<{
 
   const handleCreateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!iFeeHeadId || !canManageCommon) return;
-    await addInventoryItem({
-      branchId: 'COMMON',
-      isCommon: true,
-      feeHeadId: iFeeHeadId,
-      category: iCategory,
-      stockQty: Number(iQty) || 0,
-      reorderLevel: Number(iReorder) || 10,
-      unitPrice: Number(iPrice) || 500,
-    });
-    setIFeeHeadId('');
-    setInvModalOpen(false);
-    setTab('common');
+    if (!iFeeHeadId || !canManageCommon || creatingItem) return;
+    setICreateError(null);
+
+    let sizesPayload: Array<{sizeLabel: string; stockQty: number}> = [];
+    let totalStock = Number(iQty) || 0;
+
+    if (iHasSizes) {
+      const seen = new Set<string>();
+      for (const row of iSizes) {
+        const lbl = row.sizeLabel.trim();
+        if (!lbl) {
+          setICreateError('Every size row needs a size name (or remove blank rows).');
+          return;
+        }
+        const key = lbl.toLowerCase();
+        if (seen.has(key)) {
+          setICreateError(`Duplicate size "${lbl}" found. Please use unique size names.`);
+          return;
+        }
+        seen.add(key);
+        const qty = Number(row.stockQty);
+        if (!Number.isInteger(qty) || qty < 0) {
+          setICreateError(`Enter a valid non-negative count for size "${lbl}".`);
+          return;
+        }
+        sizesPayload.push({sizeLabel: lbl, stockQty: qty});
+      }
+      if (sizesPayload.length === 0) {
+        setICreateError('Add at least one size when "Sizes Available" is enabled.');
+        return;
+      }
+      totalStock = sizesPayload.reduce((sum, s) => sum + s.stockQty, 0);
+    }
+
+    setCreatingItem(true);
+    try {
+      await addInventoryItem({
+        branchId: 'COMMON',
+        isCommon: true,
+        feeHeadId: iFeeHeadId,
+        category: iCategory,
+        stockQty: totalStock,
+        hasSizes: iHasSizes,
+        sizes: iHasSizes ? sizesPayload : [],
+        reorderLevel: Number(iReorder) || 10,
+        unitPrice: Number(iPrice) || 500,
+      });
+      setIFeeHeadId('');
+      setInvModalOpen(false);
+      setTab('common');
+    } catch (err) {
+      setICreateError(err instanceof Error ? err.message : 'Unable to save store item.');
+    } finally {
+      setCreatingItem(false);
+    }
   };
 
   const handleAddStockSubmit = async (e: React.FormEvent) => {
@@ -340,7 +504,12 @@ export const OperationsView: React.FC<{
     setAddingStock(true);
     setAddError(null);
     try {
-      await addInventoryStock(addStockItem.id, parsedAddQty, addNote.trim());
+      await addInventoryStock(
+        addStockItem.id,
+        parsedAddQty,
+        addNote.trim(),
+        addStockItem.hasSizes ? resolvedAddSize : undefined,
+      );
       setAddStockItem(null);
       setDetailRefreshKey((k) => k + 1);
     } catch (err) {
@@ -360,6 +529,7 @@ export const OperationsView: React.FC<{
         sourceItemId: transferItem.id,
         toBranchId: tBranch,
         quantity: parsedTransferQty,
+        sizeLabel: transferItem.hasSizes ? tSizeLabel : undefined,
         note: tNote.trim(),
       });
       setTransferItem(null);
@@ -413,7 +583,12 @@ export const OperationsView: React.FC<{
     }
   };
 
-  const activeMode: 'common' | 'branch' | 'transfers' = isSingleBranchSelected ? 'branch' : tab;
+  const activeMode: 'common' | 'branch' | 'transfers' | 'collections' | 'audit' =
+    isSingleBranchSelected
+      ? tab === 'collections' || tab === 'audit'
+        ? tab
+        : 'branch'
+      : tab;
   const showAddButton = activeMode === 'common' && canManageCommon;
 
   const renderStockTable = (items: InventoryItem[], mode: 'common' | 'branch') => {
@@ -488,6 +663,27 @@ export const OperationsView: React.FC<{
                               {item.itemName}
                             </p>
                             <p className="text-xs text-slate-500">{item.category}</p>
+                            {item.hasSizes && item.sizes && item.sizes.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {item.sizes.slice(0, 5).map((sz) => (
+                                  <span
+                                    key={sz.id}
+                                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                      sz.stockQty === 0
+                                        ? 'border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C]'
+                                        : 'border-[#DDD6FE] bg-[#F5F3FF] text-[#5B21B6]'
+                                    }`}
+                                  >
+                                    {sz.sizeLabel}: {sz.stockQty}
+                                  </span>
+                                ))}
+                                {item.sizes.length > 5 && (
+                                  <span className="text-[10px] font-semibold text-slate-400 self-center">
+                                    +{item.sizes.length - 5} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-[#6D28D9] shrink-0 transition-colors" />
                         </div>
@@ -601,6 +797,22 @@ export const OperationsView: React.FC<{
                       {showBranchColumn ? ` · ${getBranchName(item.branchId)}` : ''} ·{' '}
                       {formatINR(item.unitPrice)}
                     </p>
+                    {item.hasSizes && item.sizes && item.sizes.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {item.sizes.map((sz) => (
+                          <span
+                            key={sz.id}
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                              sz.stockQty === 0
+                                ? 'border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C]'
+                                : 'border-[#DDD6FE] bg-[#F5F3FF] text-[#5B21B6]'
+                            }`}
+                          >
+                            {sz.sizeLabel}: {sz.stockQty}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <StatusLabel
                     label={isLow ? 'Low Stock' : 'In Stock'}
@@ -727,17 +939,169 @@ export const OperationsView: React.FC<{
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <FieldLabel label="Starting Stock" />
-              <input
-                type="number"
-                min={0}
-                value={iQty}
-                onChange={(e) => setIQty(e.target.value)}
-                className={inputClassName}
-              />
+          {/* Sizes Available Toggle */}
+          <div className="rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-900">Are sizes available for this item?</p>
+                <p className="text-[11px] text-slate-500">
+                  Group multiple sizes (e.g., S, M, L or 20, 22, 24) with separate stock counts under this item
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl border border-[#DDD6FE] bg-white p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIHasSizes(false);
+                    setICreateError(null);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    !iHasSizes ? 'bg-[#6D28D9] text-white' : 'text-slate-600 hover:bg-[#F5F3FF]'
+                  }`}
+                >
+                  No
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIHasSizes(true);
+                    if (iSizes.length === 0) {
+                      setISizes([
+                        {sizeLabel: 'S', stockQty: '10'},
+                        {sizeLabel: 'M', stockQty: '10'},
+                      ]);
+                    }
+                    setICreateError(null);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    iHasSizes ? 'bg-[#6D28D9] text-white' : 'text-slate-600 hover:bg-[#F5F3FF]'
+                  }`}
+                >
+                  Yes
+                </button>
+              </div>
             </div>
+
+            {iHasSizes && (
+              <div className="space-y-2.5 pt-2 border-t border-[#E5E0EE]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-slate-500">Presets:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setISizes(
+                          ['XS', 'S', 'M', 'L', 'XL'].map((s) => ({sizeLabel: s, stockQty: '0'})),
+                        )
+                      }
+                      className="rounded-lg border border-[#DDD6FE] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE] cursor-pointer"
+                    >
+                      XS–XL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setISizes(
+                          ['20', '22', '24', '26', '28', '30'].map((s) => ({
+                            sizeLabel: s,
+                            stockQty: '0',
+                          })),
+                        )
+                      }
+                      className="rounded-lg border border-[#DDD6FE] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#5B21B6] hover:bg-[#EDE9FE] cursor-pointer"
+                    >
+                      20–30
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setISizes((prev) => [...prev, {sizeLabel: '', stockQty: '0'}])
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#6D28D9] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5B21B6] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Size</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-[200px] overflow-y-auto pr-0.5">
+                  {iSizes.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <div className="col-span-6">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          placeholder="Size (e.g., S, 24)"
+                          value={row.sizeLabel}
+                          onChange={(e) =>
+                            setISizes((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? {...r, sizeLabel: e.target.value} : r,
+                              ),
+                            )
+                          }
+                          className={`${inputClassName} py-1.5 text-xs font-semibold`}
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Qty"
+                          value={row.stockQty}
+                          onChange={(e) =>
+                            setISizes((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? {...r, stockQty: e.target.value} : r,
+                              ),
+                            )
+                          }
+                          className={`${inputClassName} py-1.5 text-xs font-bold tabular-nums`}
+                        />
+                      </div>
+                      <div className="col-span-2 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={iSizes.length <= 1}
+                          onClick={() =>
+                            setISizes((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="h-8 w-8 inline-flex items-center justify-center rounded-xl border border-[#FECDD6] bg-[#FFF1F3] text-[#BE123C] disabled:opacity-40 cursor-pointer"
+                          aria-label="Remove size"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between text-xs pt-1.5 border-t border-[#E5E0EE]">
+                  <span className="font-semibold text-slate-600">
+                    Total Starting Stock ({iSizes.length} size{iSizes.length === 1 ? '' : 's'})
+                  </span>
+                  <strong className="text-sm font-black text-[#5B21B6] tabular-nums">
+                    {iSizes.reduce((s, r) => s + (Math.max(0, Number(r.stockQty) || 0)), 0)} pcs
+                  </strong>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className={`grid gap-3 ${iHasSizes ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {!iHasSizes && (
+              <div>
+                <FieldLabel label="Starting Stock" />
+                <input
+                  type="number"
+                  min={0}
+                  value={iQty}
+                  onChange={(e) => setIQty(e.target.value)}
+                  className={inputClassName}
+                />
+              </div>
+            )}
             <div>
               <FieldLabel label="Low Stock Alert At" />
               <input
@@ -760,6 +1124,12 @@ export const OperationsView: React.FC<{
             </div>
           </div>
 
+          {iCreateError && (
+            <p className="text-xs font-semibold text-[#BE123C] bg-[#FFF1F3] border border-[#FECDD6] rounded-xl px-3 py-2">
+              {iCreateError}
+            </p>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -770,10 +1140,10 @@ export const OperationsView: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={!iFeeHeadId || availableCouponFeeHeads.length === 0}
+              disabled={!iFeeHeadId || availableCouponFeeHeads.length === 0 || creatingItem}
               className={primaryButtonClassName}
             >
-              Save Item
+              {creatingItem ? 'Saving...' : 'Save Item'}
             </button>
           </div>
         </form>
@@ -812,6 +1182,44 @@ export const OperationsView: React.FC<{
               </div>
             </div>
 
+            {addStockItem.hasSizes && (
+              <div className="space-y-2 rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel label="Select Size" required />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddNewSizeMode((v) => !v);
+                      setAddCustomSize('');
+                    }}
+                    className="text-[11px] font-semibold text-[#6D28D9] hover:underline cursor-pointer"
+                  >
+                    {addNewSizeMode ? 'Pick existing size' : '+ Add New Size'}
+                  </button>
+                </div>
+                {addNewSizeMode ? (
+                  <input
+                    value={addCustomSize}
+                    onChange={(e) => setAddCustomSize(e.target.value)}
+                    maxLength={40}
+                    placeholder="Enter new size label (e.g., XXL or 32)"
+                    required
+                    className={inputClassName}
+                  />
+                ) : (
+                  <PastelSelect
+                    ariaLabel="Select Size"
+                    value={addSizeLabel}
+                    onChange={setAddSizeLabel}
+                    options={(addStockItem.sizes || []).map((sz) => ({
+                      value: sz.sizeLabel,
+                      label: `Size ${sz.sizeLabel} (Current: ${sz.stockQty})`,
+                    }))}
+                  />
+                )}
+              </div>
+            )}
+
             <div>
               <FieldLabel label="Quantity to Add" required />
               <input
@@ -837,8 +1245,9 @@ export const OperationsView: React.FC<{
 
             {isAddQtyValid && (
               <div className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 text-xs text-slate-700 tabular-nums">
-                <span className="font-bold text-slate-900">Updated Stock:</span>{' '}
+                <span className="font-bold text-slate-900">Updated Total Stock:</span>{' '}
                 {addStockItem.stockQty} → {addStockItem.stockQty + parsedAddQty}
+                {addStockItem.hasSizes && resolvedAddSize ? ` (Size ${resolvedAddSize}: +${parsedAddQty})` : ''}
               </div>
             )}
 
@@ -901,13 +1310,34 @@ export const OperationsView: React.FC<{
               </div>
               <div className="text-right shrink-0">
                 <span className="text-[11px] font-semibold text-[#6D28D9] block">
-                  Available Stock
+                  {transferItem.hasSizes && tSizeLabel
+                    ? `Size ${tSizeLabel} Stock`
+                    : 'Available Stock'}
                 </span>
                 <span className="text-xl font-bold tabular-nums text-slate-900">
-                  {transferItem.stockQty}
+                  {transferAvailableQty}
                 </span>
               </div>
             </div>
+
+            {transferItem.hasSizes && transferItem.sizes && transferItem.sizes.length > 0 && (
+              <div>
+                <FieldLabel label="Select Size to Transfer" required />
+                <PastelSelect
+                  ariaLabel="Select Size to Transfer"
+                  value={tSizeLabel}
+                  onChange={(nextSz) => {
+                    setTSizeLabel(nextSz);
+                    const szObj = transferItem.sizes?.find((s) => s.sizeLabel === nextSz);
+                    setTQty(szObj && szObj.stockQty > 0 ? '1' : '0');
+                  }}
+                  options={transferItem.sizes.map((sz) => ({
+                    value: sz.sizeLabel,
+                    label: `Size ${sz.sizeLabel} (Available: ${sz.stockQty})`,
+                  }))}
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -924,7 +1354,7 @@ export const OperationsView: React.FC<{
                 <input
                   type="number"
                   min={1}
-                  max={transferItem.stockQty}
+                  max={Math.max(1, transferAvailableQty)}
                   value={tQty}
                   onChange={(e) => setTQty(e.target.value)}
                   required
@@ -951,17 +1381,18 @@ export const OperationsView: React.FC<{
                     {isCommonItem(transferItem)
                       ? 'Main Store'
                       : getBranchName(transferItem.branchId)}
-                    :
+                    {transferItem.hasSizes && tSizeLabel ? ` (Size ${tSizeLabel})` : ''}:
                   </span>{' '}
-                  {transferItem.stockQty} → {transferItem.stockQty - parsedTransferQty}{' '}
+                  {transferAvailableQty} → {transferAvailableQty - parsedTransferQty}{' '}
                   <span className="text-[#B45309]">(deducted now, awaiting verification)</span>
                 </p>
                 <p>
                   <span className="font-bold text-slate-900">
-                    {tBranch === 'COMMON' ? 'Main Store' : getBranchName(tBranch)}:
+                    {tBranch === 'COMMON' ? 'Main Store' : getBranchName(tBranch)}
+                    {transferItem.hasSizes && tSizeLabel ? ` (Size ${tSizeLabel})` : ''}:
                   </span>{' '}
                   {matchingDestItem
-                    ? `+${parsedTransferQty} added after verify & collect (${matchingDestItem.stockQty} → ${matchingDestItem.stockQty + parsedTransferQty})`
+                    ? `+${parsedTransferQty} added after verify & collect (Total: ${matchingDestItem.stockQty} → ${matchingDestItem.stockQty + parsedTransferQty})`
                     : `Creates new store item with ${parsedTransferQty} after verify & collect`}
                 </p>
               </div>
@@ -1019,7 +1450,8 @@ export const OperationsView: React.FC<{
             <div className="rounded-2xl border border-[#DDD6FE] bg-[#FAF8FF] p-4 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-bold text-slate-900">
-                  {verifyTarget.itemName} ({verifyTarget.category})
+                  {verifyTarget.itemName}
+                  {verifyTarget.sizeLabel ? ` [Size ${verifyTarget.sizeLabel}]` : ''} ({verifyTarget.category})
                 </p>
                 <StatusLabel label={`${verifyTarget.quantity} pcs`} tone="sky" />
               </div>
@@ -1278,7 +1710,8 @@ export const OperationsView: React.FC<{
               >
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-slate-900">
-                    {trf.quantity} × {trf.itemName}{' '}
+                    {trf.quantity} × {trf.itemName}
+                    {trf.sizeLabel ? ` [Size ${trf.sizeLabel}]` : ''}{' '}
                     <span className="text-xs font-medium text-slate-500">({trf.category})</span>
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5">
@@ -1313,39 +1746,352 @@ export const OperationsView: React.FC<{
         </div>
       )}
 
-      {!isSingleBranchSelected && (
-        <TabMenuBar
-          className="mb-5"
-          activeKey={tab}
-          onChange={setTab}
-          tabs={[
-            {
-              key: 'common',
-              label: 'Main Store',
-              count: commonInventory.length,
-              icon: Package,
-              activeTone: 'lavender',
-            },
-            {
-              key: 'branch',
-              label: 'Branch Stores',
-              count: branchInventory.length,
-              icon: Building2,
-              activeTone: 'emerald',
-            },
-            {
-              key: 'transfers',
-              label: pendingTransfersCount > 0 ? `Transfers (${pendingTransfersCount} Pending)` : 'Transfer History',
-              count: inventoryTransfers.length,
-              icon: History,
-              activeTone: 'sky',
-            },
-          ]}
-        />
-      )}
+      <TabMenuBar
+        className="mb-5"
+        activeKey={activeMode}
+        onChange={setTab}
+        tabs={
+          isSingleBranchSelected
+            ? [
+                {
+                  key: 'branch',
+                  label: 'Branch Store',
+                  count: branchInventory.length,
+                  icon: Building2,
+                  activeTone: 'emerald',
+                },
+                {
+                  key: 'collections',
+                  label:
+                    storeCollectionStats.codPendingCount > 0
+                      ? `Other Collections (${storeCollectionStats.codPendingCount} COD Due)`
+                      : 'Other Collections',
+                  count: scopedStorePurchases.length,
+                  icon: ShoppingBag,
+                  activeTone: 'amber',
+                },
+                {
+                  key: 'audit',
+                  label: 'Stock Audit',
+                  icon: ClipboardCheck,
+                  activeTone: 'rose',
+                },
+              ]
+            : [
+                {
+                  key: 'common',
+                  label: 'Main Store',
+                  count: commonInventory.length,
+                  icon: Package,
+                  activeTone: 'lavender',
+                },
+                {
+                  key: 'branch',
+                  label: 'Branch Stores',
+                  count: branchInventory.length,
+                  icon: Building2,
+                  activeTone: 'emerald',
+                },
+                {
+                  key: 'transfers',
+                  label:
+                    pendingTransfersCount > 0
+                      ? `Transfers (${pendingTransfersCount} Pending)`
+                      : 'Transfer History',
+                  count: inventoryTransfers.length,
+                  icon: History,
+                  activeTone: 'sky',
+                },
+                {
+                  key: 'collections',
+                  label:
+                    storeCollectionStats.codPendingCount > 0
+                      ? `Other Collections (${storeCollectionStats.codPendingCount} COD Due)`
+                      : 'Other Collections',
+                  count: scopedStorePurchases.length,
+                  icon: ShoppingBag,
+                  activeTone: 'amber',
+                },
+                {
+                  key: 'audit',
+                  label: 'Stock Audit',
+                  icon: ClipboardCheck,
+                  activeTone: 'rose',
+                },
+              ]
+        }
+      />
 
       {activeMode === 'common' && renderStockTable(commonInventory, 'common')}
       {activeMode === 'branch' && renderStockTable(branchInventory, 'branch')}
+      {activeMode === 'audit' && <StoreAuditPanel effectiveBranch={effectiveBranch} />}
+
+      {activeMode === 'collections' && (
+        <div className="space-y-4">
+          {/* Summary KPIs (separate from School Fees & Daycare) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3.5">
+              <p className="text-[11px] font-semibold text-[#065F46]">Collected Online</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-[#047857]">
+                {formatINR(storeCollectionStats.onlinePaid)}
+              </p>
+              <p className="text-[11px] text-[#065F46]/80 mt-0.5">
+                UPI, Card &amp; Net Banking · Receipts auto-sent
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#99F6E4] bg-[#F0FDFA] px-4 py-3.5">
+              <p className="text-[11px] font-semibold text-[#115E59]">Cash Collected (COD)</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-[#0F766E]">
+                {formatINR(storeCollectionStats.codCashPaid)}
+              </p>
+              <p className="text-[11px] text-[#115E59]/80 mt-0.5">
+                Collected at counter when scanning ₹ coupon
+              </p>
+            </div>
+            <div
+              className={`rounded-2xl border px-4 py-3.5 ${
+                storeCollectionStats.codPending > 0
+                  ? 'border-[#F59E0B] bg-[#FFFBEB] ring-1 ring-[#FDE68A]'
+                  : 'border-[#E5E2EE] bg-white'
+              }`}
+            >
+              <p
+                className={`text-[11px] font-semibold ${
+                  storeCollectionStats.codPending > 0 ? 'text-[#92400E]' : 'text-slate-500'
+                }`}
+              >
+                Pending COD Cash
+              </p>
+              <p
+                className={`mt-1 text-xl font-bold tabular-nums ${
+                  storeCollectionStats.codPending > 0 ? 'text-[#B45309]' : 'text-slate-900'
+                }`}
+              >
+                {formatINR(storeCollectionStats.codPending)}
+              </p>
+              <p
+                className={`text-[11px] mt-0.5 ${
+                  storeCollectionStats.codPending > 0 ? 'text-[#92400E]/85' : 'text-slate-500'
+                }`}
+              >
+                {storeCollectionStats.codPendingCount} order(s) waiting for cash on pickup
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {key: 'ALL', label: 'All Orders'},
+                  {key: 'Online', label: 'Online Pay'},
+                  {key: 'COD', label: 'Cash on Delivery'},
+                ] as const
+              ).map((f) => {
+                const active = collectionFilter === f.key;
+                return (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setCollectionFilter(f.key)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? f.key === 'COD'
+                          ? 'bg-[#B45309] border-[#B45309] text-white'
+                          : 'bg-[#6D28D9] border-[#6D28D9] text-white'
+                        : 'bg-white border-[#EAE6F0] text-slate-600 hover:bg-[#FAF8FF]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Stored separately from regular school fees · Total collected:{' '}
+              <strong className="text-slate-900 tabular-nums">
+                {formatINR(storeCollectionStats.totalCollected)}
+              </strong>
+            </p>
+          </div>
+
+          {filteredStorePurchases.length === 0 ? (
+            <EmptyState
+              icon={ShoppingBag}
+              title="No store purchase records yet"
+              description="Online and Cash on Delivery purchases made by parents appear here under Other Collections."
+            />
+          ) : (
+            <>
+              <div className="hidden md:block luxury-card rounded-3xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EFEBF5] pastel-table-head text-xs font-bold text-slate-600">
+                        <th className="py-3.5 px-5">Receipt / Date</th>
+                        <th className="py-3.5 px-4">Student &amp; Branch</th>
+                        <th className="py-3.5 px-4">Items</th>
+                        <th className="py-3.5 px-4">Mode</th>
+                        <th className="py-3.5 px-4 text-right">Paid</th>
+                        <th className="py-3.5 px-4 text-right">Cash Due</th>
+                        <th className="py-3.5 px-4">Status</th>
+                        <th className="py-3.5 px-5 text-right">Receipt</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F2EEF7] text-sm">
+                      {filteredStorePurchases.map((pur) => {
+                        const meta = getStoreReceiptDisplayMeta(pur);
+                        const itemSummary = (pur.items || [])
+                          .map((it) => `${it.quantity}× ${it.itemName}`)
+                          .join(', ');
+                        return (
+                          <tr
+                            key={pur.id}
+                            className={
+                              meta.isPendingCash
+                                ? 'bg-[#FFFDF5] hover:bg-[#FFFBEB]'
+                                : 'hover:bg-[#FAF8FF]'
+                            }
+                          >
+                            <td className="py-3.5 px-5 whitespace-nowrap">
+                              <p className="font-bold text-slate-900 text-xs">{pur.receiptNo}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {pur.createdAt ? formatShortDate(pur.createdAt.slice(0, 10)) : '—'}
+                              </p>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <p className="font-semibold text-slate-900 text-xs">
+                                {pur.studentName}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {pur.branchName || getBranchName(pur.branchId)}
+                              </p>
+                            </td>
+                            <td className="py-3.5 px-4 text-xs text-slate-700 max-w-[220px] truncate">
+                              {itemSummary || 'Store items'}
+                            </td>
+                            <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 font-semibold ${
+                                  meta.isCod ? 'text-[#B45309]' : 'text-slate-700'
+                                }`}
+                              >
+                                {meta.isCod && <IndianRupee className="w-3 h-3" />}
+                                <span>{pur.paymentMode}</span>
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-bold tabular-nums text-[#047857] text-xs">
+                              {formatINR(meta.paidAmount)}
+                            </td>
+                            <td
+                              className={`py-3.5 px-4 text-right font-bold tabular-nums text-xs ${
+                                meta.cashDueAmount > 0 ? 'text-[#B45309]' : 'text-slate-400'
+                              }`}
+                            >
+                              {meta.cashDueAmount > 0 ? formatINR(meta.cashDueAmount) : '—'}
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <div className="flex flex-col items-start gap-1">
+                                <StatusLabel
+                                  label={meta.badgeLabel}
+                                  tone={
+                                    meta.isPendingCash
+                                      ? 'amber'
+                                      : meta.isPartialCash
+                                        ? 'peach'
+                                        : 'emerald'
+                                  }
+                                />
+                                {meta.isForwarded && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1D4ED8]">
+                                    <Send className="w-2.5 h-2.5" />
+                                    <span>Sent to parent</span>
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStoreReceipt(pur)}
+                                className={`min-h-[32px] px-2.5 py-1 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                  meta.isPendingCash
+                                    ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                                    : 'border-[#FDBA74] bg-[#FFF7ED] text-[#C2410C] hover:bg-[#FFEDD5]'
+                                }`}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>View</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="md:hidden space-y-3">
+                {filteredStorePurchases.map((pur) => {
+                  const meta = getStoreReceiptDisplayMeta(pur);
+                  const itemSummary = (pur.items || [])
+                    .map((it) => `${it.quantity}× ${it.itemName}`)
+                    .join(', ');
+                  return (
+                    <div
+                      key={pur.id}
+                      className={`luxury-card rounded-3xl p-4 space-y-2.5 ${
+                        meta.isPendingCash ? 'border-[#F59E0B] bg-[#FFFDF5]' : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900">{pur.receiptNo}</p>
+                          <p className="text-xs text-slate-500">
+                            {pur.studentName} · {pur.branchName || getBranchName(pur.branchId)}
+                          </p>
+                        </div>
+                        <StatusLabel
+                          label={meta.badgeLabel}
+                          tone={
+                            meta.isPendingCash
+                              ? 'amber'
+                              : meta.isPartialCash
+                                ? 'peach'
+                                : 'emerald'
+                          }
+                        />
+                      </div>
+                      <p className="text-xs text-slate-700">{itemSummary || 'Store items'}</p>
+                      <div className="flex items-center justify-between gap-2 text-xs pt-2 border-t border-[#F2EEF7]">
+                        <div className="tabular-nums">
+                          <span className="font-bold text-[#047857]">
+                            Paid {formatINR(meta.paidAmount)}
+                          </span>
+                          {meta.cashDueAmount > 0 && (
+                            <span className="ml-2 font-bold text-[#B45309]">
+                              Due {formatINR(meta.cashDueAmount)}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStoreReceipt(pur)}
+                          className="min-h-[32px] px-3 py-1 rounded-xl border border-[#FDBA74] bg-[#FFF7ED] text-xs font-semibold text-[#C2410C] inline-flex items-center gap-1"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Receipt</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {activeMode === 'transfers' && (
         <div>
@@ -1381,7 +2127,14 @@ export const OperationsView: React.FC<{
                               {formatTransferDate(trf.createdAt)}
                             </td>
                             <td className="py-3.5 px-4">
-                              <p className="font-bold text-slate-900">{trf.itemName}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-bold text-slate-900">{trf.itemName}</p>
+                                {trf.sizeLabel && (
+                                  <span className="rounded-full bg-[#F5F3FF] border border-[#DDD6FE] px-2 py-0.5 text-[10px] font-bold text-[#5B21B6]">
+                                    Size {trf.sizeLabel}
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-xs text-slate-500">
                                 {trf.category} · By {trf.transferredBy}
                               </p>
@@ -1456,7 +2209,14 @@ export const OperationsView: React.FC<{
                     <div key={trf.id} className="luxury-card rounded-3xl p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="text-sm font-bold text-slate-900">{trf.itemName}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-slate-900">{trf.itemName}</p>
+                            {trf.sizeLabel && (
+                              <span className="rounded-full bg-[#F5F3FF] border border-[#DDD6FE] px-2 py-0.5 text-[10px] font-bold text-[#5B21B6]">
+                                Size {trf.sizeLabel}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500">
                             {trf.category} · {formatTransferDate(trf.createdAt)} ·{' '}
                             {trf.quantity} pcs
@@ -1517,6 +2277,10 @@ export const OperationsView: React.FC<{
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onRedeemed={() => setDetailRefreshKey((k) => k + 1)}
+      />
+      <StorePurchaseReceiptModal
+        receipt={selectedStoreReceipt}
+        onClose={() => setSelectedStoreReceipt(null)}
       />
     </div>
   );

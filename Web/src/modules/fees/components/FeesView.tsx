@@ -18,6 +18,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Trash2,
   Upload,
@@ -34,6 +35,7 @@ import {
   FeeTransaction,
   isSuperOrAdminRole,
   PaymentMode,
+  StorePurchaseReceipt,
   Student,
 } from '../../../shared/types/erp';
 import {
@@ -54,6 +56,10 @@ import {
 } from '../../../shared/utils/formatters';
 import {StudentFeeModifyModal} from '../../../shared/components/StudentFeeModifyModal';
 import {StoreCouponsPanel} from '../../students/components/StoreCouponsPanel';
+import {
+  getStoreReceiptDisplayMeta,
+  StorePurchaseReceiptModal,
+} from '../../students/components/StorePurchaseReceiptModal';
 import {
   EmptyState,
   FieldLabel,
@@ -154,6 +160,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
     feeHeads,
     feeStructures,
     transactions,
+    storePurchases,
     daycareChildren,
     daycareAttendance,
     getBranchName,
@@ -171,6 +178,9 @@ export const FeesView: React.FC<FeesViewProps> = ({
   const [tab, setTab] = useState<'students' | 'receipts' | 'structure'>('students');
   const [collectModalOpen, setCollectModalOpen] = useState(false);
   const [receiptTx, setReceiptTx] = useState<FeeTransaction | null>(null);
+  const [selectedStoreReceipt, setSelectedStoreReceipt] = useState<StorePurchaseReceipt | null>(
+    null,
+  );
   const [localDetailStudentId, setLocalDetailStudentId] = useState<string | null>(null);
   const [detailFeeRefreshing, setDetailFeeRefreshing] = useState(false);
   const [modifyFeeModalOpen, setModifyFeeModalOpen] = useState(false);
@@ -662,6 +672,10 @@ export const FeesView: React.FC<FeesViewProps> = ({
     const childTxs = transactions.filter(
       (t) => t.studentId === child.id && t.status !== 'Cancelled',
     );
+    const childStorePurchases = storePurchases
+      .filter((p) => p.studentId === child.id)
+      .slice()
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     const paidPct = netFee > 0 ? Math.min(100, Math.round((child.paidAmount / netFee) * 100)) : 100;
     const parentLedger = buildStudentHeadLedger(
       child,
@@ -1011,6 +1025,132 @@ export const FeesView: React.FC<FeesViewProps> = ({
           )}
         </div>
 
+        {/* Other Collections: Store Purchase Receipts (separate from regular school fees) */}
+        <div className="luxury-card rounded-3xl border border-[#FED7AA] border-t-[3px] border-t-[#EA580C] bg-white overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#FFEDD5] bg-[#FFF8F1] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingBag className="w-4 h-4 text-[#C2410C] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Other Collections · Store Receipts
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Extra school store purchases kept separate from regular school fees
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-[#FFEDD5] border border-[#FDBA74] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] tabular-nums">
+              {childStorePurchases.length} order{childStorePurchases.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {childStorePurchases.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon={ShoppingBag}
+                title="No store purchase receipts yet"
+                description="When you buy uniforms, books, bags, or stationery from the School Store, your receipts appear here."
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F2EEF7]">
+              {childStorePurchases.map((pur) => {
+                const meta = getStoreReceiptDisplayMeta(pur);
+                const itemSummary = (pur.items || [])
+                  .map((it) => `${it.quantity} × ${it.itemName}`)
+                  .join(', ');
+                return (
+                  <div
+                    key={pur.id}
+                    className={`px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 transition-colors ${
+                      meta.isPendingCash
+                        ? 'bg-[#FFFDF5] hover:bg-[#FFFBEB]'
+                        : 'hover:bg-[#FAF8FF]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          meta.isPendingCash
+                            ? 'bg-[#FEF3C7] text-[#B45309]'
+                            : meta.isPartialCash
+                              ? 'bg-[#FFEDD5] text-[#C2410C]'
+                              : 'bg-[#ECFDF5] text-[#047857]'
+                        }`}
+                      >
+                        {meta.isCod ? (
+                          <IndianRupee className="w-4 h-4" />
+                        ) : (
+                          <ShoppingBag className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900">
+                            {pur.receiptNo}
+                          </p>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              meta.isPendingCash
+                                ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309]'
+                                : meta.isPartialCash
+                                  ? 'bg-[#FFF7ED] border-[#FDBA74] text-[#C2410C]'
+                                  : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                            }`}
+                          >
+                            {meta.isPendingCash
+                              ? `COD · Pay ${formatINR(meta.cashDueAmount)} on Pickup`
+                              : meta.isPartialCash
+                                ? `Partial Cash · Due ${formatINR(meta.cashDueAmount)}`
+                                : meta.isCod
+                                  ? 'Cash Paid'
+                                  : 'Paid'}
+                          </span>
+                          {meta.isForwarded && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">
+                              <Send className="w-2.5 h-2.5" />
+                              <span>Receipt Sent</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {itemSummary || 'School Store Items'} ·{' '}
+                          {pur.createdAt ? formatShortDate(pur.createdAt.slice(0, 10)) : '—'} ·{' '}
+                          {pur.paymentMode}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2.5 ml-auto shrink-0">
+                      <div className="text-right tabular-nums">
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 block">
+                          {formatINR(pur.totalAmount)}
+                        </span>
+                        {meta.cashDueAmount > 0 && (
+                          <span className="text-[10px] font-semibold text-[#B45309] block">
+                            Due {formatINR(meta.cashDueAmount)}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStoreReceipt(pur)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 ${
+                          meta.isPendingCash
+                            ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                            : 'border-[#FDBA74] bg-[#FFF7ED] text-[#C2410C] hover:bg-[#FFEDD5]'
+                        }`}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Receipt</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <StoreCouponsPanel
           student={child}
           isParentView
@@ -1189,6 +1329,10 @@ export const FeesView: React.FC<FeesViewProps> = ({
         </Modal>
 
         <ReceiptModal tx={receiptTx} onClose={() => setReceiptTx(null)} />
+        <StorePurchaseReceiptModal
+          receipt={selectedStoreReceipt}
+          onClose={() => setSelectedStoreReceipt(null)}
+        />
       </div>
     );
   }

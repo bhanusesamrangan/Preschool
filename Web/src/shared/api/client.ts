@@ -32,6 +32,7 @@ export interface RequestActorHeaders {
   teacherClass?: ClassName;
   teacherDivision?: DivisionName;
   academicSession?: string;
+  viewAs?: 'owner';
 }
 
 let currentHeaders: RequestActorHeaders = {
@@ -61,6 +62,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       ...(currentHeaders.academicSession
         ? {'x-academic-session': currentHeaders.academicSession}
         : {}),
+      ...(currentHeaders.viewAs ? {'x-view-as': currentHeaders.viewAs} : {}),
       ...(options.headers || {}),
     },
   });
@@ -144,10 +146,25 @@ export async function apiDownloadBlob(path: string, filename: string): Promise<v
       'x-demo-roles': currentHeaders.roles.join(','),
       'x-demo-branch-id': currentHeaders.branchId,
       'x-demo-student-id': currentHeaders.studentId,
+      ...(currentHeaders.teacherClass ? {'x-demo-teacher-class': currentHeaders.teacherClass} : {}),
+      ...(currentHeaders.teacherDivision
+        ? {'x-demo-teacher-division': currentHeaders.teacherDivision}
+        : {}),
+      ...(currentHeaders.academicSession
+        ? {'x-academic-session': currentHeaders.academicSession}
+        : {}),
+      ...(currentHeaders.viewAs ? {'x-view-as': currentHeaders.viewAs} : {}),
     },
   });
   if (!res.ok) {
-    throw new Error(`Failed to download file (${res.status})`);
+    let message = `Failed to download file (${res.status})`;
+    try {
+      const errBody = (await res.json()) as {error?: string};
+      if (errBody.error) message = errBody.error;
+    } catch {
+      // Ignore parse failure
+    }
+    throw new Error(message);
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

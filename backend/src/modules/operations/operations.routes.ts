@@ -37,6 +37,12 @@ import {
   requestCouponFeeTransferSchema,
   storeCouponsService,
 } from '../fees/storeCoupons.service.js';
+import {
+  createStoreAuditSchema,
+  reviewStoreAuditSchema,
+  storeAuditService,
+  updateStoreAuditSchema,
+} from './storeAudit.service.js';
 
 export const operationsRouter = Router();
 
@@ -737,6 +743,22 @@ operationsRouter.get(
   },
 );
 
+operationsRouter.get(
+  '/store-purchases',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head', 'teacher', 'parent'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const studentId =
+        typeof req.query.studentId === 'string' && req.query.studentId.trim()
+          ? req.query.studentId.trim()
+          : undefined;
+      res.json(await storeCouponsService.listStorePurchases(req.actor, studentId));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 operationsRouter.post(
   '/store-coupons/purchase',
   requireRoles('parent'),
@@ -820,6 +842,93 @@ operationsRouter.post(
           req.actor,
         ),
       );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// Store Stock Audit (System Count vs Physical Count) & PDF Report Routes
+operationsRouter.get(
+  '/store-audits',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const branchId =
+        typeof req.query.branchId === 'string' && req.query.branchId.trim()
+          ? req.query.branchId.trim()
+          : undefined;
+      res.json(await storeAuditService.listAudits(req.actor, branchId));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/store-audits/:id',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await storeAuditService.getAuditById(String(req.params.id), req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.post(
+  '/store-audits',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createStoreAuditSchema.parse(req.body);
+      res.status(201).json(await storeAuditService.createAudit(parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/store-audits/:id',
+  requireRoles('super_admin', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateStoreAuditSchema.parse(req.body);
+      res.json(await storeAuditService.updateAudit(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.patch(
+  '/store-audits/:id/review',
+  requireRoles('owner'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = reviewStoreAuditSchema.parse(req.body || {});
+      res.json(await storeAuditService.reviewAudit(String(req.params.id), parsed, req.actor));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+operationsRouter.get(
+  '/store-audits/:id/pdf',
+  requireRoles('super_admin', 'owner', 'admin', 'branch_head'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const {filename, buffer} = await storeAuditService.buildAuditPdf(
+        String(req.params.id),
+        req.actor,
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
     } catch (err) {
       next(err);
     }

@@ -11,6 +11,7 @@ import {
   CalendarDays,
   CalendarOff,
   ChevronDown,
+  Eye,
   FileCheck2,
   GraduationCap,
   History,
@@ -21,6 +22,7 @@ import {
   QrCode,
   ReceiptIndianRupee,
   ScanLine,
+  ShieldCheck,
   SlidersHorizontal,
   User,
   UserCog,
@@ -169,6 +171,19 @@ const NAV_ITEMS: NavItem[] = [
     pastelIconText: 'text-[#6D28D9]',
     androidGradient: 'from-[#A78BFA] to-[#6D28D9]',
     androidShadow: 'shadow-violet-200/80',
+  },
+  {
+    id: 'owner-profile',
+    group: 'setup',
+    label: 'Owner Profile & View',
+    shortLabel: 'Owner',
+    icon: ShieldCheck,
+    roles: ['super_admin'],
+    pastelActive: 'bg-[#FFF1F3] text-[#9F1239] border-[#FECDD6]',
+    pastelIconBg: 'bg-[#FFE4E8]',
+    pastelIconText: 'text-[#BE123C]',
+    androidGradient: 'from-[#FB7185] to-[#E11D48]',
+    androidShadow: 'shadow-rose-200/80',
   },
   {
     id: 'staff',
@@ -417,14 +432,24 @@ export const AppShell: React.FC<{
     detailId?: string | null,
     detailTab?: string | null,
   ) => void;
+  onEnterOwnerView?: (targetSection?: NavSection) => void;
+  onExitOwnerView?: (targetSection?: NavSection) => void;
   children: React.ReactNode;
-}> = ({ activeSection, onSelectSection, onNavigateTarget, children }) => {
+}> = ({
+  activeSection,
+  onSelectSection,
+  onNavigateTarget,
+  onEnterOwnerView,
+  onExitOwnerView,
+  children,
+}) => {
   const {
     loading,
     error,
     isLoggedOut,
     logout,
     role,
+    isSuperAdminViewingOwner,
     branchHeadBranchId,
     canScanStoreQr,
     branches,
@@ -1078,7 +1103,11 @@ export const AppShell: React.FC<{
               <SessionScopeControl />
             </div>
             <BranchScopeControl />
-            <ProfileMenu />
+            <ProfileMenu
+              onNavigate={onSelectSection}
+              onEnterOwnerView={onEnterOwnerView}
+              onExitOwnerView={onExitOwnerView}
+            />
           </div>
           </div>
         </header>
@@ -1107,6 +1136,34 @@ export const AppShell: React.FC<{
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             >
+              {isSuperAdminViewingOwner && (
+                <div className="mb-4 rounded-2xl border border-[#DDD6FE] bg-gradient-to-r from-[#F5F3FF] via-[#FFF1F3] to-[#FFF7ED] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-2xs">
+                  <div className="flex items-center gap-2 text-slate-800">
+                    <span className="w-7 h-7 rounded-xl bg-[#6D28D9] text-white flex items-center justify-center shrink-0">
+                      <Eye className="w-3.5 h-3.5" />
+                    </span>
+                    <span>
+                      <strong className="text-[#5B21B6]">Viewing as Owner</strong> — Previewing the Owner dashboard, Expenses, Salary Sheets, and monitoring access from your Super Admin session.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onExitOwnerView?.('owner-profile')}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-[#DDD6FE] text-[#5B21B6] font-semibold hover:bg-[#EDE9FE] transition-colors cursor-pointer"
+                    >
+                      Manage Owner Profile
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onExitOwnerView?.('dashboard')}
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      Exit Owner View
+                    </button>
+                  </div>
+                </div>
+              )}
               {isViewingPreviousSession &&
                 (() => {
                   const viewingObj = academicSessions.find((s) => s.name === viewingSession);

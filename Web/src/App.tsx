@@ -34,6 +34,7 @@ import {OwnerDaycareOverview} from './modules/owner/components/OwnerDaycareOverv
 import {OwnerStaffOverview, OwnerStaffTab} from './modules/owner/components/OwnerStaffOverview';
 import {OwnerExpensesView} from './modules/owner/components/OwnerExpensesView';
 import {OwnerSalaryTab, OwnerSalaryView} from './modules/owner/components/OwnerSalaryView';
+import {OwnerProfileManagementView} from './modules/owner/components/OwnerProfileManagementView';
 
 const VALID_SECTIONS = new Set<NavSection>([
   'dashboard',
@@ -44,6 +45,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'fee-setup',
   'document-setup',
   'attendance-setup',
+  'owner-profile',
   'staff',
   'daycare',
   'admissions',
@@ -308,7 +310,7 @@ function formatHash(route: RouteState): string {
 }
 
 const PageRouter: React.FC = () => {
-  const {role, branches, branchHeadBranchId} = useERP();
+  const {role, branches, branchHeadBranchId, enterOwnerView, exitOwnerView} = useERP();
   const [route, setRoute] = useState<RouteState>(() => parseHashRoute());
   const routeRef = useRef<RouteState>(route);
   const prevRouteRef = useRef<RouteState | null>(null);
@@ -515,6 +517,22 @@ const PageRouter: React.FC = () => {
   const handleOpenGenerateSalary = useCallback(() => {
     navigateTo({section: 'salary', detailId: 'generate', detailTab: null});
   }, [navigateTo]);
+
+  const handleOpenOwnerView = useCallback(
+    (targetSection: NavSection = 'dashboard') => {
+      enterOwnerView();
+      navigateTo({section: targetSection, detailId: null, detailTab: null}, true);
+    },
+    [enterOwnerView, navigateTo],
+  );
+
+  const handleExitOwnerView = useCallback(
+    (targetSection: NavSection = 'dashboard') => {
+      exitOwnerView();
+      navigateTo({section: targetSection, detailId: null, detailTab: null}, true);
+    },
+    [exitOwnerView, navigateTo],
+  );
 
   const handleOpenSalarySheet = useCallback(
     (sheetId: string) => {
@@ -736,6 +754,12 @@ const PageRouter: React.FC = () => {
         ) : (
           <DashboardPage onNavigate={handleSelectSection} />
         );
+      case 'owner-profile':
+        return role === 'super_admin' ? (
+          <OwnerProfileManagementView onOpenOwnerView={handleOpenOwnerView} />
+        ) : (
+          <DashboardPage onNavigate={handleSelectSection} />
+        );
       case 'staff':
         return canAccessSetup ? (
           <StaffPage
@@ -879,6 +903,8 @@ const PageRouter: React.FC = () => {
           detailTab: (detailTab as RouteState['detailTab']) ?? null,
         })
       }
+      onEnterOwnerView={handleOpenOwnerView}
+      onExitOwnerView={handleExitOwnerView}
     >
       {renderPage()}
     </AppShell>
